@@ -1,0 +1,55 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vs/
+.vscode/*
+!.vscode/settings.json
+!.vscode/tasks.json
+!.vscode/extensions.json
+.idea/
+
+# Project local caches & worktrees
+.cache/
+.worktrees/
+
+# .NET / C# / WinUI 3
+bin/
+obj/
+[Dd]ebug/
+[Rr]elease/
+x64/
+x86/
+ARM64/
+*.user
+*.suo
+*.cache
+*.log
+*.nupkg
+*.snupkg
+AppPackages/
+BundleArtifacts/
+TestResults/
+
+# C++ / CMake / vcpkg
+build/
+out/
+cmake-build-*/
+vcpkg_installed/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.so
+*.dylib
+*.a
+
+# Installer outputs
+installer/Output/
+*.iss.bak
