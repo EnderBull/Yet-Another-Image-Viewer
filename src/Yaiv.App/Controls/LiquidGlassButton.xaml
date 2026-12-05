@@ -1,10 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Real-time optical Apple Liquid Glass button:
-     Lip-profile Snell refraction (IOR 1.72, Bezel 0.82x, Thickness 1.34x),
-     light Kawase blur (0.64x), 5-tap RGB chromatic dispersion (0.98),
-     34° dual-axis specular rim (0.94x), color spill saturation (1.28x),
-     continuous proximity opacity, and 1:1 pointer-aligned ease-in-out magnet. -->
+<!-- Borderless Win11 circular frosted glass floating button:
+     clean translucent Acrylic backdrop with zero border stroke,
+     continuous proximity opacity, and 1:1 ease-in-out trailing magnetic hover. -->
 <UserControl
     x:Class="Yaiv.App.Controls.LiquidGlassButton"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -18,28 +16,38 @@
           IsHitTestVisible="False"
           Opacity="0">
 
-        <Grid x:Name="GlassShell"
-              Width="46"
-              Height="46"
-              Background="Transparent"
-              RenderTransformOrigin="0.5,0.5">
-            <Grid.RenderTransform>
+        <Border x:Name="GlassShell"
+                Width="46"
+                Height="46"
+                CornerRadius="23"
+                BorderThickness="0"
+                RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform>
                 <CompositeTransform x:Name="ShellTransform" />
-            </Grid.RenderTransform>
+            </Border.RenderTransform>
+            <Border.Background>
+                <AcrylicBrush TintColor="#181A20"
+                              TintOpacity="0.44"
+                              TintLuminosityOpacity="0.50"
+                              FallbackColor="#CC202228" />
+            </Border.Background>
 
-            <!-- Live optical refracted glass lens + soft outer shadow (oversized by ShadowPadDip on each side) -->
-            <Image x:Name="LensImage"
-                   Margin="-10"
-                   Stretch="Fill"
-                   IsHitTestVisible="False" />
+            <Grid>
+                <!-- Subtle hover brighten overlay (borderless) -->
+                <Border x:Name="HoverOverlay"
+                        CornerRadius="23"
+                        Background="#1EFFFFFF"
+                        Opacity="0"
+                        IsHitTestVisible="False" />
 
-            <!-- Crisp adaptive foreground glyph -->
-            <FontIcon x:Name="IconGlyph"
-                      HorizontalAlignment="Center"
-                      VerticalAlignment="Center"
-                      FontSize="16"
-                      Foreground="#F5FFFFFF"
-                      IsHitTestVisible="False" />
-        </Grid>
+                <!-- Crisp centered icon -->
+                <FontIcon x:Name="IconGlyph"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          FontSize="16"
+                          Foreground="#F4FFFFFF"
+                          IsHitTestVisible="False" />
+            </Grid>
+        </Border>
     </Grid>
 </UserControl>

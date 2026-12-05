@@ -41,9 +41,9 @@ internal struct MagneticMotionState
 
     public static MagneticMotionState CreateDefault() => new()
     {
-        EntryDuration = 0.22,
-        ExitDuration = 0.24,
-        FollowTimeConstant = 0.055,
+        EntryDuration = 0.28,
+        ExitDuration = 0.30,
+        FollowTimeConstant = 0.135,
     };
 
     /// <returns>True if the motion loop should keep running.</returns>
