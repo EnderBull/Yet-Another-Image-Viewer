@@ -87,18 +87,6 @@ public sealed partial class LiquidGlassButton : UserControl
     /// <summary>Radius (DIPs) around resting center where 1:1 pointer capture engages.</summary>
     public double MagneticRadius { get; set; } = 64.0;
 
-    internal void BindBackdrop(FrameworkElement host, Func<GlassBackdropSnapshot> provider)
-    {
-        // Kept as no-op hook so callers remain clean; frosted Acrylic samples live WinUI backdrop natively.
-        _ = host;
-        _ = provider;
-    }
-
-    public void NotifyBackdropChanged()
-    {
-        // Native AcrylicBrush updates automatically without CPU re-render.
-    }
-
     /// <summary>
     /// Updates proximity opacity and 1:1 magnetic capture from a pointer position in the shared host.
     /// </summary>

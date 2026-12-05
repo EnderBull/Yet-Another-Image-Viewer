@@ -76,17 +76,7 @@ public sealed partial class MainWindow : Window
         ContentHost.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), handledEventsToo: true);
         ContentHost.PointerExited += OnContentPointerExited;
 
-        Func<GlassBackdropSnapshot> backdropProvider = () => Viewer.GetBackdropSnapshot(RootGrid.ActualTheme == ElementTheme.Dark);
-        TreeGlassButton.BindBackdrop(ContentHost, backdropProvider);
-        InfoGlassButton.BindBackdrop(ContentHost, backdropProvider);
-        PrevGlassButton.BindBackdrop(ContentHost, backdropProvider);
-        NextGlassButton.BindBackdrop(ContentHost, backdropProvider);
-
-        Viewer.ViewChanged += (_, _) =>
-        {
-            SyncZoomControls();
-            NotifyGlassBackdropChanged();
-        };
+        Viewer.ViewChanged += (_, _) => SyncZoomControls();
         Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
 
@@ -126,11 +116,7 @@ public sealed partial class MainWindow : Window
             RootGrid.Background = brush;
         }
 
-        RootGrid.ActualThemeChanged += (_, _) =>
-        {
-            UpdateCaptionButtonColors();
-            NotifyGlassBackdropChanged();
-        };
+        RootGrid.ActualThemeChanged += (_, _) => UpdateCaptionButtonColors();
         RootGrid.Loaded += (_, _) =>
         {
             UpdateCaptionButtonColors();
@@ -263,17 +249,6 @@ public sealed partial class MainWindow : Window
             return string.Create(CultureInfo.InvariantCulture, $"{mb:F1} MB");
         }
         return string.Create(CultureInfo.InvariantCulture, $"{mb / 1024.0:F2} GB");
-    }
-
-    private void NotifyGlassBackdropChanged()
-    {
-        TreeGlassButton.NotifyBackdropChanged();
-        if (_viewerMode)
-        {
-            PrevGlassButton.NotifyBackdropChanged();
-            NextGlassButton.NotifyBackdropChanged();
-            InfoGlassButton.NotifyBackdropChanged();
-        }
     }
 
     // ================================================================== zoom bar sync

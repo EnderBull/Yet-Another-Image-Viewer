@@ -36,10 +36,6 @@ public sealed partial class ImageViewer : UserControl
     private WriteableBitmap? _previewBitmap;
     private WriteableBitmap? _fullBitmap;
     private WriteableBitmap? _recycledPreview;
-    private byte[]? _backdropPixels;
-    private int _backdropWidth;
-    private int _backdropHeight;
-    private int _backdropStride;
     private bool _fullWantedRaised;
 
     private bool _animating;
@@ -122,28 +118,7 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
-    internal GlassBackdropSnapshot GetBackdropSnapshot(bool isDarkTheme)
-    {
-        // Window canvas base behind transparent or letterboxed regions
-        float bg = isDarkTheme ? (32f / 255f) : (243f / 255f);
-        return new GlassBackdropSnapshot
-        {
-            Pixels = _hasImage ? _backdropPixels : null,
-            PixelWidth = _backdropWidth,
-            PixelHeight = _backdropHeight,
-            Stride = _backdropStride,
-            SourceWidth = _sourceWidth,
-            SourceHeight = _sourceHeight,
-            Scale = _viewport.Scale,
-            OffsetX = _viewport.OffsetX,
-            OffsetY = _viewport.OffsetY,
-            RasterScale = RasterScale,
-            BgR = bg,
-            BgG = bg,
-            BgB = bg,
-            IsDarkTheme = isDarkTheme,
-        };
-    }
+    // ------------------------------------------------------------------ content
 
     /// <summary>Starts a new image of the given full (display-orientation) size; resets to "fit".</summary>
     public void BeginImage(double sourceWidth, double sourceHeight)
@@ -178,9 +153,7 @@ public sealed partial class ImageViewer : UserControl
         WriteableBitmap? reuse = _previewBitmap ?? _recycledPreview;
         _recycledPreview = null;
         _previewBitmap = BitmapBridge.ToWriteableBitmap(image, reuse);
-        _backdropPixels = BitmapBridge.CopyPixels(image, _backdropPixels, out _backdropWidth, out _backdropHeight, out _backdropStride);
         UpdateSource();
-        ViewChanged?.Invoke(this, EventArgs.Empty);
     }
 
     internal void SetFull(NativeImage image)
