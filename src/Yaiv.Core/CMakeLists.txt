@@ -10,11 +10,19 @@ add_library(Yaiv.Core STATIC
     src/viewport.cpp
     src/frame_buffer.cpp
     src/decoder_registry.cpp
+    src/page_aligned_buffer.cpp
+    src/memory_budget.cpp
+    src/prefetch_cache.cpp
+    src/prefetch_engine.cpp
+    src/raw_preview_extractor.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
 )
+
+find_package(Threads REQUIRED)
+target_link_libraries(Yaiv.Core PUBLIC Threads::Threads)
 
 target_compile_features(Yaiv.Core PUBLIC cxx_std_20)
 set_target_properties(Yaiv.Core PROPERTIES OUTPUT_NAME yaiv_core)

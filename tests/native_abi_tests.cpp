@@ -3,6 +3,7 @@
 // fake decoder, so the exact surface used by C# P/Invoke is tested on Linux.
 // The Windows WIC decoder itself is NOT covered here.
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -83,6 +84,8 @@ std::string GetPath(const yaiv_list* list, int32_t index) {
 
 TEST_CASE("abi: version, status strings, natural compare, supported extensions") {
     CHECK_EQ(yaiv_native_abi_version(), YAIV_NATIVE_ABI_VERSION);
+    CHECK_EQ(yaiv_native_abi_version(), 2u);
+    CHECK_EQ(std::string(yaiv_status_message(YAIV_E_PENDING)), std::string("not decoded yet"));
     CHECK(std::strlen(yaiv_native_version_string()) > 0);
     CHECK_EQ(std::string(yaiv_status_message(YAIV_E_UNSUPPORTED)), std::string("unsupported format"));
     CHECK(yaiv_status_message(12345) != nullptr);
@@ -258,6 +261,175 @@ TEST_CASE("abi: decode, preview box, cancellation and argument checks") {
     CHECK_EQ(yaiv_image_get_info(nullptr, &info), YAIV_E_INVALID_ARG);
     CHECK(yaiv_image_get_pixels(nullptr) == nullptr);
     yaiv_image_release(nullptr);
+}
+
+// ---------------------------------------------------------------- ABI v2 --
+
+namespace {
+
+std::string Seq(int i) {
+    char name[32];
+    std::snprintf(name, sizeof(name), "seq_%03d.jpg", i);
+    return name;
+}
+
+}  // namespace
+
+TEST_CASE("abi v2: system memory query") {
+    uint64_t total = 0;
+    uint64_t available = 0;
+    CHECK_EQ(yaiv_query_system_memory(&total, &available), YAIV_OK);
+    CHECK(total > 0);
+    CHECK(available <= total);
+    CHECK_EQ(yaiv_query_system_memory(nullptr, nullptr), YAIV_OK);
+}
+
+TEST_CASE("abi v2: cache config defaults and argument checks") {
+    yaiv_cache_config cfg{};
+    yaiv_cache_config_init(&cfg);
+    CHECK_EQ(cfg.struct_size, static_cast<uint32_t>(sizeof(yaiv_cache_config)));
+    CHECK_EQ(cfg.normal_budget_bytes, 1536ull * 1024 * 1024);
+    CHECK_EQ(cfg.burst_policy, YAIV_BURST_AUTO);
+    CHECK_EQ(cfg.burst_release_delay_ms, 500);
+    CHECK_EQ(cfg.full_max_edge, 16384u);
+    yaiv_cache_config_init(nullptr);
+
+    yaiv_cache_config tooSmall = cfg;
+    tooSmall.struct_size = 8;
+    CHECK(yaiv_cache_create(&tooSmall) == nullptr);
+
+    yaiv_cache* cache = yaiv_cache_create(nullptr);  // all defaults
+    REQUIRE(cache != nullptr);
+    yaiv_image* image = reinterpret_cast<yaiv_image*>(0x1);
+    CHECK_EQ(yaiv_cache_try_get(cache, 0, YAIV_TIER_PREVIEW, &image), YAIV_E_INVALID_ARG);  // no list yet
+    CHECK(image == nullptr);
+    CHECK_EQ(yaiv_cache_try_get(cache, 0, 7, &image), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_try_get(cache, 0, YAIV_TIER_PREVIEW, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_try_get(nullptr, 0, YAIV_TIER_PREVIEW, &image), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_set_current(cache, 0), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_set_current(cache, -1), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_set_viewport(cache, 0, 100), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_request(cache, -1, YAIV_TIER_FULL), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_set_list(cache, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_configure(cache, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_configure(cache, &tooSmall), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_configure(cache, &cfg), YAIV_OK);
+    CHECK_EQ(yaiv_cache_set_burst(nullptr, 1, 1), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_release_burst(nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_clear(nullptr), YAIV_E_INVALID_ARG);
+
+    yaiv_cache_stats stats{};
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_E_INVALID_ARG);  // struct_size not set
+    stats.struct_size = sizeof(stats);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK(stats.worker_threads >= 2 && stats.worker_threads <= 12);
+    CHECK_EQ(stats.current_index, -1);
+    CHECK_EQ(stats.normal_budget_bytes, 1536ull * 1024 * 1024);
+    CHECK(stats.burst_budget_bytes >= stats.normal_budget_bytes);
+    CHECK_EQ(yaiv_cache_get_stats(nullptr, &stats), YAIV_E_INVALID_ARG);
+    yaiv_cache_destroy(cache);
+    yaiv_cache_destroy(nullptr);
+}
+
+TEST_CASE("abi v2: cache prefetch, burst playback in order, burst release, Full tier, clear") {
+    yaiv::test::ScopedTempDir dir("abi-cache");
+    for (int i = 0; i < 40; ++i) {
+        dir.Touch(Seq(i));
+    }
+    yaiv_list* list = yaiv_list_create();
+    REQUIRE(list != nullptr);
+    REQUIRE(yaiv_list_open(list, dir.Utf8().c_str()) == YAIV_OK);
+
+    // Fake preview at a 200x200 box: 200x150 BGRA = 120000 B (page rounded).
+    const uint64_t frameBytes = 122880;
+    yaiv_cache_config cfg{};
+    yaiv_cache_config_init(&cfg);
+    cfg.worker_threads = 3;
+    cfg.normal_budget_bytes = 6 * frameBytes;
+    cfg.burst_release_delay_ms = 0;  // trim as soon as the key is released
+    yaiv_cache* cache = yaiv_cache_create(&cfg);
+    REQUIRE(cache != nullptr);
+    CHECK_EQ(yaiv_cache_set_viewport(cache, 200, 200), YAIV_OK);
+    CHECK_EQ(yaiv_cache_set_list(cache, list), YAIV_OK);
+
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_cache_wait(cache, 0, YAIV_TIER_PREVIEW, 5000, &image) == YAIV_OK);
+    REQUIRE(image != nullptr);
+    yaiv_image_info info{};
+    CHECK_EQ(yaiv_image_get_info(image, &info), YAIV_OK);
+    CHECK_EQ(info.width, 200u);
+    CHECK_EQ(info.height, 150u);
+    CHECK_EQ(info.source_width, 400u);
+    CHECK((info.flags & YAIV_IMAGE_DOWNSCALED) != 0u);
+    REQUIRE(yaiv_image_get_pixels(image) != nullptr);
+    CHECK_EQ(yaiv_image_get_pixels(image)[0], 0x7F);
+    yaiv_image_release(image);
+    image = nullptr;
+
+    CHECK_EQ(yaiv_cache_try_get(cache, 39, YAIV_TIER_PREVIEW, &image), YAIV_E_PENDING);  // outside the window
+    CHECK_EQ(yaiv_cache_try_get(cache, 40, YAIV_TIER_PREVIEW, &image), YAIV_E_INVALID_ARG);
+
+    // Burst: every frame 1..39 arrives, in order, while the stepper advances.
+    CHECK_EQ(yaiv_cache_set_burst(cache, 1, +1), YAIV_OK);
+    yaiv_cache_stats stats{};
+    stats.struct_size = sizeof(stats);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK_EQ(stats.in_burst, 1);
+    CHECK_EQ(stats.worker_threads, 3);
+    CHECK(stats.budget_bytes > cfg.normal_budget_bytes);
+    bool inOrder = true;
+    for (int32_t i = 1; i < 40; ++i) {
+        yaiv_image* frame = nullptr;
+        inOrder = inOrder && yaiv_cache_wait(cache, i, YAIV_TIER_PREVIEW, 5000, &frame) == YAIV_OK && frame != nullptr;
+        yaiv_image_release(frame);
+        inOrder = inOrder && yaiv_cache_set_current(cache, i) == YAIV_OK;
+    }
+    CHECK(inOrder);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK_EQ(stats.current_index, 39);
+
+    // Key released: back to the normal budget immediately (delay 0).
+    CHECK_EQ(yaiv_cache_set_burst(cache, 0, 0), YAIV_OK);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK_EQ(stats.in_burst, 0);
+    CHECK(stats.used_bytes <= cfg.normal_budget_bytes);
+
+    // Full tier for the displayed image.
+    CHECK_EQ(yaiv_cache_request(cache, 39, YAIV_TIER_FULL), YAIV_OK);
+    REQUIRE(yaiv_cache_wait(cache, 39, YAIV_TIER_FULL, 5000, &image) == YAIV_OK);
+    CHECK_EQ(yaiv_image_get_info(image, &info), YAIV_OK);
+    CHECK_EQ(info.width, 400u);
+    CHECK_EQ(info.flags & YAIV_IMAGE_DOWNSCALED, 0u);
+
+    // Clear: cache empty, but the handle we hold keeps its pixels.
+    CHECK_EQ(yaiv_cache_clear(cache), YAIV_OK);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK_EQ(stats.used_bytes, 0u);
+    CHECK_EQ(stats.frame_count, 0u);
+    CHECK_EQ(yaiv_image_get_pixels(image)[399], 0x7F);
+    yaiv_image_release(image);
+    image = nullptr;
+
+    // Manual burst release API + run-time reconfiguration.
+    CHECK_EQ(yaiv_cache_set_current(cache, 20), YAIV_OK);
+    CHECK_EQ(yaiv_cache_set_burst(cache, 1, -1), YAIV_OK);
+    REQUIRE(yaiv_cache_wait(cache, 10, YAIV_TIER_PREVIEW, 5000, &image) == YAIV_OK);
+    yaiv_image_release(image);
+    CHECK_EQ(yaiv_cache_release_burst(cache), YAIV_OK);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK(stats.used_bytes <= cfg.normal_budget_bytes);
+    cfg.normal_budget_bytes = 2 * frameBytes;
+    cfg.burst_policy = YAIV_BURST_FIXED;
+    cfg.burst_fixed_bytes = 64ull * 1024 * 1024 * 1024;
+    CHECK_EQ(yaiv_cache_configure(cache, &cfg), YAIV_OK);
+    CHECK_EQ(yaiv_cache_get_stats(cache, &stats), YAIV_OK);
+    CHECK(stats.used_bytes <= 2 * frameBytes);
+    CHECK_EQ(stats.normal_budget_bytes, 2 * frameBytes);
+
+    // Re-opening another folder drops everything at once.
+    CHECK_EQ(yaiv_cache_set_list(cache, list), YAIV_OK);
+    yaiv_cache_destroy(cache);  // joins the workers with work possibly in flight
+    yaiv_list_destroy(list);
 }
 
 YAIV_TEST_MAIN()

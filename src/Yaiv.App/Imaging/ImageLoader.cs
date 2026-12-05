@@ -33,7 +33,9 @@ internal sealed class DecodedFrame : IDisposable
 /// <item>Full lane — full-resolution decode after the user dwells on an image or
 /// zooms past the preview resolution. Cancellable; any navigation cancels it.</item>
 /// </list>
-/// Phase 2 replaces this with the native prefetch engine + large burst cache.
+/// Since Phase 2 this loader only serves the very first frame of a file opened
+/// before its folder is indexed; everything else goes through the native
+/// prefetch cache (<see cref="NativeFrameCache"/>).
 /// </summary>
 internal sealed class ImageLoader : IDisposable
 {
@@ -198,7 +200,9 @@ internal sealed class ImageLoader : IDisposable
         NativeImage? image = null;
         try
         {
-            status = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, maxWidth, maxHeight, cancellation, out image);
+            // Preview lane: fast tier (RAW embedded JPEG); full lane: best quality.
+            status = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, maxWidth, maxHeight, cancellation,
+                                        out image, preferEmbeddedPreview: !isFull);
         }
         catch (DllNotFoundException)
         {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
@@ -21,15 +22,19 @@ using WinRT.Interop;
 using Yaiv.App.Controls;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
+using Yaiv.App.Settings;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace Yaiv.App;
 
 /// <summary>
-/// Phase 1.5 main window: Mica + merged title bar (file name only), empty-launch
-/// welcome canvas with zero-blur spring magnetic open button, Win11 Photos-style
-/// fixed slim bottom status/zoom bar, and four Apple Liquid Glass floating buttons
-/// with continuous proximity opacity + spring magnetic hover.
+/// Main window: Mica + merged title bar (file name only), empty-launch welcome
+/// canvas with zero-blur spring magnetic open button, Win11 Photos-style fixed
+/// slim bottom status/zoom bar, and four frosted floating buttons with continuous
+/// proximity opacity + spring magnetic hover (Phase 1.5).
+/// Phase 2: navigation is served by the native multi-threaded prefetch cache;
+/// holding an arrow key enters burst read-ahead and a ~30 fps frame stepper shows
+/// every frame in order (it waits for the next frame instead of skipping ahead).
 /// </summary>
 public sealed partial class MainWindow : Window
 {
@@ -39,10 +44,42 @@ public sealed partial class MainWindow : Window
     private static readonly TimeSpan DwellDelay = TimeSpan.FromMilliseconds(180);
     private static readonly TimeSpan HintDuration = TimeSpan.FromMilliseconds(1400);
 
+    /// <summary>A pressed arrow key still down after this long counts as "held" (playback).</summary>
+    private static readonly TimeSpan HoldDelay = TimeSpan.FromMilliseconds(220);
+
+    /// <summary>Target playback cadence while an arrow key is held (time-lapse feel).</summary>
+    private const double PlaybackFps = 30.0;
+
+    private static readonly long PlaybackStepTicks = (long)(Stopwatch.Frequency / PlaybackFps);
+
+    /// <summary>Vsync jitter tolerance so 60 Hz displays step on every second frame.</summary>
+    private static readonly long PlaybackStepSlackTicks = Stopwatch.Frequency / 500;
+
+    private const VirtualKey CommaKey = (VirtualKey)188;  // VK_OEM_COMMA
+
     private readonly ImageLoader _loader;
     private readonly DispatcherQueueTimer _dwellTimer;
     private readonly DispatcherQueueTimer _hintTimer;
+    private readonly DispatcherQueueTimer _holdTimer;
     private readonly MagneticEffect _openButtonMagnet;
+    private readonly Stopwatch _clock = Stopwatch.StartNew();
+
+    // Phase 2 prefetch cache + frame stepper state (UI thread only).
+    private AppSettings? _appSettings;
+    private NativeFrameCache? _cache;
+    private bool _pumpHooked;
+    private int _awaitIndex = -1;          // preview waiting to be presented (single-step navigation)
+    private int _awaitFullIndex = -1;      // full-resolution frame waiting to be presented
+    private int _awaitFullSequence = -1;
+    private int _shownIndex = -1;          // list index of the frame currently on screen
+    private bool _playing;
+    private int _playDirection;
+    private long _lastStepTicks;
+    private bool _boundaryHintShown;
+    private VirtualKey _heldKey = VirtualKey.None;
+    private int _heldDirection;
+    private bool _settingsOpen;
+    private bool _rawFallbackHintShown;
 
     private NativeImageList? _list;
     private bool _nativeVerified;
@@ -63,6 +100,7 @@ public sealed partial class MainWindow : Window
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
         _dwellTimer = CreateTimer(DwellDelay, OnDwellElapsed);
         _hintTimer = CreateTimer(HintDuration, () => HintToast.Opacity = 0);
+        _holdTimer = CreateTimer(HoldDelay, OnHoldElapsed);
         _openButtonMagnet = new MagneticEffect(MagnetArea, OpenButton);
 
         SetupWindowChrome();
@@ -79,13 +117,27 @@ public sealed partial class MainWindow : Window
         Viewer.ViewChanged += (_, _) => SyncZoomControls();
         Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
+        Viewer.SizeChanged += (_, _) => UpdateCacheViewport();
+
+        Activated += (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated)
+            {
+                ReleaseHeldKey();  // a key-up may never arrive while another window has focus
+            }
+        };
 
         Closed += (_, _) =>
         {
+            ReleaseHeldKey();
+            UnhookPump();
             _dwellTimer.Stop();
             _hintTimer.Stop();
+            _holdTimer.Stop();
             _openButtonMagnet.Dispose();
             _loader.Dispose();
+            _cache?.Dispose();  // joins the native workers and returns every cached frame to the OS
+            _cache = null;
             _list?.Dispose();
             _list = null;
         };
@@ -178,7 +230,7 @@ public sealed partial class MainWindow : Window
         IndexText.Text = index >= 0 && count > 0 ? $"{index + 1} / {count}" : "1 / 1";
     }
 
-    private void UpdateStatusBarMetadata(string path, NativeImage? image)
+    private void UpdateStatusBarMetadata(string path, NativeImage? image, bool readColorProfile = true)
     {
         if (image is not null)
         {
@@ -203,6 +255,15 @@ public sealed partial class MainWindow : Window
             FileSizeText.Text = "—";
         }
 
+        if (readColorProfile)
+        {
+            RefreshColorProfile(path);
+        }
+    }
+
+    /// <summary>Reads the embedded ICC profile name in the background (skipped per frame during playback).</summary>
+    private void RefreshColorProfile(string path)
+    {
         int seq = _shownSequence;
         ColorProfileText.Text = "…";
         _ = Task.Run(() => ColorProfileReader.ReadProfileName(path)).ContinueWith(t =>
@@ -344,6 +405,12 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
+            // New target: stop playback and give the old folder's frames back to the OS now.
+            ReleaseHeldKey();
+            _awaitIndex = -1;
+            _awaitFullIndex = -1;
+            _cache?.Clear();
+
             if (isFile)
             {
                 if (NativeMethods.IsSupportedPath(path) == 0)
@@ -356,6 +423,7 @@ public sealed partial class MainWindow : Window
                 _list?.Dispose();
                 _list = null;
                 _currentIndex = -1;
+                _shownIndex = -1;
                 _currentPath = path;
                 RequestPreview(path, -1);
             }
@@ -379,10 +447,12 @@ public sealed partial class MainWindow : Window
 
             _list?.Dispose();
             _list = list;
+            EnsureCache()?.SetList(list);  // prefetching around the selected image starts now
             int index = list.CurrentIndex;
             if (isFile && index >= 0 && string.Equals(list.GetPath(index), _currentPath, StringComparison.OrdinalIgnoreCase))
             {
-                _currentIndex = index;  // already decoding / shown
+                _currentIndex = index;  // already decoding / shown by the first-paint loader
+                _shownIndex = index;
                 UpdateIndexText(index);
             }
             else if (index >= 0)
@@ -486,7 +556,337 @@ public sealed partial class MainWindow : Window
         }
         _currentIndex = index;
         _currentPath = path;
-        RequestPreview(path, index);
+        if (_cache is null)
+        {
+            RequestPreview(path, index);
+            return;
+        }
+
+        _sequence++;
+        _loader.CancelFull();
+        _awaitFullIndex = -1;
+        _cache.SetCurrent(index);
+        if (TryPresentFromCache(index, path, playback: false))
+        {
+            _awaitIndex = -1;  // prefetched: on screen with zero wait
+        }
+        else
+        {
+            _awaitIndex = index;
+            _cache.Request(index, QualityTier.Preview);
+            HookPump();
+        }
+        RestartDwellTimer();
+    }
+
+    // ================================================================== prefetch cache (Phase 2)
+
+    private AppSettings AppConfig => _appSettings ??= AppSettings.Load();
+
+    private NativeFrameCache? EnsureCache()
+    {
+        if (_cache is not null)
+        {
+            return _cache;
+        }
+        try
+        {
+            _cache = new NativeFrameCache(AppConfig.Cache.ToSnapshot());
+            UpdateCacheViewport();
+        }
+        catch (Exception ex) when (ex is OutOfMemoryException or DllNotFoundException or EntryPointNotFoundException)
+        {
+            _cache = null;  // fall back to the single-image loader
+        }
+        return _cache;
+    }
+
+    private void UpdateCacheViewport()
+    {
+        if (_cache is null)
+        {
+            return;
+        }
+        (uint width, uint height) = PreviewBox();
+        _cache.SetViewport(width, height);
+    }
+
+    /// <summary>
+    /// Presents the cached preview of <paramref name="index"/> if it is decoded.
+    /// Returns false while it is still pending. Decode errors are shown in place.
+    /// </summary>
+    private bool TryPresentFromCache(int index, string path, bool playback)
+    {
+        if (_cache is null)
+        {
+            return false;
+        }
+        int status = _cache.TryGet(index, QualityTier.Preview, out NativeImage? image);
+        if (status == NativeStatus.Pending)
+        {
+            return false;
+        }
+        PresentCachedFrame(index, path, status, image, playback);
+        return true;
+    }
+
+    /// <summary>Shows a cache lookup result (takes ownership of <paramref name="image"/>).</summary>
+    private void PresentCachedFrame(int index, string path, int status, NativeImage? image, bool playback)
+    {
+        using (image)
+        {
+            _shownSequence = _sequence;
+            _shownIndex = index;
+            UpdateTitle(path);
+            UpdateIndexText(index);
+            if (status != NativeStatus.Ok || image is null)
+            {
+                Viewer.ShowError(DescribeStatus(status), path);
+                UpdateStatusBarMetadata(path, null, readColorProfile: false);
+                SyncZoomControls();
+                return;
+            }
+            NativeImageInfo info = image.Info;
+            Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
+            Viewer.SetPreview(image);  // copied into the reused WriteableBitmap
+            UpdateStatusBarMetadata(path, image, readColorProfile: !playback);
+        }
+    }
+
+    private void HookPump()
+    {
+        if (!_pumpHooked)
+        {
+            _pumpHooked = true;
+            CompositionTarget.Rendering += OnPumpRendering;
+        }
+    }
+
+    private void UnhookPump()
+    {
+        if (_pumpHooked)
+        {
+            _pumpHooked = false;
+            CompositionTarget.Rendering -= OnPumpRendering;
+        }
+    }
+
+    /// <summary>Per-vsync poll of the cache while something is pending or playing; unhooks itself when idle.</summary>
+    private void OnPumpRendering(object? sender, object e)
+    {
+        if (_cache is null || _list is null)
+        {
+            _playing = false;
+            _awaitIndex = -1;
+            _awaitFullIndex = -1;
+        }
+        else
+        {
+            if (_playing)
+            {
+                StepPlayback();
+            }
+            else if (_awaitIndex >= 0)
+            {
+                if (_awaitIndex != _currentIndex || _currentPath is null)
+                {
+                    _awaitIndex = -1;
+                }
+                else if (TryPresentFromCache(_awaitIndex, _currentPath, playback: false))
+                {
+                    _awaitIndex = -1;
+                }
+            }
+            if (_awaitFullIndex >= 0)
+            {
+                PollFullFrame();
+            }
+        }
+        if (!_playing && _awaitIndex < 0 && _awaitFullIndex < 0)
+        {
+            UnhookPump();
+        }
+    }
+
+    private void PollFullFrame()
+    {
+        if (_cache is null || _playing || _awaitFullIndex != _currentIndex || _awaitFullSequence != _sequence)
+        {
+            _awaitFullIndex = -1;
+            return;
+        }
+        int status = _cache.TryGet(_awaitFullIndex, QualityTier.Full, out NativeImage? image);
+        if (status == NativeStatus.Pending)
+        {
+            return;
+        }
+        _awaitFullIndex = -1;
+        using (image)
+        {
+            if (status != NativeStatus.Ok || image is null || _shownSequence != _sequence)
+            {
+                return;
+            }
+            Viewer.SetFull(image);
+            if (image.IsEmbeddedPreview && !_rawFallbackHintShown)
+            {
+                _rawFallbackHintShown = true;
+                ShowHint("未检测到系统 RAW 解码扩展，当前显示内嵌最大预览图");
+            }
+        }
+    }
+
+    // ================================================================== held-key playback (frame stepper)
+
+    private void OnArrowKeyDown(VirtualKey key, int direction, bool repeat)
+    {
+        if (!repeat)
+        {
+            // Fresh press: exactly one image, immediately (a tap never plays).
+            if (_playing)
+            {
+                StopPlayback();
+            }
+            _heldKey = key;
+            _heldDirection = direction;
+            _boundaryHintShown = false;
+            Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false, fromHeldKey: true);
+            _holdTimer.Stop();
+            _holdTimer.Start();
+            return;
+        }
+        if (_cache is null || _list is null)
+        {
+            // No prefetch cache (should not happen): Phase 1 behaviour.
+            Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: true, fromHeldKey: true);
+            return;
+        }
+        if (!_playing && key == _heldKey)
+        {
+            StartPlayback(direction);  // auto-repeat arrived before the hold timer
+        }
+        // While playing, auto-repeat events are ignored: the frame stepper drives the pace.
+    }
+
+    private void OnArrowKeyUp(VirtualKey key)
+    {
+        if (key == _heldKey)
+        {
+            ReleaseHeldKey();
+        }
+        _arrowHeld = false;
+        RestartDwellTimer();
+    }
+
+    private void OnHoldElapsed()
+    {
+        if (_heldKey != VirtualKey.None && !_playing && IsKeyDown(_heldKey))
+        {
+            StartPlayback(_heldDirection);
+        }
+    }
+
+    private void ReleaseHeldKey()
+    {
+        _heldKey = VirtualKey.None;
+        _arrowHeld = false;
+        _holdTimer.Stop();
+        StopPlayback();
+    }
+
+    private static bool IsKeyDown(VirtualKey key) =>
+        InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
+
+    private void StartPlayback(int direction)
+    {
+        if (_playing || _cache is null || _list is null || !_viewerMode)
+        {
+            return;
+        }
+        _playing = true;
+        _arrowHeld = true;
+        _playDirection = direction < 0 ? -1 : 1;
+        _awaitIndex = -1;
+        _awaitFullIndex = -1;
+        _dwellTimer.Stop();
+        _loader.CancelFull();
+        // Burst: every native worker now decodes ahead in the travel direction.
+        _cache.SetBurst(true, _playDirection);
+        _lastStepTicks = _clock.ElapsedTicks;  // the press already showed one frame
+        HookPump();
+    }
+
+    private void StopPlayback()
+    {
+        if (!_playing)
+        {
+            return;
+        }
+        _playing = false;
+        _arrowHeld = false;
+        // The native cache keeps the burst frames for ~500 ms (a quick re-press
+        // continues seamlessly), then trims to the normal budget and returns the
+        // pages to the OS.
+        _cache?.SetBurst(false, 0);
+        if (_currentPath is not null && _shownIndex == _currentIndex)
+        {
+            RefreshColorProfile(_currentPath);
+        }
+        else if (_currentIndex >= 0 && _currentPath is not null)
+        {
+            _awaitIndex = _currentIndex;
+            HookPump();
+        }
+        RestartDwellTimer();  // dwell ~180 ms -> full resolution on demand
+    }
+
+    /// <summary>
+    /// One vsync tick of playback. Advances by exactly one image per ~33 ms, and only
+    /// when that image is decoded: 1 -> 2 -> 3 -> 4, never jumping over frames.
+    /// </summary>
+    private void StepPlayback()
+    {
+        if (_cache is null || _list is null || _heldKey == VirtualKey.None || !IsKeyDown(_heldKey))
+        {
+            ReleaseHeldKey();
+            return;
+        }
+        long now = _clock.ElapsedTicks;
+        if (now - _lastStepTicks < PlaybackStepTicks - PlaybackStepSlackTicks)
+        {
+            return;
+        }
+        int next = _currentIndex + _playDirection;
+        if (next < 0 || next >= _list.Count)
+        {
+            if (!_boundaryHintShown)
+            {
+                _boundaryHintShown = true;
+                ShowHint(_playDirection > 0 ? "已经是最后一张" : "已经是第一张");
+            }
+            return;
+        }
+        string? path = _list.GetPath(next);
+        if (path is null)
+        {
+            return;
+        }
+        int status = _cache.TryGet(next, QualityTier.Preview, out NativeImage? frame);
+        if (status == NativeStatus.Pending)
+        {
+            _cache.Request(next, QualityTier.Preview);  // not decoded yet: wait, do not skip ahead
+            return;
+        }
+
+        _list.Select(next);
+        _currentIndex = next;
+        _currentPath = path;
+        _sequence++;
+        _cache.SetCurrent(next);
+        PresentCachedFrame(next, path, status, frame, playback: true);
+
+        // Steady cadence without catch-up bursts after a wait.
+        _lastStepTicks = now - _lastStepTicks > 2 * PlaybackStepTicks ? now : _lastStepTicks + PlaybackStepTicks;
     }
 
     private void RequestPreview(string path, int index)
@@ -514,11 +914,12 @@ public sealed partial class MainWindow : Window
     {
         using (frame)
         {
-            if (frame.Sequence < _shownSequence)
+            if (frame.Sequence < _shownSequence || (_cache is not null && frame.Sequence != _sequence))
             {
-                return;  // an even newer frame is already on screen
+                return;  // a newer frame is already on screen / requested
             }
             _shownSequence = frame.Sequence;
+            _shownIndex = frame.Index >= 0 ? frame.Index : _currentIndex;
             UpdateTitle(frame.Path);
             UpdateIndexText(frame.Index >= 0 ? frame.Index : _currentIndex);
 
@@ -556,7 +957,7 @@ public sealed partial class MainWindow : Window
 
     private void OnDwellElapsed()
     {
-        if (_arrowHeld)
+        if (_arrowHeld || _playing)
         {
             return;  // key-up restarts the timer
         }
@@ -576,6 +977,15 @@ public sealed partial class MainWindow : Window
             return;
         }
         _fullRequestedSequence = _sequence;
+        if (_cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
+        {
+            // Stage two through the cache: RAW -> system codec / largest embedded preview.
+            _cache.Request(_currentIndex, QualityTier.Full);
+            _awaitFullIndex = _currentIndex;
+            _awaitFullSequence = _sequence;
+            HookPump();
+            return;
+        }
         _loader.RequestFull(_sequence, _currentIndex, _currentPath);
     }
 
@@ -595,6 +1005,15 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (ctrl && e.Key == CommaKey)
+        {
+            if (!repeat)
+            {
+                _ = ShowCacheSettingsAsync();
+            }
+            e.Handled = true;
+            return;
+        }
         if (!_viewerMode)
         {
             return;
@@ -603,12 +1022,12 @@ public sealed partial class MainWindow : Window
         {
             case VirtualKey.Left:
             case VirtualKey.PageUp:
-                Navigate(NavCommand.Previous, repeat, fromHeldKey: true);
+                OnArrowKeyDown(e.Key, -1, repeat);
                 e.Handled = true;
                 break;
             case VirtualKey.Right:
             case VirtualKey.PageDown:
-                Navigate(NavCommand.Next, repeat, fromHeldKey: true);
+                OnArrowKeyDown(e.Key, +1, repeat);
                 e.Handled = true;
                 break;
             case VirtualKey.Home:
@@ -639,8 +1058,7 @@ public sealed partial class MainWindow : Window
     {
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.PageUp or VirtualKey.PageDown)
         {
-            _arrowHeld = false;
-            RestartDwellTimer();
+            OnArrowKeyUp(e.Key);
         }
     }
 
@@ -677,6 +1095,47 @@ public sealed partial class MainWindow : Window
     private void TreeGlassButton_Click(object? sender, EventArgs e) => ShowHint("左侧目录树面板将于 Phase 4 接入");
 
     private void InfoGlassButton_Click(object? sender, EventArgs e) => ShowHint("右侧详细信息与直方图抽屉将于 Phase 4 接入");
+
+    // ================================================================== cache settings (Phase 2)
+
+    private void CacheSettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowCacheSettingsAsync();
+
+    private async Task ShowCacheSettingsAsync()
+    {
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (_settingsOpen || root is null)
+        {
+            return;
+        }
+        _settingsOpen = true;
+        try
+        {
+            ReleaseHeldKey();
+            CacheSettings? updated = await CacheSettingsDialog.ShowAsync(root, AppConfig.Cache, _cache, DispatcherQueue);
+            if (updated is null)
+            {
+                return;
+            }
+            AppConfig.Cache = updated;
+            if (!AppConfig.TrySave(out string? error))
+            {
+                ShowHint($"设置保存失败：{error}");
+            }
+            _cache?.Configure(updated.ToSnapshot());
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            ShowHint("无法加载 Yaiv.Native.dll");
+        }
+        finally
+        {
+            _settingsOpen = false;
+            if (_viewerMode)
+            {
+                Viewer.Focus(FocusState.Programmatic);
+            }
+        }
+    }
 
     private void ShowHint(string text)
     {

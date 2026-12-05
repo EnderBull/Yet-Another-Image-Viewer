@@ -1,0 +1,652 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "yaiv/core/prefetch_engine.h"
+
+#include <algorithm>
+#include <atomic>
+#include <new>
+#include <utility>
+
+namespace yaiv::core {
+
+namespace {
+
+constexpr std::size_t kMaxQueuedRequests = 64;
+constexpr std::uint32_t kMinBoxEdge = 16;
+constexpr std::uint32_t kMaxBoxEdge = 16384;
+
+void SetCancel(std::int32_t& flag) noexcept {
+    std::atomic_ref<std::int32_t>(flag).store(1, std::memory_order_relaxed);
+}
+
+bool IsCancelled(std::int32_t& flag) noexcept {
+    return std::atomic_ref<std::int32_t>(flag).load(std::memory_order_relaxed) != 0;
+}
+
+}  // namespace
+
+int PrefetchEngine::DefaultWorkerCount(unsigned hardwareConcurrency) noexcept {
+    const int hc = hardwareConcurrency > 64u ? 64 : static_cast<int>(hardwareConcurrency);
+    return std::clamp(hc - 2, 2, 12);
+}
+
+PrefetchEngine::PrefetchEngine(PrefetchConfig config, DecodeFunction decode, MemoryInfoFunction memoryInfo)
+    : config_(std::move(config)), decode_(std::move(decode)), memoryInfo_(std::move(memoryInfo)) {
+    if (!memoryInfo_) {
+        memoryInfo_ = [] { return QuerySystemMemory(); };
+    }
+    config_.normalAhead = std::max(config_.normalAhead, 0);
+    config_.normalBehind = std::max(config_.normalBehind, 0);
+    config_.burstMaxLookahead = std::max(config_.burstMaxLookahead, 1);
+    config_.fullMaxEdge = std::clamp(config_.fullMaxEdge, kMinBoxEdge, kMaxBoxEdge);
+    const int workers = config_.workerThreads > 0 ? std::min(config_.workerThreads, 64)
+                                                  : DefaultWorkerCount(std::thread::hardware_concurrency());
+    config_.workerThreads = workers;
+    try {
+        workers_.reserve(static_cast<std::size_t>(workers));
+        for (int i = 0; i < workers; ++i) {
+            workers_.emplace_back([this] { WorkerLoop(); });
+        }
+        maintenance_ = std::thread([this] { MaintenanceLoop(); });
+    } catch (...) {
+        {
+            std::lock_guard lock(mutex_);
+            stop_ = true;
+        }
+        workCv_.notify_all();
+        maintenanceCv_.notify_all();
+        for (std::thread& t : workers_) {
+            if (t.joinable()) {
+                t.join();
+            }
+        }
+        throw;
+    }
+}
+
+PrefetchEngine::~PrefetchEngine() {
+    {
+        std::lock_guard lock(mutex_);
+        stop_ = true;
+        CancelAllLocked();
+    }
+    workCv_.notify_all();
+    readyCv_.notify_all();
+    maintenanceCv_.notify_all();
+    for (std::thread& t : workers_) {
+        if (t.joinable()) {
+            t.join();
+        }
+    }
+    if (maintenance_.joinable()) {
+        maintenance_.join();
+    }
+}
+
+// ------------------------------------------------------------------ config
+
+void PrefetchEngine::SetMemoryPolicy(const MemoryPolicy& policy) {
+    std::vector<PrefetchCache::Entry> released;
+    {
+        std::lock_guard lock(mutex_);
+        config_.memory = policy;
+        memoryQueried_ = false;  // re-evaluate with fresh numbers
+        cache_.EvictToBudget(BudgetLocked(), ContextLocked(), &released);
+    }
+    workCv_.notify_all();
+}
+
+MemoryPolicy PrefetchEngine::GetMemoryPolicy() const {
+    std::lock_guard lock(mutex_);
+    return config_.memory;
+}
+
+void PrefetchEngine::SetBurstReleaseDelay(std::chrono::milliseconds delay) {
+    std::lock_guard lock(mutex_);
+    config_.burstReleaseDelay = std::max(delay, std::chrono::milliseconds(0));
+}
+
+void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t current) {
+    std::vector<PrefetchCache::Entry> released;
+    {
+        std::lock_guard lock(mutex_);
+        ++generation_;
+        CancelAllLocked();
+        requests_.clear();
+        cache_.Clear(&released);
+        paths_ = std::move(utf8Paths);
+        current_ = (current >= 0 && static_cast<std::uint64_t>(current) < paths_.size()) ? current
+                   : paths_.empty()                                                       ? -1
+                                                                                          : 0;
+        direction_ = +1;
+        burst_ = false;
+        burstGrace_ = false;
+        trimPending_ = false;
+        suspended_ = false;
+        previewBytesEma_ = 0.0;
+    }
+    released.clear();  // pages go back to the OS here, outside the lock
+    workCv_.notify_all();
+    readyCv_.notify_all();
+}
+
+std::size_t PrefetchEngine::ListSize() const {
+    std::lock_guard lock(mutex_);
+    return paths_.size();
+}
+
+void PrefetchEngine::SetViewport(std::uint32_t width, std::uint32_t height) {
+    {
+        std::lock_guard lock(mutex_);
+        boxWidth_ = std::clamp(width, kMinBoxEdge, kMaxBoxEdge);
+        boxHeight_ = std::clamp(height, kMinBoxEdge, kMaxBoxEdge);
+    }
+    workCv_.notify_all();
+}
+
+// ------------------------------------------------------------------ navigation
+
+bool PrefetchEngine::SetCurrent(std::int64_t index) {
+    {
+        std::lock_guard lock(mutex_);
+        if (!IndexValidLocked(index)) {
+            return false;
+        }
+        if (!burst_ && current_ >= 0 && index != current_) {
+            direction_ = index > current_ ? +1 : -1;
+        }
+        current_ = index;
+        suspended_ = false;
+        CancelIrrelevantLocked();
+    }
+    workCv_.notify_all();
+    return true;
+}
+
+void PrefetchEngine::SetBurst(bool enabled, int direction) {
+    std::vector<PrefetchCache::Entry> released;
+    {
+        std::lock_guard lock(mutex_);
+        if (direction != 0) {
+            direction_ = direction < 0 ? -1 : +1;
+        }
+        if (enabled) {
+            burst_ = true;
+            burstGrace_ = false;
+            trimPending_ = false;
+            suspended_ = false;
+        } else if (burst_) {
+            burst_ = false;
+            if (config_.burstReleaseDelay.count() <= 0) {
+                burstGrace_ = false;
+                trimPending_ = false;
+                TrimLocked(released);
+            } else {
+                burstGrace_ = true;
+                trimPending_ = true;
+                trimDeadline_ = std::chrono::steady_clock::now() + config_.burstReleaseDelay;
+            }
+        }
+        CancelIrrelevantLocked();
+    }
+    released.clear();
+    workCv_.notify_all();
+    maintenanceCv_.notify_all();
+}
+
+bool PrefetchEngine::Request(std::int64_t index, QualityTier tier) {
+    {
+        std::lock_guard lock(mutex_);
+        if (!IndexValidLocked(index)) {
+            return false;
+        }
+        suspended_ = false;
+        const FrameKey key{index, tier};
+        if (!NeedsDecodeLocked(key) || InflightLocked(key)) {
+            return true;
+        }
+        const auto it = std::find(requests_.begin(), requests_.end(), key);
+        if (it != requests_.end()) {
+            requests_.erase(it);
+        }
+        requests_.push_front(key);
+        while (requests_.size() > kMaxQueuedRequests) {
+            requests_.pop_back();
+        }
+    }
+    workCv_.notify_all();
+    return true;
+}
+
+FrameLookup PrefetchEngine::TryGet(std::int64_t index, QualityTier tier) const {
+    std::lock_guard lock(mutex_);
+    FrameLookup result;
+    if (!IndexValidLocked(index)) {
+        return result;
+    }
+    result.entry = cache_.Find(FrameKey{index, tier});
+    if (!result.entry) {
+        result.state = LookupState::Pending;
+        return result;
+    }
+    result.status = result.entry->status;
+    result.state = result.entry->Ok() ? LookupState::Ready : LookupState::Failed;
+    if (result.state == LookupState::Failed) {
+        result.entry.reset();
+    }
+    return result;
+}
+
+FrameLookup PrefetchEngine::Wait(std::int64_t index, QualityTier tier, std::chrono::milliseconds timeout) {
+    FrameLookup first = TryGet(index, tier);
+    if (first.state != LookupState::Pending) {
+        return first;
+    }
+    Request(index, tier);
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    std::unique_lock lock(mutex_);
+    const FrameKey key{index, tier};
+    readyCv_.wait_until(lock, deadline, [&] { return stop_ || !IndexValidLocked(index) || cache_.Contains(key); });
+    lock.unlock();
+    return TryGet(index, tier);
+}
+
+void PrefetchEngine::ReleaseBurst() {
+    std::vector<PrefetchCache::Entry> released;
+    {
+        std::lock_guard lock(mutex_);
+        burst_ = false;
+        burstGrace_ = false;
+        trimPending_ = false;
+        TrimLocked(released);
+    }
+    released.clear();
+    workCv_.notify_all();
+    maintenanceCv_.notify_all();
+}
+
+void PrefetchEngine::Clear() {
+    std::vector<PrefetchCache::Entry> released;
+    {
+        std::lock_guard lock(mutex_);
+        CancelAllLocked();
+        requests_.clear();
+        cache_.Clear(&released);
+        burst_ = false;
+        burstGrace_ = false;
+        trimPending_ = false;
+        suspended_ = true;
+    }
+    released.clear();
+    readyCv_.notify_all();
+    maintenanceCv_.notify_all();
+}
+
+bool PrefetchEngine::WaitForIdle(std::chrono::milliseconds timeout) {
+    std::unique_lock lock(mutex_);
+    return readyCv_.wait_for(lock, timeout, [&] { return stop_ || (inflight_.empty() && !NextCandidateLocked()); });
+}
+
+PrefetchStats PrefetchEngine::Stats() const {
+    std::lock_guard lock(mutex_);
+    PrefetchStats s;
+    s.budgetBytes = BudgetLocked();
+    const std::uint64_t used = cache_.BytesUsed();
+    s.usedBytes = used;
+    s.normalBudgetBytes = ComputeNormalBudget(config_.memory, memory_, used);
+    s.burstBudgetBytes = ComputeBurstBudget(config_.memory, memory_, used);
+    if (memory_) {
+        s.totalPhysicalBytes = memory_->totalPhysical;
+        s.availablePhysicalBytes = memory_->availablePhysical;
+    }
+    s.frameCount = cache_.Count();
+    s.inflightCount = inflight_.size();
+    s.currentIndex = current_;
+    s.direction = direction_;
+    s.burst = burst_;
+    s.burstGrace = burstGrace_;
+    s.suspended = suspended_;
+    s.workerThreads = config_.workerThreads;
+    s.decodesCompleted = decodesCompleted_;
+    s.decodesCancelled = decodesCancelled_;
+    return s;
+}
+
+// ------------------------------------------------------------------ threads
+
+void PrefetchEngine::WorkerLoop() {
+    std::unique_lock lock(mutex_);
+    while (true) {
+        std::shared_ptr<Job> job;
+        while (true) {
+            if (stop_) {
+                return;
+            }
+            job = PickJobLocked();
+            if (job) {
+                break;
+            }
+            workCv_.wait(lock);
+        }
+        lock.unlock();
+
+        DecodeResult result = RunDecode(*job);
+
+        std::vector<PrefetchCache::Entry> released;
+        lock.lock();
+        inflight_.erase(std::remove(inflight_.begin(), inflight_.end(), job), inflight_.end());
+        const bool cancelled = IsCancelled(job->cancel) || job->generation != generation_ ||
+                               result.status == DecodeStatus::Cancelled || stop_;
+        if (cancelled) {
+            ++decodesCancelled_;
+        } else {
+            ++decodesCompleted_;
+            try {
+                auto frame = std::make_shared<CachedFrame>();
+                frame->status = result.status;
+                frame->boxWidth = job->boxWidth;
+                frame->boxHeight = job->boxHeight;
+                frame->generation = job->generation;
+                if (result.status == DecodeStatus::Ok) {
+                    if (result.image.frame.Valid()) {
+                        frame->image = std::move(result.image);
+                    } else {
+                        frame->status = DecodeStatus::Failed;
+                    }
+                }
+                if (job->key.tier == QualityTier::Preview && frame->Bytes() > 0) {
+                    const double bytes = static_cast<double>(frame->Bytes());
+                    previewBytesEma_ = previewBytesEma_ <= 0.0 ? bytes : previewBytesEma_ * 0.8 + bytes * 0.2;
+                }
+                cache_.Insert(job->key, std::move(frame), BudgetLocked(), ContextLocked(), &released);
+            } catch (const std::bad_alloc&) {
+                // Bookkeeping allocation failed: drop the frame, the planner retries later.
+            }
+        }
+        readyCv_.notify_all();
+        workCv_.notify_all();
+        if (!released.empty()) {
+            lock.unlock();
+            released.clear();
+            lock.lock();
+        }
+    }
+}
+
+void PrefetchEngine::MaintenanceLoop() {
+    std::unique_lock lock(mutex_);
+    while (!stop_) {
+        if (!trimPending_) {
+            maintenanceCv_.wait(lock);
+            continue;
+        }
+        if (std::chrono::steady_clock::now() < trimDeadline_) {
+            maintenanceCv_.wait_until(lock, trimDeadline_);
+            continue;
+        }
+        trimPending_ = false;
+        burstGrace_ = false;
+        std::vector<PrefetchCache::Entry> released;
+        TrimLocked(released);
+        lock.unlock();
+        released.clear();
+        workCv_.notify_all();
+        lock.lock();
+    }
+}
+
+DecodeResult PrefetchEngine::RunDecode(Job& job) const {
+    DecodeRequest request;
+    request.format = config_.pixelFormat;
+    request.quality = job.key.tier;
+    request.maxWidth = job.boxWidth;
+    request.maxHeight = job.boxHeight;
+    request.applyExifOrientation = true;
+    request.cancel = CancellationToken(&job.cancel);
+    try {
+        if (!decode_) {
+            DecodeResult r;
+            r.status = DecodeStatus::Failed;
+            return r;
+        }
+        return decode_(job.path, request);
+    } catch (const std::bad_alloc&) {
+        DecodeResult r;
+        r.status = DecodeStatus::OutOfMemory;
+        return r;
+    } catch (...) {
+        DecodeResult r;
+        r.status = DecodeStatus::Failed;
+        return r;
+    }
+}
+
+// ------------------------------------------------------------------ planning
+
+std::shared_ptr<PrefetchEngine::Job> PrefetchEngine::PickJobLocked() {
+    // Drop queued requests that no longer make sense.
+    requests_.erase(std::remove_if(requests_.begin(), requests_.end(),
+                                   [&](const FrameKey& k) { return !RequestViableLocked(k); }),
+                    requests_.end());
+    const std::optional<FrameKey> key = NextCandidateLocked();
+    if (!key) {
+        return nullptr;
+    }
+    const auto it = std::find(requests_.begin(), requests_.end(), *key);
+    if (it != requests_.end()) {
+        requests_.erase(it);
+    }
+    auto job = std::make_shared<Job>();
+    job->key = *key;
+    job->path = paths_[static_cast<std::size_t>(key->index)];
+    job->generation = generation_;
+    if (key->tier == QualityTier::Full) {
+        job->boxWidth = config_.fullMaxEdge;
+        job->boxHeight = config_.fullMaxEdge;
+    } else {
+        job->boxWidth = boxWidth_;
+        job->boxHeight = boxHeight_;
+    }
+    job->estimatedBytes = EstimateBytesLocked(*key);
+    inflight_.push_back(job);
+    return job;
+}
+
+std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
+    if (stop_ || suspended_ || paths_.empty() || current_ < 0) {
+        return std::nullopt;
+    }
+    // 1. Explicit requests, most recent first.
+    for (const FrameKey& k : requests_) {
+        if (RequestViableLocked(k)) {
+            return k;
+        }
+    }
+
+    // 2. Directional plan.
+    const EvictionContext ctx = ContextLocked();
+    const std::uint64_t budget = BudgetLocked();
+    const std::uint64_t used = cache_.BytesUsed() + InflightBytesLocked();
+    double worst = 0.0;
+    bool worstKnown = false;
+
+    auto consider = [&](std::int64_t offset) -> std::optional<FrameKey> {
+        const std::int64_t index = current_ + offset * direction_;
+        if (!IndexValidLocked(index)) {
+            return std::nullopt;
+        }
+        const FrameKey key{index, QualityTier::Preview};
+        if (InflightLocked(key) || !NeedsDecodeLocked(key)) {
+            return std::nullopt;
+        }
+        if (offset != 0 && used + EstimateBytesLocked(key) > budget) {
+            // Over budget: only worth it if something less valuable can make room.
+            if (!worstKnown) {
+                worst = cache_.WorstEvictableCost(ctx);
+                worstKnown = true;
+            }
+            if (!(PrefetchCache::EvictionCost(key, ctx) < worst)) {
+                return std::nullopt;
+            }
+        }
+        return key;
+    };
+
+    if (auto k = consider(0)) {
+        return k;
+    }
+    if (burst_) {
+        for (std::int64_t offset = 1; offset <= config_.burstMaxLookahead; ++offset) {
+            const std::int64_t index = current_ + offset * direction_;
+            if (!IndexValidLocked(index)) {
+                break;
+            }
+            if (auto k = consider(offset)) {
+                return k;
+            }
+        }
+        return std::nullopt;
+    }
+    // Normal browsing: two ahead, one behind, two ahead, one behind, ...
+    std::int64_t ahead = 1;
+    std::int64_t behind = 1;
+    while (ahead <= config_.normalAhead || behind <= config_.normalBehind) {
+        for (int i = 0; i < 2 && ahead <= config_.normalAhead; ++i, ++ahead) {
+            if (auto k = consider(ahead)) {
+                return k;
+            }
+        }
+        if (behind <= config_.normalBehind) {
+            if (auto k = consider(-behind)) {
+                return k;
+            }
+            ++behind;
+        }
+    }
+    return std::nullopt;
+}
+
+bool PrefetchEngine::RequestViableLocked(const FrameKey& key) const {
+    if (!IndexValidLocked(key.index)) {
+        return false;
+    }
+    if (key.tier == QualityTier::Full && key.index != current_) {
+        return false;  // full-resolution work is only for the displayed image
+    }
+    return NeedsDecodeLocked(key) && !InflightLocked(key);
+}
+
+bool PrefetchEngine::NeedsDecodeLocked(const FrameKey& key) const {
+    const PrefetchCache::Entry entry = cache_.Find(key);
+    if (!entry) {
+        return true;
+    }
+    if (key.tier == QualityTier::Preview && entry->Ok() && (entry->image.flags & kImageFlagDownscaled) != 0) {
+        // The canvas grew by more than ~10 %: the cached preview is too soft.
+        const bool tooNarrow = static_cast<std::uint64_t>(entry->boxWidth) * 10 < static_cast<std::uint64_t>(boxWidth_) * 9;
+        const bool tooShort = static_cast<std::uint64_t>(entry->boxHeight) * 10 < static_cast<std::uint64_t>(boxHeight_) * 9;
+        return tooNarrow || tooShort;
+    }
+    return false;
+}
+
+bool PrefetchEngine::InflightLocked(const FrameKey& key) const {
+    return std::any_of(inflight_.begin(), inflight_.end(), [&](const std::shared_ptr<Job>& j) {
+        return j->key == key && j->generation == generation_ && !IsCancelled(j->cancel);
+    });
+}
+
+bool PrefetchEngine::RelevantLocked(const Job& job) const {
+    if (job.generation != generation_ || suspended_ || stop_) {
+        return false;
+    }
+    if (job.key.tier == QualityTier::Full) {
+        return job.key.index == current_;
+    }
+    const std::int64_t ahead = (job.key.index - current_) * direction_;
+    if (burst_) {
+        return ahead >= 0 && ahead <= config_.burstMaxLookahead;
+    }
+    if (ahead >= -config_.normalBehind && ahead <= config_.normalAhead) {
+        return true;
+    }
+    return std::find(requests_.begin(), requests_.end(), job.key) != requests_.end();
+}
+
+bool PrefetchEngine::IndexValidLocked(std::int64_t index) const noexcept {
+    return index >= 0 && static_cast<std::uint64_t>(index) < paths_.size();
+}
+
+void PrefetchEngine::CancelIrrelevantLocked() {
+    for (const std::shared_ptr<Job>& job : inflight_) {
+        if (!RelevantLocked(*job)) {
+            SetCancel(job->cancel);
+        }
+    }
+}
+
+void PrefetchEngine::CancelAllLocked() {
+    for (const std::shared_ptr<Job>& job : inflight_) {
+        SetCancel(job->cancel);
+    }
+}
+
+void PrefetchEngine::TrimLocked(std::vector<PrefetchCache::Entry>& released) {
+    const std::uint64_t normal = ComputeNormalBudget(config_.memory, memory_, cache_.BytesUsed());
+    EvictionContext ctx = ContextLocked();
+    ctx.burst = true;  // after a burst, whatever is behind goes first
+    cache_.EvictToBudget(normal, ctx, &released);
+    CancelIrrelevantLocked();
+}
+
+void PrefetchEngine::RefreshMemoryLocked() const {
+    const auto now = std::chrono::steady_clock::now();
+    if (memoryQueried_ && now - memoryStamp_ < config_.memoryRefreshInterval) {
+        return;
+    }
+    memory_ = memoryInfo_ ? memoryInfo_() : std::nullopt;
+    memoryStamp_ = now;
+    memoryQueried_ = true;
+}
+
+std::uint64_t PrefetchEngine::BudgetLocked() const {
+    RefreshMemoryLocked();
+    const std::uint64_t used = cache_.BytesUsed();
+    if (burst_ || burstGrace_) {
+        return ComputeBurstBudget(config_.memory, memory_, used);
+    }
+    return ComputeNormalBudget(config_.memory, memory_, used);
+}
+
+std::uint64_t PrefetchEngine::InflightBytesLocked() const {
+    std::uint64_t sum = 0;
+    for (const std::shared_ptr<Job>& job : inflight_) {
+        if (!IsCancelled(job->cancel)) {
+            sum += job->estimatedBytes;
+        }
+    }
+    return sum;
+}
+
+std::uint64_t PrefetchEngine::EstimateBytesLocked(const FrameKey& key) const {
+    if (key.tier == QualityTier::Full) {
+        const PrefetchCache::Entry preview = cache_.Find(FrameKey{key.index, QualityTier::Preview});
+        if (preview && preview->Ok()) {
+            return static_cast<std::uint64_t>(preview->image.sourceWidth) * preview->image.sourceHeight * 4u;
+        }
+        return static_cast<std::uint64_t>(boxWidth_) * boxHeight_ * 16u;
+    }
+    if (previewBytesEma_ > 0.0) {
+        return static_cast<std::uint64_t>(previewBytesEma_);
+    }
+    return static_cast<std::uint64_t>(boxWidth_) * boxHeight_ * 4u;
+}
+
+EvictionContext PrefetchEngine::ContextLocked() const noexcept {
+    EvictionContext ctx;
+    ctx.current = current_;
+    ctx.direction = direction_;
+    ctx.burst = burst_ || burstGrace_;
+    return ctx;
+}
+
+}  // namespace yaiv::core

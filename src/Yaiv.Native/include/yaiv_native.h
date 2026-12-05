@@ -7,9 +7,11 @@
  *   - Functions returning yaiv_status return YAIV_OK (0) on success.
  *   - Every exported function is noexcept from the caller's point of view
  *     (C++ exceptions never cross the boundary).
- *   - Handles (yaiv_list*, yaiv_image*) are opaque. yaiv_list functions are
- *     internally synchronised; a yaiv_image is immutable after creation and
- *     may be read from any thread.
+ *   - Handles (yaiv_list*, yaiv_image*, yaiv_cache*) are opaque. yaiv_list and
+ *     yaiv_cache functions are internally synchronised; a yaiv_image is
+ *     immutable after creation and may be read from any thread. Images handed
+ *     out by the cache share the cached pixels (reference counted): releasing
+ *     the handle never invalidates the cache and vice versa.
  *   - Struct layouts are blittable and mirrored 1:1 in
  *     src/Yaiv.App/Interop/NativeMethods.cs. Bump YAIV_NATIVE_ABI_VERSION on
  *     any incompatible change.
@@ -20,7 +22,9 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define YAIV_NATIVE_ABI_VERSION 1u
+/* v2 (Phase 2): yaiv_cache prefetch engine, YAIV_E_PENDING,
+ * YAIV_IMAGE_EMBEDDED_PREVIEW, yaiv_decode_options.prefer_embedded_preview. */
+#define YAIV_NATIVE_ABI_VERSION 2u
 
 #if defined(YAIV_NATIVE_STATIC)
 #  define YAIV_API
@@ -58,7 +62,8 @@ enum {
     YAIV_E_EMPTY = 7,
     YAIV_E_BUFFER_TOO_SMALL = 8,
     YAIV_E_IO = 9,
-    YAIV_E_FAILED = 10
+    YAIV_E_FAILED = 10,
+    YAIV_E_PENDING = 11   /* cache: frame not decoded yet (queued / in flight) */
 };
 
 YAIV_API uint32_t YAIV_CALL yaiv_native_abi_version(void);
@@ -150,7 +155,10 @@ enum {
     YAIV_IMAGE_HAS_ALPHA = 1u << 0,
     YAIV_IMAGE_HDR = 1u << 1,
     YAIV_IMAGE_ANIMATED = 1u << 2,
-    YAIV_IMAGE_DOWNSCALED = 1u << 3
+    YAIV_IMAGE_DOWNSCALED = 1u << 3,
+    /* Pixels come from the JPEG preview embedded in a RAW file (stage one), or a
+     * full-quality request fell back to it because no RAW codec is installed. */
+    YAIV_IMAGE_EMBEDDED_PREVIEW = 1u << 4
 };
 
 typedef struct yaiv_decode_options {
@@ -159,7 +167,7 @@ typedef struct yaiv_decode_options {
     uint32_t max_width;           /* 0 = no limit (full resolution) */
     uint32_t max_height;          /* 0 = no limit */
     int32_t apply_orientation;    /* non-zero: apply EXIF orientation */
-    int32_t reserved;
+    int32_t prefer_embedded_preview; /* non-zero: Preview tier (RAW: embedded JPEG, milliseconds) */
     int32_t* cancel_flag;         /* optional; set *cancel_flag != 0 to cancel */
 } yaiv_decode_options;
 
@@ -189,6 +197,91 @@ YAIV_API const uint8_t* YAIV_CALL yaiv_image_get_pixels(const yaiv_image* image)
 YAIV_API yaiv_status YAIV_CALL yaiv_image_get_format_name(const yaiv_image* image, char* buffer,
                                                           int32_t buffer_size, int32_t* required_size);
 YAIV_API void YAIV_CALL yaiv_image_release(yaiv_image* image);
+
+/* ---- system memory -------------------------------------------------- */
+
+/* Total / currently available physical memory in bytes (either pointer may be NULL). */
+YAIV_API yaiv_status YAIV_CALL yaiv_query_system_memory(uint64_t* out_total, uint64_t* out_available);
+
+/* ---- prefetch cache (Phase 2) --------------------------------------- */
+/*
+ * Multi-threaded, direction-aware decode cache over one image list.
+ *   - normal browsing: current image + small window biased to the travel
+ *     direction, inside the normal budget (default 1.5 GiB);
+ *   - burst (arrow key held): all workers decode ahead (+1, +2, ... +N) inside
+ *     the burst budget (default: 50 % of RAM, capped by 80 % of available);
+ *   - leaving burst: after burst_release_delay_ms frames beyond the normal
+ *     budget are evicted and their pages returned to the OS (VirtualFree).
+ * All functions are non-blocking except yaiv_cache_wait and yaiv_cache_destroy.
+ */
+
+typedef struct yaiv_cache yaiv_cache;
+
+typedef int32_t yaiv_quality_tier;
+enum { YAIV_TIER_PREVIEW = 0, YAIV_TIER_FULL = 1 };
+
+typedef int32_t yaiv_burst_policy;
+enum {
+    YAIV_BURST_AUTO = 0,      /* min(50 % of total RAM, 80 % of available) */
+    YAIV_BURST_FIXED = 1,     /* burst_fixed_bytes (still under the 85 % red line) */
+    YAIV_BURST_UNLIMITED = 2  /* only the 85 %-of-available red line */
+};
+
+typedef struct yaiv_cache_config {
+    uint32_t struct_size;           /* sizeof(yaiv_cache_config) */
+    int32_t worker_threads;         /* 0 = clamp(cores - 2, 2, 12); used at creation only */
+    uint64_t normal_budget_bytes;   /* 0 = 1.5 GiB */
+    yaiv_burst_policy burst_policy;
+    int32_t burst_release_delay_ms; /* < 0 = default (500 ms); 0 = release immediately */
+    uint64_t burst_fixed_bytes;     /* YAIV_BURST_FIXED only */
+    uint32_t full_max_edge;         /* box of YAIV_TIER_FULL decodes, 0 = 16384; creation only */
+    int32_t reserved;
+} yaiv_cache_config;
+
+typedef struct yaiv_cache_stats {
+    uint32_t struct_size;           /* in: sizeof(yaiv_cache_stats) */
+    int32_t in_burst;
+    uint64_t used_bytes;            /* OS memory held by cached frames */
+    uint64_t budget_bytes;          /* budget in force right now */
+    uint64_t normal_budget_bytes;   /* effective normal budget */
+    uint64_t burst_budget_bytes;    /* effective burst budget */
+    uint64_t total_physical_bytes;
+    uint64_t available_physical_bytes;
+    uint32_t frame_count;
+    uint32_t inflight_count;
+    int32_t current_index;
+    int32_t worker_threads;
+} yaiv_cache_stats;
+
+/* Fills *config with the defaults (struct_size set). */
+YAIV_API void YAIV_CALL yaiv_cache_config_init(yaiv_cache_config* config);
+/* config may be NULL (defaults). Returns NULL on failure. */
+YAIV_API yaiv_cache* YAIV_CALL yaiv_cache_create(const yaiv_cache_config* config);
+/* Cancels in-flight work, joins the worker threads and frees every cached frame. */
+YAIV_API void YAIV_CALL yaiv_cache_destroy(yaiv_cache* cache);
+/* Updates the memory policy and the burst release delay at run time. */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_configure(yaiv_cache* cache, const yaiv_cache_config* config);
+/* Copies the list's paths and current index; drops all cached frames (new folder). */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv_list* list);
+/* Preview box in physical pixels (canvas size). */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_viewport(yaiv_cache* cache, uint32_t width, uint32_t height);
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_current(yaiv_cache* cache, int32_t index);
+/* enabled: non-zero = burst. direction: +1 forward, -1 backward, 0 = keep. */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_burst(yaiv_cache* cache, int32_t enabled, int32_t direction);
+/* Asynchronous top-priority decode of one frame. */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_request(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier);
+/* Non-blocking. YAIV_OK + *out_image (release with yaiv_image_release), YAIV_E_PENDING,
+ * or the cached decode error (YAIV_E_CORRUPT, YAIV_E_UNSUPPORTED, ...). */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_try_get(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier,
+                                                  yaiv_image** out_image);
+/* Like try_get but requests the frame and blocks up to timeout_ms (YAIV_E_PENDING on timeout). */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_wait(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier,
+                                               uint32_t timeout_ms, yaiv_image** out_image);
+/* Leaves burst mode and trims to the normal budget now (pages returned to the OS). */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_release_burst(yaiv_cache* cache);
+/* Drops every cached frame now; prefetching pauses until the next navigation call. */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_clear(yaiv_cache* cache);
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_get_stats(const yaiv_cache* cache, yaiv_cache_stats* out_stats);
 
 #ifdef __cplusplus
 }  /* extern "C" */

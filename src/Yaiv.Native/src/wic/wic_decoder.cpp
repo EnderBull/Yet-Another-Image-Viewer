@@ -166,35 +166,13 @@ UINT LargestFrameIndex(IWICBitmapDecoder* decoder, UINT frameCount) {
     return best;
 }
 
-}  // namespace
-
-std::vector<std::string> WicDecoder::Extensions() const {
-    return core::ExtensionFilter::Phase1Defaults().Extensions();
-}
-
-DecodeResult WicDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
-    ThreadComScope com;
-    if (!com.Usable()) {
-        return Fail(DecodeStatus::Failed, "CoInitializeEx failed");
-    }
-
-    const std::wstring path = Utf8ToWide(utf8Path);
-    if (path.empty()) {
-        return Fail(DecodeStatus::NotFound, "invalid UTF-8 path");
-    }
-
-    ComPtr<IWICImagingFactory> factory;
-    HRESULT hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
-    if (FAILED(hr)) {
-        return Fail(DecodeStatus::Failed, "cannot create WIC factory", hr);
-    }
-
-    ComPtr<IWICBitmapDecoder> decoder;
-    hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
-                                            &decoder);
-    if (FAILED(hr)) {
-        return FailHr("CreateDecoderFromFilename", hr);
-    }
+// Shared pipeline once a WIC decoder exists (file or memory stream).
+// orientationOverride: 1..8 forces that orientation, 0 reads it from metadata.
+DecodeResult DecodeWithDecoder(IWICImagingFactory* factoryRaw, IWICBitmapDecoder* decoderRaw,
+                               const core::DecodeRequest& request, int orientationOverride) {
+    ComPtr<IWICImagingFactory> factory = factoryRaw;
+    ComPtr<IWICBitmapDecoder> decoder = decoderRaw;
+    HRESULT hr = S_OK;
 
     GUID container{};
     decoder->GetContainerFormat(&container);
@@ -221,7 +199,11 @@ DecodeResult WicDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     frame->GetPixelFormat(&framePixelFormat);
     const bool hasAlpha = PixelFormatHasAlpha(factory.Get(), framePixelFormat);
 
-    const int orientation = request.applyExifOrientation ? ReadExifOrientation(frame.Get()) : 1;
+    int orientation = 1;
+    if (request.applyExifOrientation) {
+        orientation = (orientationOverride >= 1 && orientationOverride <= 8) ? orientationOverride
+                                                                            : ReadExifOrientation(frame.Get());
+    }
     const bool swapAxes = core::OrientationSwapsAxes(orientation);
     const UINT displayWidth = swapAxes ? height : width;
     const UINT displayHeight = swapAxes ? width : height;
@@ -327,6 +309,80 @@ DecodeResult WicDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     }
     result.image.flags = flags;
     return result;
+}
+
+ComPtr<IWICImagingFactory> CreateFactory(HRESULT& hr) {
+    ComPtr<IWICImagingFactory> factory;
+    hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory));
+    return factory;
+}
+
+}  // namespace
+
+std::vector<std::string> WicDecoder::Extensions() const {
+    return core::ExtensionFilter::Phase1Defaults().Extensions();
+}
+
+DecodeResult WicDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
+    return DecodeFile(utf8Path, request);
+}
+
+DecodeResult DecodeFile(std::string_view utf8Path, const core::DecodeRequest& request) {
+    ThreadComScope com;
+    if (!com.Usable()) {
+        return Fail(DecodeStatus::Failed, "CoInitializeEx failed");
+    }
+
+    const std::wstring path = Utf8ToWide(utf8Path);
+    if (path.empty()) {
+        return Fail(DecodeStatus::NotFound, "invalid UTF-8 path");
+    }
+
+    HRESULT hr = S_OK;
+    ComPtr<IWICImagingFactory> factory = CreateFactory(hr);
+    if (FAILED(hr) || !factory) {
+        return Fail(DecodeStatus::Failed, "cannot create WIC factory", hr);
+    }
+
+    ComPtr<IWICBitmapDecoder> decoder;
+    hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand,
+                                            &decoder);
+    if (FAILED(hr)) {
+        return FailHr("CreateDecoderFromFilename", hr);
+    }
+    return DecodeWithDecoder(factory.Get(), decoder.Get(), request, 0);
+}
+
+DecodeResult DecodeMemory(const void* data, std::size_t size, const core::DecodeRequest& request,
+                          int orientationOverride) {
+    if (data == nullptr || size == 0 || size > static_cast<std::size_t>(MAXDWORD)) {
+        return Fail(DecodeStatus::Corrupt, "empty or oversized memory image");
+    }
+    ThreadComScope com;
+    if (!com.Usable()) {
+        return Fail(DecodeStatus::Failed, "CoInitializeEx failed");
+    }
+    HRESULT hr = S_OK;
+    ComPtr<IWICImagingFactory> factory = CreateFactory(hr);
+    if (FAILED(hr) || !factory) {
+        return Fail(DecodeStatus::Failed, "cannot create WIC factory", hr);
+    }
+    ComPtr<IWICStream> stream;
+    hr = factory->CreateStream(&stream);
+    if (SUCCEEDED(hr)) {
+        // WIC reads the caller's buffer in place: it must outlive the decoder,
+        // which it does (everything below completes before we return).
+        hr = stream->InitializeFromMemory(static_cast<BYTE*>(const_cast<void*>(data)), static_cast<DWORD>(size));
+    }
+    if (FAILED(hr)) {
+        return FailHr("IWICStream::InitializeFromMemory", hr);
+    }
+    ComPtr<IWICBitmapDecoder> decoder;
+    hr = factory->CreateDecoderFromStream(stream.Get(), nullptr, WICDecodeMetadataCacheOnDemand, &decoder);
+    if (FAILED(hr)) {
+        return FailHr("CreateDecoderFromStream", hr);
+    }
+    return DecodeWithDecoder(factory.Get(), decoder.Get(), request, orientationOverride);
 }
 
 }  // namespace yaiv::native::wic
