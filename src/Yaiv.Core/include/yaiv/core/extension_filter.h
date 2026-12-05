@@ -24,6 +24,8 @@ public:
 
     // Phase 1 set: the raster formats decoded by the built-in WIC codecs.
     static ExtensionFilter Phase1Defaults();
+    // Camera RAW formats handled by the RAW decoder (embedded preview first).
+    static ExtensionFilter RawDefaults();
 
     // Accepts "jpg", ".jpg" or "JPG".
     void Add(std::string_view extension);

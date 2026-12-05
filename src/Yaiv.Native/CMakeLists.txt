@@ -7,12 +7,16 @@ endif()
 
 add_library(Yaiv.Native SHARED
     include/yaiv_native.h
+    src/abi_types.h
     src/native_abi.cpp
+    src/native_cache_abi.cpp
     src/platform_decoders.h
     src/platform_decoders_win.cpp
     src/wic/com_init.h
     src/wic/wic_decoder.h
     src/wic/wic_decoder.cpp
+    src/raw/raw_decoder.h
+    src/raw/raw_decoder.cpp
     src/Yaiv.Native.rc
 )
 

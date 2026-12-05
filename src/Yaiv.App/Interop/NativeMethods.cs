@@ -17,6 +17,7 @@ internal static class NativeStatus
     public const int BufferTooSmall = 8;
     public const int IoError = 9;
     public const int Failed = 10;
+    public const int Pending = 11;
 }
 
 internal enum NavCommand : int
@@ -56,6 +57,20 @@ internal enum NativeImageFlags : uint
     Hdr = 1u << 1,
     Animated = 1u << 2,
     Downscaled = 1u << 3,
+    EmbeddedPreview = 1u << 4,
+}
+
+internal enum QualityTier : int
+{
+    Preview = 0,
+    Full = 1,
+}
+
+internal enum BurstPolicy : int
+{
+    Auto = 0,
+    Fixed = 1,
+    Unlimited = 2,
 }
 
 /// <summary>Mirror of <c>yaiv_viewport</c> (64 bytes). All values in physical pixels.</summary>
@@ -82,7 +97,7 @@ internal unsafe struct NativeDecodeOptions
     public uint MaxWidth;
     public uint MaxHeight;
     public int ApplyOrientation;
-    public int Reserved;
+    public int PreferEmbeddedPreview;
     public int* CancelFlag;
 }
 
@@ -103,10 +118,42 @@ internal struct NativeImageInfo
     public ulong PixelsSize;
 }
 
+/// <summary>Mirror of <c>yaiv_cache_config</c> (40 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeCacheConfig
+{
+    public uint StructSize;
+    public int WorkerThreads;
+    public ulong NormalBudgetBytes;
+    public BurstPolicy BurstPolicy;
+    public int BurstReleaseDelayMs;
+    public ulong BurstFixedBytes;
+    public uint FullMaxEdge;
+    public int Reserved;
+}
+
+/// <summary>Mirror of <c>yaiv_cache_stats</c> (72 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeCacheStats
+{
+    public uint StructSize;
+    public int InBurst;
+    public ulong UsedBytes;
+    public ulong BudgetBytes;
+    public ulong NormalBudgetBytes;
+    public ulong BurstBudgetBytes;
+    public ulong TotalPhysicalBytes;
+    public ulong AvailablePhysicalBytes;
+    public uint FrameCount;
+    public uint InflightCount;
+    public int CurrentIndex;
+    public int WorkerThreads;
+}
+
 internal static unsafe partial class NativeMethods
 {
     public const string LibraryName = "Yaiv.Native";
-    public const uint ExpectedAbiVersion = 1;
+    public const uint ExpectedAbiVersion = 2;
 
     // ---- general -------------------------------------------------------
     [LibraryImport(LibraryName, EntryPoint = "yaiv_native_abi_version")]
@@ -201,6 +248,53 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_release")]
     public static partial void ImageRelease(nint image);
+
+    // ---- system memory (ABI v2) ----------------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_query_system_memory")]
+    public static partial int QuerySystemMemory(out ulong total, out ulong available);
+
+    // ---- prefetch cache (ABI v2) ---------------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_config_init")]
+    public static partial void CacheConfigInit(out NativeCacheConfig config);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_create")]
+    public static partial nint CacheCreate(in NativeCacheConfig config);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_destroy")]
+    public static partial void CacheDestroy(nint cache);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_configure")]
+    public static partial int CacheConfigure(nint cache, in NativeCacheConfig config);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_list")]
+    public static partial int CacheSetList(nint cache, nint list);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_viewport")]
+    public static partial int CacheSetViewport(nint cache, uint width, uint height);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_current")]
+    public static partial int CacheSetCurrent(nint cache, int index);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_burst")]
+    public static partial int CacheSetBurst(nint cache, int enabled, int direction);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_request")]
+    public static partial int CacheRequest(nint cache, int index, QualityTier tier);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_try_get")]
+    public static partial int CacheTryGet(nint cache, int index, QualityTier tier, out nint image);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_wait")]
+    public static partial int CacheWait(nint cache, int index, QualityTier tier, uint timeoutMs, out nint image);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_release_burst")]
+    public static partial int CacheReleaseBurst(nint cache);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_clear")]
+    public static partial int CacheClear(nint cache);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_get_stats")]
+    public static partial int CacheGetStats(nint cache, ref NativeCacheStats stats);
 
     // ---- helpers -------------------------------------------------------
     public static string StatusMessage(int status) =>

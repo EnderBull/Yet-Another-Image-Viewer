@@ -30,6 +30,9 @@ internal sealed unsafe class NativeImageList : IDisposable
 
     private nint Handle => _handle != nint.Zero ? _handle : throw new ObjectDisposedException(nameof(NativeImageList));
 
+    /// <summary>Raw <c>yaiv_list*</c> for other native calls (e.g. yaiv_cache_set_list). Valid until Dispose.</summary>
+    internal nint DangerousHandle => Handle;
+
     /// <summary>Opens an image (selects it) or a folder (selects the first image). Returns a NativeStatus code.</summary>
     public int Open(string path) => NativeMethods.ListOpen(Handle, path);
 

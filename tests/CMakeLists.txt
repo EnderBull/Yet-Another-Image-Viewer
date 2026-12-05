@@ -12,11 +12,22 @@ target_link_libraries(yaiv_core_tests PRIVATE Yaiv::Core)
 target_include_directories(yaiv_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 add_test(NAME core_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_core_tests>)
 
-# The platform-neutral C ABI (the exact surface the C# app P/Invokes) compiled
-# statically together with a fake decoder. The WIC decoder is not part of it.
+# Phase 2: OS page buffers + memory budget, prefetch cache / engine, RAW previews.
+foreach(name memory prefetch raw_preview)
+    add_executable(yaiv_${name}_tests ${name}_tests.cpp)
+    target_link_libraries(yaiv_${name}_tests PRIVATE Yaiv::Core)
+    target_include_directories(yaiv_${name}_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
+endforeach()
+set_tests_properties(prefetch_tests PROPERTIES TIMEOUT 300)
+
+# The platform-neutral C ABI (the exact surface the C# app P/Invokes, incl. the
+# v2 yaiv_cache_*) compiled statically together with a fake decoder. The WIC and
+# RAW decoders are not part of it.
 add_executable(yaiv_native_abi_tests
     native_abi_tests.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_abi.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_cache_abi.cpp
 )
 target_compile_definitions(yaiv_native_abi_tests PRIVATE YAIV_NATIVE_STATIC)
 target_include_directories(yaiv_native_abi_tests PRIVATE

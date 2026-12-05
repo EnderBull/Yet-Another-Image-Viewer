@@ -40,6 +40,21 @@ ExtensionFilter ExtensionFilter::Phase1Defaults() {
     };
 }
 
+ExtensionFilter ExtensionFilter::RawDefaults() {
+    return ExtensionFilter{
+        "dng",  // Adobe DNG
+        "arw",  // Sony
+        "nef",  // Nikon
+        "cr2",  // Canon (TIFF based)
+        "cr3",  // Canon (ISO BMFF based)
+        "orf",  // Olympus / OM System
+        "rw2",  // Panasonic
+        "raf",  // Fujifilm
+        "pef",  // Pentax
+        "srw",  // Samsung
+    };
+}
+
 void ExtensionFilter::Add(std::string_view extension) {
     if (!extension.empty() && extension.front() == '.') {
         extension.remove_prefix(1);

@@ -5,6 +5,8 @@
 // (*) WebP needs the Windows WebP codec, which ships with Windows 11.
 #pragma once
 
+#include <cstddef>
+
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::native::wic {
@@ -16,5 +18,16 @@ public:
     int Priority() const noexcept override { return 0; }  // generic fallback; specialised decoders go higher
     core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
 };
+
+// Decodes a file with whichever WIC codec claims it (built-in codecs, and the
+// system RAW codec when the "Raw Image Extension" is installed).
+core::DecodeResult DecodeFile(std::string_view utf8Path, const core::DecodeRequest& request);
+
+// Decodes an in-memory image (IWICStream::InitializeFromMemory), e.g. the JPEG
+// preview extracted from a RAW file. `data` must stay valid during the call.
+// orientationOverride: 1..8 applies that EXIF orientation instead of reading
+// the stream's own metadata; 0 reads it from the stream.
+core::DecodeResult DecodeMemory(const void* data, std::size_t size, const core::DecodeRequest& request,
+                                int orientationOverride);
 
 }  // namespace yaiv::native::wic

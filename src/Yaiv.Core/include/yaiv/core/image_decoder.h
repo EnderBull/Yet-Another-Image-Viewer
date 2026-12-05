@@ -28,8 +28,18 @@ private:
     std::int32_t* flag_ = nullptr;
 };
 
+// Quality tier of a decode / cache entry (two-stage progressive pipeline).
+//   Preview : fastest screen-sized frame. RAW decoders return the embedded
+//             JPEG preview (milliseconds) — used for browsing and burst playback.
+//   Full    : best available rendition (full RAW demosaic when a codec exists).
+enum class QualityTier : std::uint8_t {
+    Preview = 0,
+    Full = 1,
+};
+
 struct DecodeRequest {
     PixelFormat format = PixelFormat::Bgra8Premultiplied;
+    QualityTier quality = QualityTier::Full;
     // Optional bounding box (in upright/display orientation). When non-zero
     // and the image is larger, decoders should produce a downscaled image that
     // fits the box, preserving aspect ratio (fast preview path).
@@ -55,6 +65,9 @@ enum ImageFlags : std::uint32_t {
     kImageFlagHdr = 1u << 1,
     kImageFlagAnimated = 1u << 2,
     kImageFlagDownscaled = 1u << 3,  // frame is smaller than the source (preview)
+    // Frame comes from a JPEG preview embedded in a RAW file (stage one), or a
+    // Full request fell back to it because no RAW codec is available.
+    kImageFlagEmbeddedPreview = 1u << 4,
 };
 
 struct DecodedImage {

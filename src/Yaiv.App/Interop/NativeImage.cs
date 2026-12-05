@@ -25,9 +25,15 @@ internal sealed unsafe class NativeImage : SafeHandle
         return true;
     }
 
-    /// <summary>Decodes on the calling thread (never call on the UI thread).</summary>
+    /// <summary>True when the pixels come from a JPEG preview embedded in a RAW file.</summary>
+    public bool IsEmbeddedPreview => (Info.Flags & NativeImageFlags.EmbeddedPreview) != 0;
+
+    /// <summary>
+    /// Decodes on the calling thread (never call on the UI thread).
+    /// <paramref name="preferEmbeddedPreview"/> selects the fast Preview tier (RAW: embedded JPEG).
+    /// </summary>
     public static int Decode(string path, NativePixelFormat format, uint maxWidth, uint maxHeight,
-                             DecodeCancellation? cancellation, out NativeImage? image)
+                             DecodeCancellation? cancellation, out NativeImage? image, bool preferEmbeddedPreview = false)
     {
         image = null;
         var options = new NativeDecodeOptions
@@ -37,6 +43,7 @@ internal sealed unsafe class NativeImage : SafeHandle
             MaxWidth = maxWidth,
             MaxHeight = maxHeight,
             ApplyOrientation = 1,
+            PreferEmbeddedPreview = preferEmbeddedPreview ? 1 : 0,
             CancelFlag = cancellation is null ? null : cancellation.FlagPointer,
         };
         int status = NativeMethods.DecodeFile(path, in options, out nint raw);
@@ -44,7 +51,20 @@ internal sealed unsafe class NativeImage : SafeHandle
         {
             return status == NativeStatus.Ok ? NativeStatus.Failed : status;
         }
+        return Adopt(raw, out image);
+    }
 
+    /// <summary>
+    /// Takes ownership of a raw <c>yaiv_image*</c> (from yaiv_decode_file or the prefetch
+    /// cache) and reads its info. The handle is released on failure.
+    /// </summary>
+    internal static int Adopt(nint raw, out NativeImage? image)
+    {
+        image = null;
+        if (raw == nint.Zero)
+        {
+            return NativeStatus.Failed;
+        }
         var result = new NativeImage(raw);
         if (NativeMethods.ImageGetInfo(raw, out NativeImageInfo info) != NativeStatus.Ok)
         {

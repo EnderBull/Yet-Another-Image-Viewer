@@ -3,7 +3,7 @@
 
 #include <cstring>
 #include <limits>
-#include <new>
+#include <utility>
 
 namespace yaiv::core {
 
@@ -32,12 +32,11 @@ FrameBuffer FrameBuffer::Allocate(std::uint32_t width, std::uint32_t height, Pix
     if (size > static_cast<std::uint64_t>(std::numeric_limits<std::ptrdiff_t>::max())) {
         return fb;
     }
-    std::unique_ptr<std::byte[]> data(new (std::nothrow) std::byte[static_cast<std::size_t>(size)]);
-    if (!data) {
+    PageAlignedBuffer storage = PageAlignedBuffer::Allocate(static_cast<std::size_t>(size));
+    if (!storage.Valid()) {
         return fb;
     }
-    fb.data_ = std::move(data);
-    fb.size_ = static_cast<std::size_t>(size);
+    fb.storage_ = std::move(storage);
     fb.width_ = width;
     fb.height_ = height;
     fb.stride_ = static_cast<std::uint32_t>(stride);
