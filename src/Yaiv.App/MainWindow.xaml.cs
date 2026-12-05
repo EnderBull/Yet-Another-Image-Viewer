@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
@@ -75,7 +76,17 @@ public sealed partial class MainWindow : Window
         ContentHost.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), handledEventsToo: true);
         ContentHost.PointerExited += OnContentPointerExited;
 
-        Viewer.ViewChanged += (_, _) => SyncZoomControls();
+        Func<GlassBackdropSnapshot> backdropProvider = () => Viewer.GetBackdropSnapshot(RootGrid.ActualTheme == ElementTheme.Dark);
+        TreeGlassButton.BindBackdrop(ContentHost, backdropProvider);
+        InfoGlassButton.BindBackdrop(ContentHost, backdropProvider);
+        PrevGlassButton.BindBackdrop(ContentHost, backdropProvider);
+        NextGlassButton.BindBackdrop(ContentHost, backdropProvider);
+
+        Viewer.ViewChanged += (_, _) =>
+        {
+            SyncZoomControls();
+            NotifyGlassBackdropChanged();
+        };
         Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
 
@@ -115,7 +126,11 @@ public sealed partial class MainWindow : Window
             RootGrid.Background = brush;
         }
 
-        RootGrid.ActualThemeChanged += (_, _) => UpdateCaptionButtonColors();
+        RootGrid.ActualThemeChanged += (_, _) =>
+        {
+            UpdateCaptionButtonColors();
+            NotifyGlassBackdropChanged();
+        };
         RootGrid.Loaded += (_, _) =>
         {
             UpdateCaptionButtonColors();
@@ -240,14 +255,25 @@ public sealed partial class MainWindow : Window
         double kb = bytes / 1024.0;
         if (kb < 1024.0)
         {
-            return $"{kb:0.0} KB";
+            return string.Create(CultureInfo.InvariantCulture, $"{kb:F1} KB");
         }
         double mb = kb / 1024.0;
         if (mb < 1024.0)
         {
-            return $"{mb:0.1} MB";
+            return string.Create(CultureInfo.InvariantCulture, $"{mb:F1} MB");
         }
-        return $"{mb / 1024.0:0.2} GB";
+        return string.Create(CultureInfo.InvariantCulture, $"{mb / 1024.0:F2} GB");
+    }
+
+    private void NotifyGlassBackdropChanged()
+    {
+        TreeGlassButton.NotifyBackdropChanged();
+        if (_viewerMode)
+        {
+            PrevGlassButton.NotifyBackdropChanged();
+            NextGlassButton.NotifyBackdropChanged();
+            InfoGlassButton.NotifyBackdropChanged();
+        }
     }
 
     // ================================================================== zoom bar sync

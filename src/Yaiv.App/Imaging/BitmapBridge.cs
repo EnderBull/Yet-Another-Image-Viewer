@@ -51,4 +51,46 @@ internal static unsafe class BitmapBridge
         bitmap.Invalidate();
         return bitmap;
     }
+
+    /// <summary>
+    /// Copies a native BGRA8 premultiplied frame into a reusable managed byte array
+    /// for real-time optical refraction sampling by floating Liquid Glass controls.
+    /// </summary>
+    public static byte[]? CopyPixels(NativeImage image, byte[]? reuse, out int width, out int height, out int stride)
+    {
+        NativeImageInfo info = image.Info;
+        width = 0;
+        height = 0;
+        stride = 0;
+        if (info.PixelFormat != NativePixelFormat.Bgra8Premultiplied || info.Width == 0 || info.Height == 0)
+        {
+            return null;
+        }
+        byte* src = image.Pixels;
+        if (src == null)
+        {
+            return null;
+        }
+        width = checked((int)info.Width);
+        height = checked((int)info.Height);
+        stride = checked(width * 4);
+        int totalBytes = checked(stride * height);
+        byte[] buffer = reuse is not null && reuse.Length >= totalBytes ? reuse : new byte[totalBytes];
+
+        fixed (byte* dst = buffer)
+        {
+            if (info.Stride == (uint)stride)
+            {
+                Buffer.MemoryCopy(src, dst, buffer.Length, totalBytes);
+            }
+            else
+            {
+                for (int y = 0; y < height; y++)
+                {
+                    Buffer.MemoryCopy(src + (long)y * info.Stride, dst + (long)y * stride, stride, stride);
+                }
+            }
+        }
+        return buffer;
+    }
 }
