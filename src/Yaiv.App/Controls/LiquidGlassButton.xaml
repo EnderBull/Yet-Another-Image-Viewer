@@ -1,0 +1,100 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Apple Liquid Glass floating control (apple-liquid-glass skill):
+     translucent backdrop blur + 34° dual-axis specular hairline rim +
+     top-left convex optical bloom + micro-TIR dark outer contour +
+     pointer-tracking specular illumination + proximity opacity + spring magnet. -->
+<UserControl
+    x:Class="Yaiv.App.Controls.LiquidGlassButton"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False"
+    UseLayoutRounding="True">
+
+    <Grid x:Name="RootHost"
+          Width="44"
+          Height="44"
+          Background="Transparent"
+          IsHitTestVisible="False"
+          Opacity="0">
+
+        <!-- Outer micro-TIR dark hairline so the glass lens remains crisp over pure white photos -->
+        <Border x:Name="GlassShell"
+                CornerRadius="22"
+                BorderThickness="0.75"
+                BorderBrush="#36000000"
+                RenderTransformOrigin="0.5,0.5">
+            <Border.RenderTransform>
+                <CompositeTransform x:Name="ShellTransform" />
+            </Border.RenderTransform>
+
+            <Grid CornerRadius="22">
+                <!-- 1. Translucent backdrop blur layer (Apple Liquid Glass dark-adaptive optical tint) -->
+                <Border x:Name="BackdropLayer" CornerRadius="22">
+                    <Border.Background>
+                        <AcrylicBrush TintColor="#161B26"
+                                      TintOpacity="0.34"
+                                      TintLuminosityOpacity="0.42"
+                                      FallbackColor="#CC1A202C" />
+                    </Border.Background>
+                </Border>
+
+                <!-- 2. Top-left 34° convex bevel optical bloom -->
+                <Border CornerRadius="22" IsHitTestVisible="False">
+                    <Border.Background>
+                        <RadialGradientBrush Center="0.20,0.16"
+                                             GradientOrigin="0.16,0.12"
+                                             RadiusX="0.88"
+                                             RadiusY="0.78">
+                            <GradientStop Offset="0.0" Color="#34FFFFFF" />
+                            <GradientStop Offset="0.55" Color="#0AFFFFFF" />
+                            <GradientStop Offset="1.0" Color="#00FFFFFF" />
+                        </RadialGradientBrush>
+                    </Border.Background>
+                </Border>
+
+                <!-- 3. Pointer-tracking internal touch/hover illumination -->
+                <Border x:Name="HoverGlow"
+                        CornerRadius="22"
+                        IsHitTestVisible="False"
+                        Opacity="0">
+                    <Border.Background>
+                        <RadialGradientBrush x:Name="HoverGlowBrush"
+                                             Center="0.5,0.5"
+                                             GradientOrigin="0.5,0.5"
+                                             RadiusX="0.65"
+                                             RadiusY="0.65">
+                            <GradientStop Offset="0.0" Color="#44FFFFFF" />
+                            <GradientStop Offset="0.55" Color="#14FFFFFF" />
+                            <GradientStop Offset="1.0" Color="#00FFFFFF" />
+                        </RadialGradientBrush>
+                    </Border.Background>
+                </Border>
+
+                <!-- 4. Apple 34° Dual-Axis Specular Hairline Rim (top-left primary + bottom-right reflected caustic) -->
+                <Border x:Name="SpecularRim"
+                        CornerRadius="22"
+                        BorderThickness="1.25"
+                        IsHitTestVisible="False">
+                    <Border.BorderBrush>
+                        <LinearGradientBrush StartPoint="0.10,0.06" EndPoint="0.90,0.94">
+                            <GradientStop Offset="0.00" Color="#E0FFFFFF" />
+                            <GradientStop Offset="0.28" Color="#2AFFFFFF" />
+                            <GradientStop Offset="0.50" Color="#0AFFFFFF" />
+                            <GradientStop Offset="0.74" Color="#24FFFFFF" />
+                            <GradientStop Offset="1.00" Color="#A6FFFFFF" />
+                        </LinearGradientBrush>
+                    </Border.BorderBrush>
+                </Border>
+
+                <!-- 5. Crisp luminous foreground glyph (high contrast over photography) -->
+                <FontIcon x:Name="IconGlyph"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center"
+                          FontSize="16"
+                          Foreground="#F4FFFFFF"
+                          IsHitTestVisible="False" />
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

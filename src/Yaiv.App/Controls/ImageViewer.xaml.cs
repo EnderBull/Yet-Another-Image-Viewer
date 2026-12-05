@@ -19,8 +19,11 @@ namespace Yaiv.App.Controls;
 /// </summary>
 public sealed partial class ImageViewer : UserControl
 {
-    /// <summary>Time constant of the exponential smooth zoom (seconds).</summary>
-    private const double ZoomTimeConstant = 0.07;
+    /// <summary>Time constant of the exponential smooth wheel zoom (seconds).</summary>
+    private const double ZoomTimeConstant = 0.065;
+
+    /// <summary>Duration of the non-linear ease-out transition for double-click / Fit / 100% (seconds).</summary>
+    private const double TransitionDuration = 0.24;
 
     private readonly InputCursor _handCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
     private readonly InputCursor _arrowCursor = InputSystemCursor.Create(InputSystemCursorShape.Arrow);
@@ -36,6 +39,13 @@ public sealed partial class ImageViewer : UserControl
     private bool _fullWantedRaised;
 
     private bool _animating;
+    private bool _transitionActive;
+    private double _transitionElapsed;
+    private double _transStartScale;
+    private double _transStartOffsetX;
+    private double _transStartOffsetY;
+    private NativeViewport _transTargetViewport;
+
     private double _targetScale = 1.0;
     private Point _zoomAnchor;
     private TimeSpan _lastFrameTime;
@@ -83,6 +93,8 @@ public sealed partial class ImageViewer : UserControl
     public bool HasImage => _hasImage;
 
     public double ZoomScale => _hasImage ? _viewport.Scale : 1.0;
+
+    public double FitScale => _hasImage ? NativeMethods.ViewportFitScale(in _viewport) : 1.0;
 
     internal Interop.ZoomMode Mode => _viewport.Mode;
 
@@ -184,28 +196,88 @@ public sealed partial class ImageViewer : UserControl
 
     // ------------------------------------------------------------------ commands
 
-    public void FitToWindow()
+    public void FitToWindow(bool animate = true)
     {
         if (!_hasImage)
         {
             return;
         }
+        NativeViewport target = _viewport;
+        NativeMethods.ViewportFit(ref target);
+        if (animate)
+        {
+            BeginTransitionTo(target);
+        }
+        else
+        {
+            StopAnimation();
+            _viewport = target;
+            _targetScale = _viewport.Scale;
+            ApplyView();
+        }
+    }
+
+    public void ZoomToActualSize(bool animate = true)
+    {
+        if (!_hasImage)
+        {
+            return;
+        }
+        NativeViewport target = _viewport;
+        NativeMethods.ViewportActualSize(ref target, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
+        if (animate)
+        {
+            BeginTransitionTo(target);
+        }
+        else
+        {
+            StopAnimation();
+            _viewport = target;
+            _targetScale = _viewport.Scale;
+            ApplyView();
+        }
+    }
+
+    /// <summary>Sets zoom directly from the bottom slider, anchored at the viewport center.</summary>
+    public void ZoomToScale(double targetScale, bool animate = false)
+    {
+        if (!_hasImage || targetScale <= 0)
+        {
+            return;
+        }
+        if (animate)
+        {
+            NativeViewport target = _viewport;
+            NativeMethods.ViewportZoomTo(ref target, targetScale, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
+            BeginTransitionTo(target);
+            return;
+        }
         StopAnimation();
-        NativeMethods.ViewportFit(ref _viewport);
+        NativeMethods.ViewportZoomTo(ref _viewport, targetScale, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
         _targetScale = _viewport.Scale;
         ApplyView();
     }
 
-    public void ZoomToActualSize()
+    private void BeginTransitionTo(NativeViewport target)
     {
-        if (!_hasImage)
+        if (Math.Abs(target.Scale - _viewport.Scale) < 1e-4 &&
+            Math.Abs(target.OffsetX - _viewport.OffsetX) < 0.5 &&
+            Math.Abs(target.OffsetY - _viewport.OffsetY) < 0.5)
         {
+            StopAnimation();
+            _viewport = target;
+            _targetScale = _viewport.Scale;
+            ApplyView();
             return;
         }
-        StopAnimation();
-        NativeMethods.ViewportActualSize(ref _viewport, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
-        _targetScale = _viewport.Scale;
-        ApplyView();
+        _transitionActive = true;
+        _transitionElapsed = 0;
+        _transStartScale = _viewport.Scale;
+        _transStartOffsetX = _viewport.OffsetX;
+        _transStartOffsetY = _viewport.OffsetY;
+        _transTargetViewport = target;
+        _targetScale = target.Scale;
+        StartAnimation();
     }
 
     // ------------------------------------------------------------------ rendering
@@ -262,6 +334,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void StopAnimation()
     {
+        _transitionActive = false;
         if (!_animating)
         {
             return;
@@ -283,7 +356,37 @@ public sealed partial class ImageViewer : UserControl
         _lastFrameTime = now;
         dt = Math.Clamp(dt, 0.0, 0.1);
 
-        // Exponential approach in log space: zoom speed feels uniform at any scale.
+        if (_transitionActive)
+        {
+            _transitionElapsed += dt;
+            double u = Math.Clamp(_transitionElapsed / TransitionDuration, 0.0, 1.0);
+            // Smooth non-linear cubic ease-out: fast responsive launch, silky deceleration.
+            double inv = 1.0 - u;
+            double ease = 1.0 - inv * inv * inv;
+
+            if (u >= 1.0)
+            {
+                _viewport = _transTargetViewport;
+                StopAnimation();
+                ApplyView();
+                return;
+            }
+
+            double s0 = _transStartScale;
+            double s1 = _transTargetViewport.Scale;
+            double nextScale = Math.Exp(Math.Log(s0) + (Math.Log(s1) - Math.Log(s0)) * ease);
+            // Linear-in-scale offset keeps the zoom anchor strictly stationary with zero curved drift.
+            double tLin = Math.Abs(s1 - s0) > 1e-6 ? (nextScale - s0) / (s1 - s0) : ease;
+
+            _viewport.Scale = nextScale;
+            _viewport.OffsetX = _transStartOffsetX + (_transTargetViewport.OffsetX - _transStartOffsetX) * tLin;
+            _viewport.OffsetY = _transStartOffsetY + (_transTargetViewport.OffsetY - _transStartOffsetY) * tLin;
+            _viewport.Mode = _transTargetViewport.Mode;
+            ApplyView();
+            return;
+        }
+
+        // Exponential approach in log space: wheel zoom speed feels uniform at any scale.
         double k = 1.0 - Math.Exp(-dt / ZoomTimeConstant);
         double next = Math.Exp(Math.Log(current) + (Math.Log(_targetScale) - Math.Log(current)) * k);
         if (Math.Abs(Math.Log(_targetScale / next)) < 0.003)
@@ -300,6 +403,10 @@ public sealed partial class ImageViewer : UserControl
     private void OnHostSizeChanged(object sender, SizeChangedEventArgs e)
     {
         Host.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        if (_transitionActive)
+        {
+            StopAnimation();
+        }
         double r = RasterScale;
         NativeMethods.ViewportSetViewSize(ref _viewport, e.NewSize.Width * r, e.NewSize.Height * r);
         if (!_animating)
@@ -330,6 +437,7 @@ public sealed partial class ImageViewer : UserControl
             return;
         }
         double r = RasterScale;
+        _transitionActive = false;
         _zoomAnchor = new Point(point.Position.X * r, point.Position.Y * r);
         double from = _animating ? _targetScale : _viewport.Scale;
         _targetScale = NativeMethods.ViewportWheelTarget(in _viewport, from, delta);
@@ -394,12 +502,11 @@ public sealed partial class ImageViewer : UserControl
         {
             return;
         }
-        StopAnimation();
         Point position = e.GetPosition(Host);
         double r = RasterScale;
-        NativeMethods.ViewportToggleFitActual(ref _viewport, position.X * r, position.Y * r);
-        _targetScale = _viewport.Scale;
-        ApplyView();
+        NativeViewport target = _viewport;
+        NativeMethods.ViewportToggleFitActual(ref target, position.X * r, position.Y * r);
+        BeginTransitionTo(target);
         e.Handled = true;
     }
 }

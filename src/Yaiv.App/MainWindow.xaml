@@ -15,9 +15,10 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ============ Title bar: file name only + system caption buttons ============ -->
+        <!-- ============ Row 0: Minimal merged Win11 title bar (file name only) ============ -->
         <Grid x:Name="AppTitleBar" Height="32" Background="Transparent">
             <TextBlock x:Name="TitleText"
                        Margin="16,0,0,0"
@@ -28,12 +29,12 @@
                        TextWrapping="NoWrap" />
         </Grid>
 
-        <!-- ============ Content ============ -->
+        <!-- ============ Row 1: Main viewing canvas + Apple Liquid Glass floating controls ============ -->
         <Grid x:Name="ContentHost" Grid.Row="1" Background="Transparent">
 
             <controls:ImageViewer x:Name="Viewer" Visibility="Collapsed" />
 
-            <!-- Empty-launch welcome canvas: no disk scan, just one primary button. -->
+            <!-- Empty-launch welcome canvas: no disk scan, single magnetic open button. -->
             <Grid x:Name="WelcomePanel">
                 <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
                     <FontIcon HorizontalAlignment="Center"
@@ -49,25 +50,20 @@
                                Style="{StaticResource CaptionTextBlockStyle}"
                                Text="Yet Another Image Viewer" />
 
-                    <!-- Magnetic capture area (slightly larger than the button). -->
+                    <!-- Stationary capture area for zero-blur spring magnetic effect -->
                     <Grid x:Name="MagnetArea"
                           Width="340"
-                          Height="132"
+                          Height="128"
                           Background="Transparent">
                         <Button x:Name="OpenButton"
                                 HorizontalAlignment="Center"
                                 VerticalAlignment="Center"
                                 Padding="24,12"
                                 CornerRadius="10"
+                                UseLayoutRounding="True"
                                 Style="{StaticResource AccentButtonStyle}"
                                 AutomationProperties.Name="打开图片或文件夹">
-                            <Button.TranslationTransition>
-                                <Vector3Transition Duration="0:0:0.22" />
-                            </Button.TranslationTransition>
-                            <StackPanel x:Name="OpenButtonContent" Orientation="Horizontal" Spacing="10">
-                                <StackPanel.TranslationTransition>
-                                    <Vector3Transition Duration="0:0:0.22" />
-                                </StackPanel.TranslationTransition>
+                            <StackPanel Orientation="Horizontal" Spacing="10">
                                 <FontIcon FontSize="16" Glyph="&#xE838;" />
                                 <TextBlock Text="打开图片或文件夹" />
                             </StackPanel>
@@ -103,7 +99,75 @@
                 </StackPanel>
             </Grid>
 
-            <!-- Drag & drop highlight. -->
+            <!-- Four Apple Liquid Glass floating controls (proximity opacity + spring magnet) -->
+            <!-- Top-left: Directory tree toggle -->
+            <controls:LiquidGlassButton x:Name="TreeGlassButton"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Top"
+                                        Margin="16,12,0,0"
+                                        ButtonSize="40"
+                                        GlyphFontSize="15"
+                                        Glyph="&#xE8B7;"
+                                        OuterRevealRadius="220"
+                                        FullOpacityRadius="64"
+                                        MagneticRadius="92"
+                                        MaxMagneticOffset="6"
+                                        Click="TreeGlassButton_Click"
+                                        ToolTipService.ToolTip="目录树"
+                                        AutomationProperties.Name="目录树" />
+
+            <!-- Top-right: Image info / EXIF / histogram drawer toggle -->
+            <controls:LiquidGlassButton x:Name="InfoGlassButton"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Top"
+                                        Margin="0,12,16,0"
+                                        ButtonSize="40"
+                                        GlyphFontSize="15"
+                                        Glyph="&#xE946;"
+                                        OuterRevealRadius="220"
+                                        FullOpacityRadius="64"
+                                        MagneticRadius="92"
+                                        MaxMagneticOffset="6"
+                                        Visibility="Collapsed"
+                                        Click="InfoGlassButton_Click"
+                                        ToolTipService.ToolTip="详细信息 (I)"
+                                        AutomationProperties.Name="详细信息" />
+
+            <!-- Left vertical center: Previous image -->
+            <controls:LiquidGlassButton x:Name="PrevGlassButton"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Center"
+                                        Margin="20,0,0,0"
+                                        ButtonSize="46"
+                                        GlyphFontSize="16"
+                                        Glyph="&#xE76B;"
+                                        OuterRevealRadius="260"
+                                        FullOpacityRadius="76"
+                                        MagneticRadius="104"
+                                        MaxMagneticOffset="7"
+                                        Visibility="Collapsed"
+                                        Click="PrevButton_Click"
+                                        ToolTipService.ToolTip="上一张 (←)"
+                                        AutomationProperties.Name="上一张" />
+
+            <!-- Right vertical center: Next image -->
+            <controls:LiquidGlassButton x:Name="NextGlassButton"
+                                        HorizontalAlignment="Right"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,20,0"
+                                        ButtonSize="46"
+                                        GlyphFontSize="16"
+                                        Glyph="&#xE76C;"
+                                        OuterRevealRadius="260"
+                                        FullOpacityRadius="76"
+                                        MagneticRadius="104"
+                                        MaxMagneticOffset="7"
+                                        Visibility="Collapsed"
+                                        Click="NextButton_Click"
+                                        ToolTipService.ToolTip="下一张 (→)"
+                                        AutomationProperties.Name="下一张" />
+
+            <!-- Drag & drop highlight -->
             <Border x:Name="DropOverlay"
                     Margin="12"
                     BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
@@ -121,9 +185,9 @@
                            Text="松开即可打开" />
             </Border>
 
-            <!-- Transient hint ("已经是最后一张" …). -->
+            <!-- Transient toast hint -->
             <Border x:Name="HintToast"
-                    Margin="0,0,0,84"
+                    Margin="0,0,0,20"
                     Padding="14,8"
                     HorizontalAlignment="Center"
                     VerticalAlignment="Bottom"
@@ -138,76 +202,138 @@
                 </Border.OpacityTransition>
                 <TextBlock x:Name="HintText" Style="{StaticResource BodyTextBlockStyle}" />
             </Border>
+        </Grid>
 
-            <!-- Floating bottom control bar: hidden by default, fades in near the bottom edge. -->
-            <Border x:Name="BottomBar"
-                    Margin="0,0,0,20"
-                    Padding="6"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Bottom"
-                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
-                    BorderThickness="1"
-                    CornerRadius="12"
-                    IsHitTestVisible="False"
-                    Opacity="0"
-                    Visibility="Collapsed">
-                <Border.OpacityTransition>
-                    <ScalarTransition Duration="0:0:0.25" />
-                </Border.OpacityTransition>
-                <Border.TranslationTransition>
-                    <Vector3Transition Duration="0:0:0.25" />
-                </Border.TranslationTransition>
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button x:Name="PrevButton"
-                            Click="PrevButton_Click"
-                            Style="{StaticResource BarButtonStyle}"
-                            ToolTipService.ToolTip="上一张 (←)"
-                            AutomationProperties.Name="上一张">
-                        <FontIcon FontSize="14" Glyph="&#xE76B;" />
-                    </Button>
+        <!-- ============ Row 2: Win11 Photos-style fixed slim bottom status & zoom bar ============ -->
+        <Border x:Name="StatusBar"
+                Grid.Row="2"
+                Height="36"
+                Padding="14,0,12,0"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0"
+                Visibility="Collapsed">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <!-- Left metadata strip: index, format, resolution, file size, color profile -->
+                <StackPanel Grid.Column="0"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Spacing="14">
                     <TextBlock x:Name="IndexText"
-                               MinWidth="76"
+                               VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               Text="—" />
+
+                    <Rectangle Width="1" Height="13" VerticalAlignment="Center"
+                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                    <TextBlock x:Name="FormatText"
                                VerticalAlignment="Center"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                Style="{StaticResource CaptionTextBlockStyle}"
-                               TextAlignment="Center" />
-                    <Button x:Name="NextButton"
-                            Click="NextButton_Click"
-                            Style="{StaticResource BarButtonStyle}"
-                            ToolTipService.ToolTip="下一张 (→)"
-                            AutomationProperties.Name="下一张">
-                        <FontIcon FontSize="14" Glyph="&#xE76C;" />
+                               FontWeight="SemiBold"
+                               Text="—" />
+
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE740;" />
+                        <TextBlock x:Name="ResolutionText"
+                                   VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Text="—" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE7C3;" />
+                        <TextBlock x:Name="FileSizeText"
+                                   VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Text="—" />
+                    </StackPanel>
+
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE790;" />
+                        <TextBlock x:Name="ColorProfileText"
+                                   VerticalAlignment="Center"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                   Text="sRGB" />
+                    </StackPanel>
+                </StackPanel>
+
+                <!-- Right zoom strip: Fit, 100%, zoom %, minus, slider, plus -->
+                <StackPanel Grid.Column="1"
+                            Orientation="Horizontal"
+                            VerticalAlignment="Center"
+                            Spacing="4">
+                    <Button x:Name="FitButton"
+                            Click="FitButton_Click"
+                            Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="适应窗口"
+                            AutomationProperties.Name="适应窗口">
+                        <FontIcon FontSize="13" Glyph="&#xE9A6;" />
                     </Button>
 
-                    <Rectangle Width="1"
-                               Height="20"
-                               Margin="6,0"
-                               VerticalAlignment="Center"
+                    <Button x:Name="ActualSizeButton"
+                            Click="ActualSizeButton_Click"
+                            Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="100% 原大"
+                            AutomationProperties.Name="100% 原大">
+                        <TextBlock FontSize="11" FontWeight="SemiBold" Text="1:1" />
+                    </Button>
+
+                    <Rectangle Width="1" Height="13" Margin="4,0" VerticalAlignment="Center"
                                Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
 
                     <TextBlock x:Name="ZoomText"
-                               MinWidth="56"
+                               MinWidth="44"
                                VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorPrimaryBrush}"
                                Style="{StaticResource CaptionTextBlockStyle}"
                                Text="100%"
-                               TextAlignment="Center" />
-                    <Button x:Name="FitButton"
-                            Click="FitButton_Click"
-                            Style="{StaticResource BarButtonStyle}"
-                            ToolTipService.ToolTip="适应窗口"
-                            AutomationProperties.Name="适应窗口">
-                        <FontIcon FontSize="14" Glyph="&#xE9A6;" />
+                               TextAlignment="Right" />
+
+                    <Button x:Name="ZoomOutButton"
+                            Click="ZoomOutButton_Click"
+                            Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="缩小"
+                            AutomationProperties.Name="缩小">
+                        <FontIcon FontSize="12" Glyph="&#xE71F;" />
                     </Button>
-                    <Button x:Name="ActualSizeButton"
-                            Click="ActualSizeButton_Click"
-                            Style="{StaticResource BarButtonStyle}"
-                            ToolTipService.ToolTip="100% 原大"
-                            AutomationProperties.Name="100% 原大">
-                        <TextBlock FontSize="12" FontWeight="SemiBold" Text="1:1" />
+
+                    <Slider x:Name="ZoomSlider"
+                            Width="124"
+                            Minimum="0"
+                            Maximum="100"
+                            StepFrequency="0.25"
+                            IsThumbToolTipEnabled="False"
+                            VerticalAlignment="Center"
+                            Margin="0,2,0,0"
+                            ValueChanged="ZoomSlider_ValueChanged"
+                            AutomationProperties.Name="缩放比例" />
+
+                    <Button x:Name="ZoomInButton"
+                            Click="ZoomInButton_Click"
+                            Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="放大"
+                            AutomationProperties.Name="放大">
+                        <FontIcon FontSize="12" Glyph="&#xE8A3;" />
                     </Button>
                 </StackPanel>
-            </Border>
-        </Grid>
+            </Grid>
+        </Border>
     </Grid>
 </Window>

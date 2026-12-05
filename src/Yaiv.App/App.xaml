@@ -11,14 +11,14 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
-            <!-- Flat icon button used in the floating control bar. -->
-            <Style x:Key="BarButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <!-- Compact flat button for the Win11-style fixed bottom status/control bar. -->
+            <Style x:Key="StatusBarButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
                 <Setter Property="Background" Value="Transparent" />
                 <Setter Property="BorderThickness" Value="0" />
-                <Setter Property="MinWidth" Value="40" />
-                <Setter Property="Height" Value="36" />
-                <Setter Property="Padding" Value="10,0" />
-                <Setter Property="CornerRadius" Value="8" />
+                <Setter Property="MinWidth" Value="28" />
+                <Setter Property="Height" Value="26" />
+                <Setter Property="Padding" Value="6,0" />
+                <Setter Property="CornerRadius" Value="4" />
                 <Setter Property="HorizontalContentAlignment" Value="Center" />
                 <Setter Property="VerticalContentAlignment" Value="Center" />
             </Style>

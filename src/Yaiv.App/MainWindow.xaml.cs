@@ -1,15 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Numerics;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
-using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
 using Windows.Graphics;
 using Windows.Storage;
 using Windows.Storage.Pickers;
@@ -20,26 +20,28 @@ using WinRT.Interop;
 using Yaiv.App.Controls;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace Yaiv.App;
 
 /// <summary>
-/// Phase 1 main window: Mica + merged title bar (file name only), empty-launch
-/// welcome canvas with one magnetic "open" button, drag &amp; drop, command-line
-/// open, natural-order arrow-key browsing and the auto-hiding bottom bar.
+/// Phase 1.5 main window: Mica + merged title bar (file name only), empty-launch
+/// welcome canvas with zero-blur spring magnetic open button, Win11 Photos-style
+/// fixed slim bottom status/zoom bar, and four Apple Liquid Glass floating buttons
+/// with continuous proximity opacity + spring magnetic hover.
 /// </summary>
 public sealed partial class MainWindow : Window
 {
     private const string AppName = "盯帧";
-    private const double BarRevealDistance = 140;  // DIPs from the bottom edge
+    private const double MinSliderScale = 0.10;   // 10%
+    private const double MaxSliderScale = 8.00;   // 800%
     private static readonly TimeSpan DwellDelay = TimeSpan.FromMilliseconds(180);
-    private static readonly TimeSpan BarHideDelay = TimeSpan.FromMilliseconds(700);
     private static readonly TimeSpan HintDuration = TimeSpan.FromMilliseconds(1400);
 
     private readonly ImageLoader _loader;
     private readonly DispatcherQueueTimer _dwellTimer;
-    private readonly DispatcherQueueTimer _barHideTimer;
     private readonly DispatcherQueueTimer _hintTimer;
+    private readonly MagneticEffect _openButtonMagnet;
 
     private NativeImageList? _list;
     private bool _nativeVerified;
@@ -51,8 +53,7 @@ public sealed partial class MainWindow : Window
     private string? _currentPath;
     private bool _arrowHeld;
     private bool _viewerMode;
-    private bool _barVisible;
-    private bool _pointerOverBar;
+    private bool _updatingZoomSlider;
 
     public MainWindow(string? initialPath)
     {
@@ -60,9 +61,8 @@ public sealed partial class MainWindow : Window
 
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
         _dwellTimer = CreateTimer(DwellDelay, OnDwellElapsed);
-        _barHideTimer = CreateTimer(BarHideDelay, HideBar);
         _hintTimer = CreateTimer(HintDuration, () => HintToast.Opacity = 0);
-        _ = new MagneticEffect(MagnetArea, OpenButton, OpenButtonContent);  // lives as long as its event subscriptions
+        _openButtonMagnet = new MagneticEffect(MagnetArea, OpenButton);
 
         SetupWindowChrome();
 
@@ -73,20 +73,17 @@ public sealed partial class MainWindow : Window
         RootGrid.Drop += OnDrop;
 
         ContentHost.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), handledEventsToo: true);
-        ContentHost.PointerExited += (_, _) => ScheduleHideBar();
-        BottomBar.PointerEntered += (_, _) => { _pointerOverBar = true; ShowBar(); };
-        BottomBar.PointerExited += (_, _) => { _pointerOverBar = false; ScheduleHideBar(); };
-        BottomBar.Translation = new Vector3(0, 8, 0);
+        ContentHost.PointerExited += OnContentPointerExited;
 
-        Viewer.ViewChanged += (_, _) => UpdateZoomText();
+        Viewer.ViewChanged += (_, _) => SyncZoomControls();
         Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
 
         Closed += (_, _) =>
         {
             _dwellTimer.Stop();
-            _barHideTimer.Stop();
             _hintTimer.Stop();
+            _openButtonMagnet.Dispose();
             _loader.Dispose();
             _list?.Dispose();
             _list = null;
@@ -153,6 +150,10 @@ public sealed partial class MainWindow : Window
     private void UpdateTitleBarInsets()
     {
         double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        if (scale <= 0)
+        {
+            scale = 1.0;
+        }
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
         AppTitleBar.Padding = new Thickness(titleBar.LeftInset / scale, 0, titleBar.RightInset / scale, 0);
     }
@@ -173,13 +174,144 @@ public sealed partial class MainWindow : Window
     private void UpdateIndexText(int index)
     {
         int count = _list?.Count ?? 0;
-        IndexText.Text = index >= 0 && count > 0 ? $"{index + 1} / {count}" : string.Empty;
+        IndexText.Text = index >= 0 && count > 0 ? $"{index + 1} / {count}" : "1 / 1";
     }
 
-    private void UpdateZoomText()
+    private void UpdateStatusBarMetadata(string path, NativeImage? image)
     {
-        ZoomText.Text = Viewer.HasImage ? $"{Math.Round(Viewer.ZoomScale * 100):0}%" : "—";
+        if (image is not null)
+        {
+            NativeImageInfo info = image.Info;
+            string fmt = FormatDisplayLabel(image.FormatName, path);
+            FormatText.Text = fmt;
+            ResolutionText.Text = $"{info.SourceWidth} × {info.SourceHeight}";
+        }
+        else
+        {
+            FormatText.Text = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+            ResolutionText.Text = "—";
+        }
+
+        try
+        {
+            long bytes = new FileInfo(path).Length;
+            FileSizeText.Text = FormatFileSize(bytes);
+        }
+        catch
+        {
+            FileSizeText.Text = "—";
+        }
+
+        int seq = _shownSequence;
+        ColorProfileText.Text = "…";
+        _ = Task.Run(() => ColorProfileReader.ReadProfileName(path)).ContinueWith(t =>
+        {
+            string profile = t.IsCompletedSuccessfully ? t.Result : "sRGB";
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (_shownSequence == seq)
+                {
+                    ColorProfileText.Text = profile;
+                }
+            });
+        });
     }
+
+    private static string FormatDisplayLabel(string nativeFormat, string path)
+    {
+        if (!string.IsNullOrWhiteSpace(nativeFormat))
+        {
+            return nativeFormat.ToUpperInvariant() switch
+            {
+                "JPEG" => "JPG",
+                var other => other,
+            };
+        }
+        string ext = Path.GetExtension(path).TrimStart('.').ToUpperInvariant();
+        return string.IsNullOrEmpty(ext) ? "IMG" : ext;
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024)
+        {
+            return $"{bytes} B";
+        }
+        double kb = bytes / 1024.0;
+        if (kb < 1024.0)
+        {
+            return $"{kb:0.0} KB";
+        }
+        double mb = kb / 1024.0;
+        if (mb < 1024.0)
+        {
+            return $"{mb:0.1} MB";
+        }
+        return $"{mb / 1024.0:0.2} GB";
+    }
+
+    // ================================================================== zoom bar sync
+
+    private void SyncZoomControls()
+    {
+        if (!Viewer.HasImage)
+        {
+            ZoomText.Text = "—";
+            return;
+        }
+        double scale = Viewer.ZoomScale;
+        ZoomText.Text = $"{Math.Round(scale * 100):0}%";
+
+        _updatingZoomSlider = true;
+        ZoomSlider.Value = ScaleToSlider(scale);
+        _updatingZoomSlider = false;
+    }
+
+    private static double ScaleToSlider(double scale)
+    {
+        double clamped = Math.Clamp(scale, MinSliderScale, MaxSliderScale);
+        double t = Math.Log(clamped / MinSliderScale) / Math.Log(MaxSliderScale / MinSliderScale);
+        return Math.Clamp(t * 100.0, 0.0, 100.0);
+    }
+
+    private static double SliderToScale(double sliderValue)
+    {
+        double t = Math.Clamp(sliderValue / 100.0, 0.0, 1.0);
+        return MinSliderScale * Math.Pow(MaxSliderScale / MinSliderScale, t);
+    }
+
+    private void ZoomSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
+    {
+        if (_updatingZoomSlider || !Viewer.HasImage)
+        {
+            return;
+        }
+        Viewer.ZoomToScale(SliderToScale(e.NewValue), animate: false);
+    }
+
+    private void ZoomInButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Viewer.HasImage)
+        {
+            return;
+        }
+        double next = Math.Min(Viewer.ZoomScale * 1.25, MaxSliderScale);
+        Viewer.ZoomToScale(next, animate: true);
+    }
+
+    private void ZoomOutButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Viewer.HasImage)
+        {
+            return;
+        }
+        double next = Math.Max(Viewer.ZoomScale / 1.25, MinSliderScale);
+        Viewer.ZoomToScale(next, animate: true);
+    }
+
+    private void FitButton_Click(object sender, RoutedEventArgs e) => Viewer.FitToWindow(animate: true);
+
+    private void ActualSizeButton_Click(object sender, RoutedEventArgs e) => Viewer.ZoomToActualSize(animate: true);
 
     // ================================================================== open
 
@@ -301,7 +433,10 @@ public sealed partial class MainWindow : Window
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
         Viewer.Visibility = Visibility.Visible;
-        BottomBar.Visibility = Visibility.Visible;
+        StatusBar.Visibility = Visibility.Visible;
+        PrevGlassButton.Visibility = Visibility.Visible;
+        NextGlassButton.Visibility = Visibility.Visible;
+        InfoGlassButton.Visibility = Visibility.Visible;
         DispatcherQueue.TryEnqueue(() => Viewer.Focus(FocusState.Programmatic));
     }
 
@@ -319,9 +454,6 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== navigation & decode
 
-    /// <param name="isRepeat">Auto-repeat of a held key (no boundary hint).</param>
-    /// <param name="fromHeldKey">Called from an arrow key that is still down: the full-resolution
-    /// decode waits for key-up so it does not compete with continuous browsing.</param>
     private void Navigate(NavCommand command, bool isRepeat, bool fromHeldKey = false)
     {
         if (_list is null || !_viewerMode)
@@ -365,7 +497,6 @@ public sealed partial class MainWindow : Window
         RestartDwellTimer();
     }
 
-    /// <summary>Preview decode size = the canvas in physical pixels (window client area before first layout).</summary>
     private (uint Width, uint Height) PreviewBox()
     {
         (uint width, uint height) = Viewer.PhysicalViewSize;
@@ -393,12 +524,14 @@ public sealed partial class MainWindow : Window
             if (!frame.Succeeded)
             {
                 Viewer.ShowError(DescribeStatus(frame.Status), frame.Path);
-                UpdateZoomText();
+                UpdateStatusBarMetadata(frame.Path, null);
+                SyncZoomControls();
                 return;
             }
             NativeImageInfo info = frame.Image!.Info;
             Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
             Viewer.SetPreview(frame.Image);
+            UpdateStatusBarMetadata(frame.Path, frame.Image);
         }
     }
 
@@ -420,7 +553,6 @@ public sealed partial class MainWindow : Window
         _dwellTimer.Start();
     }
 
-    /// <summary>Two-stage display: after the user stops on an image, decode it at full resolution in the background.</summary>
     private void OnDwellElapsed()
     {
         if (_arrowHeld)
@@ -492,6 +624,13 @@ public sealed partial class MainWindow : Window
                 }
                 e.Handled = true;
                 break;
+            case VirtualKey.I:
+                if (!repeat)
+                {
+                    InfoGlassButton_Click(this, EventArgs.Empty);
+                }
+                e.Handled = true;
+                break;
         }
     }
 
@@ -504,58 +643,39 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    // ================================================================== bottom bar & hint
+    // ================================================================== floating liquid glass proximity
 
     private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (!_viewerMode)
+        Point p = e.GetCurrentPoint(ContentHost).Position;
+        TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
+        if (_viewerMode)
         {
-            return;
-        }
-        double y = e.GetCurrentPoint(ContentHost).Position.Y;
-        if (y >= ContentHost.ActualHeight - BarRevealDistance)
-        {
-            ShowBar();
-        }
-        else if (!_pointerOverBar)
-        {
-            ScheduleHideBar();
+            PrevGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
+            NextGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
+            InfoGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
         }
     }
 
-    private void ShowBar()
+    private void OnContentPointerExited(object sender, PointerRoutedEventArgs e)
     {
-        _barHideTimer.Stop();
-        if (_barVisible || !_viewerMode)
+        Point zero = new(0, 0);
+        TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
+        if (_viewerMode)
         {
-            return;
+            PrevGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
+            NextGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
+            InfoGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
         }
-        _barVisible = true;
-        BottomBar.IsHitTestVisible = true;
-        BottomBar.Opacity = 1;
-        BottomBar.Translation = Vector3.Zero;
     }
 
-    private void ScheduleHideBar()
-    {
-        if (!_barVisible || _barHideTimer.IsRunning)
-        {
-            return;
-        }
-        _barHideTimer.Start();
-    }
+    private void PrevButton_Click(object? sender, EventArgs e) => Navigate(NavCommand.Previous, isRepeat: false);
 
-    private void HideBar()
-    {
-        if (_pointerOverBar || !_barVisible)
-        {
-            return;
-        }
-        _barVisible = false;
-        BottomBar.IsHitTestVisible = false;
-        BottomBar.Opacity = 0;
-        BottomBar.Translation = new Vector3(0, 8, 0);
-    }
+    private void NextButton_Click(object? sender, EventArgs e) => Navigate(NavCommand.Next, isRepeat: false);
+
+    private void TreeGlassButton_Click(object? sender, EventArgs e) => ShowHint("左侧目录树面板将于 Phase 4 接入");
+
+    private void InfoGlassButton_Click(object? sender, EventArgs e) => ShowHint("右侧详细信息与直方图抽屉将于 Phase 4 接入");
 
     private void ShowHint(string text)
     {
@@ -564,14 +684,6 @@ public sealed partial class MainWindow : Window
         _hintTimer.Stop();
         _hintTimer.Start();
     }
-
-    private void PrevButton_Click(object sender, RoutedEventArgs e) => Navigate(NavCommand.Previous, isRepeat: false);
-
-    private void NextButton_Click(object sender, RoutedEventArgs e) => Navigate(NavCommand.Next, isRepeat: false);
-
-    private void FitButton_Click(object sender, RoutedEventArgs e) => Viewer.FitToWindow();
-
-    private void ActualSizeButton_Click(object sender, RoutedEventArgs e) => Viewer.ZoomToActualSize();
 
     // ================================================================== pickers & drag/drop
 
