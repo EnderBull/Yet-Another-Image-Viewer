@@ -3,6 +3,7 @@ using System.Numerics;
 using Microsoft.UI;
 using Microsoft.UI.Composition.SystemBackdrops;
 using Microsoft.UI.Dispatching;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
@@ -570,7 +571,7 @@ public sealed partial class MainWindow : Window
 
     private void FitButton_Click(object sender, RoutedEventArgs e) => Viewer.FitToWindow();
 
-    private void ActualSizeButton_Click(object sender, RoutedEventArgs e) => Viewer.ActualSize();
+    private void ActualSizeButton_Click(object sender, RoutedEventArgs e) => Viewer.ZoomToActualSize();
 
     // ================================================================== pickers & drag/drop
 

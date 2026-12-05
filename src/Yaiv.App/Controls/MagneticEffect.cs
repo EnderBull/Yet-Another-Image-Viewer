@@ -13,11 +13,11 @@ namespace Yaiv.App.Controls;
 /// </summary>
 internal sealed class MagneticEffect
 {
-    private readonly UIElement _area;
+    private readonly FrameworkElement _area;
     private readonly FrameworkElement _target;
     private readonly UIElement? _content;
 
-    public MagneticEffect(UIElement area, FrameworkElement target, UIElement? content = null)
+    public MagneticEffect(FrameworkElement area, FrameworkElement target, UIElement? content = null)
     {
         _area = area;
         _target = target;
@@ -38,9 +38,10 @@ internal sealed class MagneticEffect
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        var p = e.GetCurrentPoint(_target).Position;
-        float dx = (float)(p.X - _target.ActualWidth / 2);
-        float dy = (float)(p.Y - _target.ActualHeight / 2);
+        // Measure against the stationary capture area so translating _target does not cause feedback jitter.
+        var p = e.GetCurrentPoint(_area).Position;
+        float dx = (float)(p.X - _area.ActualWidth / 2);
+        float dy = (float)(p.Y - _area.ActualHeight / 2);
         float tx = Math.Clamp(dx * Strength, -MaxOffset, MaxOffset);
         float ty = Math.Clamp(dy * Strength, -MaxOffset * 0.8f, MaxOffset * 0.8f);
         _target.Translation = new Vector3(tx, ty, 0);

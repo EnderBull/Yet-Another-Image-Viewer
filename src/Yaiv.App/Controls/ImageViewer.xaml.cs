@@ -84,7 +84,7 @@ public sealed partial class ImageViewer : UserControl
 
     public double ZoomScale => _hasImage ? _viewport.Scale : 1.0;
 
-    internal ZoomMode Mode => _viewport.Mode;
+    internal Interop.ZoomMode Mode => _viewport.Mode;
 
     public bool HasFullResolution => _fullBitmap is not null || !PreviewIsDownscaled;
 
@@ -196,7 +196,7 @@ public sealed partial class ImageViewer : UserControl
         ApplyView();
     }
 
-    public void ActualSize()
+    public void ZoomToActualSize()
     {
         if (!_hasImage)
         {

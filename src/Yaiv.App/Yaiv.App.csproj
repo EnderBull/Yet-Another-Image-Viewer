@@ -46,26 +46,26 @@
   <PropertyGroup>
     <YaivRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\'))</YaivRepoRoot>
     <YaivNativeBinDir Condition="'$(YaivNativeBinDir)' == ''">$(YaivRepoRoot).cache\windows-build\$(Configuration)\bin\</YaivNativeBinDir>
-    <YaivNativeBinDir>$([MSBuild]::EnsureTrailingSlash('$(YaivNativeBinDir)'))</YaivNativeBinDir>
+    <_YaivNativeBinDir>$([MSBuild]::EnsureTrailingSlash('$(YaivNativeBinDir)'))</_YaivNativeBinDir>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="$(YaivNativeBinDir)Yaiv.Native.dll"
-          Condition="Exists('$(YaivNativeBinDir)Yaiv.Native.dll')"
+    <None Include="$(_YaivNativeBinDir)Yaiv.Native.dll"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Native.dll')"
           Link="Yaiv.Native.dll"
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false" />
-    <None Include="$(YaivNativeBinDir)Yaiv.Native.pdb"
-          Condition="Exists('$(YaivNativeBinDir)Yaiv.Native.pdb')"
+    <None Include="$(_YaivNativeBinDir)Yaiv.Native.pdb"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Native.pdb')"
           Link="Yaiv.Native.pdb"
           CopyToOutputDirectory="PreserveNewest"
           Visible="false" />
   </ItemGroup>
 
   <Target Name="YaivWarnMissingNative" BeforeTargets="Build"
-          Condition="!Exists('$(YaivNativeBinDir)Yaiv.Native.dll')">
-    <Warning Text="Yaiv.Native.dll not found in '$(YaivNativeBinDir)'. Run scripts\build-windows.ps1 (or build the CMake project) first; the app cannot decode images without it." />
+          Condition="!Exists('$(_YaivNativeBinDir)Yaiv.Native.dll')">
+    <Warning Text="Yaiv.Native.dll not found in '$(_YaivNativeBinDir)'. Run scripts\build-windows.ps1 (or build the CMake project) first; the app cannot decode images without it." />
   </Target>
 
 </Project>

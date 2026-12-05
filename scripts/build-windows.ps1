@@ -49,13 +49,28 @@ function Invoke-Checked([string]$File, [string[]]$Arguments) {
 }
 
 function Import-VsDevEnvironment {
+    $vsPath = $null
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
-    if (-not (Test-Path $vswhere)) {
-        throw "vswhere.exe not found at '$vswhere'. Install Visual Studio 2022 Build Tools with the C++ workload."
+    if (Test-Path $vswhere) {
+        $vsPath = & $vswhere -latest -products * -version '[17.0,)' `
+            -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+            -property installationPath | Select-Object -First 1
     }
-    $vsPath = & $vswhere -latest -products * -version '[17.0,)' `
-        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
-        -property installationPath | Select-Object -First 1
+    if (-not $vsPath) {
+        # Fallback for restricted/sandboxed environments where vswhere COM enumeration is unavailable.
+        $roots = @(${env:ProgramFiles}, ${env:ProgramFiles(x86)}) | Where-Object { $_ }
+        $editions = @('Enterprise', 'Professional', 'Community', 'BuildTools')
+        foreach ($root in $roots) {
+            foreach ($edition in $editions) {
+                $candidate = Join-Path $root "Microsoft Visual Studio\2022\$edition"
+                if (Test-Path (Join-Path $candidate 'VC\Auxiliary\Build\vcvars64.bat')) {
+                    $vsPath = $candidate
+                    break
+                }
+            }
+            if ($vsPath) { break }
+        }
+    }
     if (-not $vsPath) {
         throw 'No Visual Studio 2022 instance with the x64 C++ toolset was found.'
     }
