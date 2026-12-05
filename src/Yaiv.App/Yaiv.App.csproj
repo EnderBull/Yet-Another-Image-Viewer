@@ -1,0 +1,71 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- 盯帧 | Yet Another Image Viewer — WinUI 3 (unpackaged) shell.
+       SPDX-License-Identifier: GPL-3.0-or-later -->
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows10.0.26100.0</TargetFramework>
+    <TargetPlatformMinVersion>10.0.22000.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.22000.0</SupportedOSPlatformVersion>
+    <RootNamespace>Yaiv.App</RootNamespace>
+    <AssemblyName>Yaiv</AssemblyName>
+    <Product>Yet Another Image Viewer</Product>
+    <Version>0.1.0</Version>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Platforms>x64</Platforms>
+    <PlatformTarget>x64</PlatformTarget>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <!-- Unpackaged app, distributed through a classic setup.exe (decision Q7). -->
+    <WindowsPackageType>None</WindowsPackageType>
+    <!-- Ship the Windows App SDK runtime next to the exe: no separate runtime installer. -->
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <LangVersion>latest</LangVersion>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="2.7.0" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Manifest Include="$(ApplicationManifest)" />
+  </ItemGroup>
+
+  <!-- ================================================================
+       Yaiv.Native.dll (C++20, built by CMake via scripts/build-windows.ps1)
+       is copied next to Yaiv.exe automatically.
+       Default location: <repo>/.cache/windows-build/<Configuration>/bin/
+       Override with  -p:YaivNativeBinDir=<folder containing Yaiv.Native.dll>
+       ================================================================ -->
+  <PropertyGroup>
+    <YaivRepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\'))</YaivRepoRoot>
+    <YaivNativeBinDir Condition="'$(YaivNativeBinDir)' == ''">$(YaivRepoRoot).cache\windows-build\$(Configuration)\bin\</YaivNativeBinDir>
+    <_YaivNativeBinDir>$([MSBuild]::EnsureTrailingSlash('$(YaivNativeBinDir)'))</_YaivNativeBinDir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="$(_YaivNativeBinDir)Yaiv.Native.dll"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Native.dll')"
+          Link="Yaiv.Native.dll"
+          CopyToOutputDirectory="PreserveNewest"
+          CopyToPublishDirectory="PreserveNewest"
+          Visible="false" />
+    <None Include="$(_YaivNativeBinDir)Yaiv.Native.pdb"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Native.pdb')"
+          Link="Yaiv.Native.pdb"
+          CopyToOutputDirectory="PreserveNewest"
+          Visible="false" />
+  </ItemGroup>
+
+  <Target Name="YaivWarnMissingNative" BeforeTargets="Build"
+          Condition="!Exists('$(_YaivNativeBinDir)Yaiv.Native.dll')">
+    <Warning Text="Yaiv.Native.dll not found in '$(_YaivNativeBinDir)'. Run scripts\build-windows.ps1 (or build the CMake project) first; the app cannot decode images without it." />
+  </Target>
+
+</Project>

@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Case-insensitive file extension filter for supported image formats.
+#pragma once
+
+#include <initializer_list>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace yaiv::core {
+
+// Returns the extension of the final path component, lower-cased (ASCII),
+// without the leading dot. "C:/a.b/IMG.JPG" -> "jpg", "README" -> "",
+// ".hidden" -> "" (a leading dot alone is not an extension).
+std::string ExtractExtension(std::string_view utf8Path);
+
+// Returns the final path component (accepts both '/' and '\\' separators).
+std::string_view FileNamePart(std::string_view utf8Path) noexcept;
+
+class ExtensionFilter {
+public:
+    ExtensionFilter() = default;
+    ExtensionFilter(std::initializer_list<std::string_view> extensions);
+
+    // Phase 1 set: the raster formats decoded by the built-in WIC codecs.
+    static ExtensionFilter Phase1Defaults();
+
+    // Accepts "jpg", ".jpg" or "JPG".
+    void Add(std::string_view extension);
+    void Merge(const ExtensionFilter& other);
+
+    bool ContainsExtension(std::string_view extension) const;
+    bool Matches(std::string_view utf8Path) const;
+
+    bool Empty() const noexcept { return extensions_.empty(); }
+    // Sorted, lower-case, without dots.
+    const std::vector<std::string>& Extensions() const noexcept { return extensions_; }
+
+private:
+    std::vector<std::string> extensions_;  // kept sorted & unique
+};
+
+}  // namespace yaiv::core

@@ -1,0 +1,28 @@
+# Cross-platform unit tests (no external test framework).
+# SPDX-License-Identifier: GPL-3.0-or-later
+
+# Optional launcher prepended to every test command. Needed when the build tree
+# lives on a mount that drops the executable bit (e.g. the Debian VM's sshfs
+# share of the Windows workspace):
+#   -DYAIV_TEST_LAUNCHER=/lib64/ld-linux-x86-64.so.2
+set(YAIV_TEST_LAUNCHER "" CACHE STRING "Command used to launch test executables (empty = run directly)")
+
+add_executable(yaiv_core_tests core_tests.cpp)
+target_link_libraries(yaiv_core_tests PRIVATE Yaiv::Core)
+target_include_directories(yaiv_core_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+add_test(NAME core_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_core_tests>)
+
+# The platform-neutral C ABI (the exact surface the C# app P/Invokes) compiled
+# statically together with a fake decoder. The WIC decoder is not part of it.
+add_executable(yaiv_native_abi_tests
+    native_abi_tests.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_abi.cpp
+)
+target_compile_definitions(yaiv_native_abi_tests PRIVATE YAIV_NATIVE_STATIC)
+target_include_directories(yaiv_native_abi_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/include
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src
+)
+target_link_libraries(yaiv_native_abi_tests PRIVATE Yaiv::Core)
+add_test(NAME native_abi_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_native_abi_tests>)
