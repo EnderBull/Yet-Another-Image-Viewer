@@ -91,11 +91,14 @@ internal sealed class CacheSettings
 
     public double BurstFixedGiB { get; set; } = DefaultBurstFixedGiB;
 
+    public bool BurstFixedCustomized { get; set; }
+
     public CacheSettings Clone() => new()
     {
         NormalCacheGiB = NormalCacheGiB,
         BurstPolicy = BurstPolicy,
         BurstFixedGiB = BurstFixedGiB,
+        BurstFixedCustomized = BurstFixedCustomized,
     };
 
     public void Normalize()

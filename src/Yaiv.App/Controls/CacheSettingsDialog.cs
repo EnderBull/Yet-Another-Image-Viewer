@@ -58,6 +58,9 @@ internal static class CacheSettingsDialog
             _ => AutoItem,
         };
 
+        double suggestedBurstGiB = ResolveDefaultBurstFixedGiB(cache);
+        double displayedBurstGiB = edited.BurstFixedCustomized ? edited.BurstFixedGiB : suggestedBurstGiB;
+
         var fixedBox = new NumberBox
         {
             Header = "自定义突发上限（GB）",
@@ -65,7 +68,7 @@ internal static class CacheSettingsDialog
             Maximum = CacheSettings.MaxBurstFixedGiB,
             SmallChange = 1,
             LargeChange = 8,
-            Value = edited.BurstFixedGiB,
+            Value = displayedBurstGiB,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
             NumberFormatter = CreateFormatter(),
             IsEnabled = burstRadios.SelectedIndex == FixedItem,
@@ -143,15 +146,46 @@ internal static class CacheSettingsDialog
         }
 
         edited.NormalCacheGiB = double.IsFinite(normalBox.Value) ? normalBox.Value : CacheSettings.DefaultNormalGiB;
-        edited.BurstFixedGiB = double.IsFinite(fixedBox.Value) ? fixedBox.Value : CacheSettings.DefaultBurstFixedGiB;
         edited.BurstPolicy = burstRadios.SelectedIndex switch
         {
             FixedItem => BurstPolicy.Fixed,
             UnlimitedItem => BurstPolicy.Unlimited,
             _ => BurstPolicy.Auto,
         };
+        if (edited.BurstPolicy == BurstPolicy.Fixed)
+        {
+            edited.BurstFixedGiB = double.IsFinite(fixedBox.Value) ? fixedBox.Value : suggestedBurstGiB;
+            edited.BurstFixedCustomized = true;
+        }
         edited.Normalize();
         return edited;
+    }
+
+    private static double ResolveDefaultBurstFixedGiB(NativeFrameCache? cache)
+    {
+        ulong total = 0;
+        if (cache is not null)
+        {
+            total = cache.GetStats().TotalPhysicalBytes;
+        }
+        if (total == 0)
+        {
+            try
+            {
+                NativeMethods.QuerySystemMemory(out total, out _);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                total = 0;
+            }
+        }
+        if (total == 0)
+        {
+            return CacheSettings.DefaultBurstFixedGiB;
+        }
+        const double GiB = 1024.0 * 1024.0 * 1024.0;
+        double halfGiB = Math.Round((total / GiB) * 0.5);
+        return Math.Clamp(halfGiB, CacheSettings.MinBurstFixedGiB, CacheSettings.MaxBurstFixedGiB);
     }
 
     private static void UpdateUsage(TextBlock usageText, TextBlock detailText, NativeFrameCache? cache, CacheSettings settings)

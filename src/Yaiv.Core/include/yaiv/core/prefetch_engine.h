@@ -38,8 +38,8 @@ struct PrefetchConfig {
     int workerThreads = 0;  // 0 = DefaultWorkerCount(std::thread::hardware_concurrency())
     MemoryPolicy memory{};
     std::chrono::milliseconds burstReleaseDelay{500};
-    int normalAhead = 8;          // frames prefetched ahead while browsing
-    int normalBehind = 3;         // frames kept/prefetched behind while browsing
+    int normalAhead = 120;        // frames prefetched ahead while browsing (bounded by normal budget)
+    int normalBehind = 16;        // frames kept/prefetched behind while browsing
     int burstMaxLookahead = 600;  // hard cap on frames decoded ahead in burst mode
     std::uint32_t fullMaxEdge = 16384;  // box of Full tier decodes (GPU texture limit)
     PixelFormat pixelFormat = PixelFormat::Bgra8Premultiplied;

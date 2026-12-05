@@ -30,7 +30,8 @@ using core::DecodeStatus;
 
 namespace {
 
-constexpr UINT kStripRows = 256;
+constexpr UINT kFullStripRows = 1024;
+constexpr UINT kSinglePassMaxEdge = 4096;
 
 std::wstring Utf8ToWide(std::string_view utf8) {
     if (utf8.empty() || utf8.size() > static_cast<std::size_t>(INT_MAX)) {
@@ -225,7 +226,12 @@ DecodeResult DecodeWithDecoder(IWICImagingFactory* factoryRaw, IWICBitmapDecoder
         ComPtr<IWICBitmapScaler> scaler;
         hr = factory->CreateBitmapScaler(&scaler);
         if (SUCCEEDED(hr)) {
-            hr = scaler->Initialize(source.Get(), outWidth, outHeight, WICBitmapInterpolationModeFant);
+            // Linear scaling avoids Fant's heavy multi-row software filter and lets
+            // WIC's JPEG codec take its fast 1/2, 1/4, 1/8 DCT down-scaling path.
+            const WICBitmapInterpolationMode mode =
+                request.quality == core::QualityTier::Preview ? WICBitmapInterpolationModeLinear
+                                                              : WICBitmapInterpolationModeFant;
+            hr = scaler->Initialize(source.Get(), outWidth, outHeight, mode);
         }
         if (FAILED(hr)) {
             return FailHr("bitmap scaler", hr);
@@ -266,18 +272,32 @@ DecodeResult DecodeWithDecoder(IWICImagingFactory* factoryRaw, IWICBitmapDecoder
         return Fail(DecodeStatus::OutOfMemory, "cannot allocate frame buffer");
     }
 
-    // Top-down strips: lets codecs stream sequentially and keeps cancellation
-    // latency low for very large images.
-    for (UINT y = 0; y < outHeight; y += kStripRows) {
+    // Single-pass CopyPixels for screen-sized previews avoids WIC's JPEG decoder
+    // rewinding / re-decoding progressive scans across 256-row strips. Keep
+    // cancellable strips only for huge unscaled full-resolution images.
+    const bool singlePass =
+        (request.quality == core::QualityTier::Preview) || (outWidth <= kSinglePassMaxEdge && outHeight <= kSinglePassMaxEdge);
+    if (singlePass) {
         if (request.cancel.IsCancelled()) {
             return Fail(DecodeStatus::Cancelled, "cancelled");
         }
-        const UINT rows = std::min(kStripRows, outHeight - y);
-        const WICRect rect{0, static_cast<INT>(y), static_cast<INT>(outWidth), static_cast<INT>(rows)};
-        hr = source->CopyPixels(&rect, buffer.Stride(), buffer.Stride() * rows,
-                                reinterpret_cast<BYTE*>(buffer.Row(y)));
+        hr = source->CopyPixels(nullptr, buffer.Stride(), static_cast<UINT>(buffer.SizeBytes()),
+                                reinterpret_cast<BYTE*>(buffer.Data()));
         if (FAILED(hr)) {
             return FailHr("CopyPixels", hr);
+        }
+    } else {
+        for (UINT y = 0; y < outHeight; y += kFullStripRows) {
+            if (request.cancel.IsCancelled()) {
+                return Fail(DecodeStatus::Cancelled, "cancelled");
+            }
+            const UINT rows = std::min(kFullStripRows, outHeight - y);
+            const WICRect rect{0, static_cast<INT>(y), static_cast<INT>(outWidth), static_cast<INT>(rows)};
+            hr = source->CopyPixels(&rect, buffer.Stride(), buffer.Stride() * rows,
+                                    reinterpret_cast<BYTE*>(buffer.Row(y)));
+            if (FAILED(hr)) {
+                return FailHr("CopyPixels", hr);
+            }
         }
     }
 
