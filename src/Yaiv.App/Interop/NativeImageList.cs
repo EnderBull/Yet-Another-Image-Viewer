@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+namespace Yaiv.App.Interop;
+
+/// <summary>
+/// Naturally sorted image list of one folder plus the navigation state machine
+/// (implemented in Yaiv.Core, exposed through the C ABI). The native object is
+/// internally synchronised; Open() does blocking I/O and belongs on a worker thread.
+/// </summary>
+internal sealed unsafe class NativeImageList : IDisposable
+{
+    private nint _handle;
+
+    public NativeImageList()
+    {
+        _handle = NativeMethods.ListCreate();
+        if (_handle == nint.Zero)
+        {
+            throw new OutOfMemoryException("yaiv_list_create failed");
+        }
+    }
+
+    public int Count => NativeMethods.ListCount(Handle);
+
+    public int CurrentIndex => NativeMethods.ListCurrent(Handle);
+
+    public string? CurrentPath => CurrentIndex >= 0 ? GetPath(CurrentIndex) : null;
+
+    public string? Directory => NativeMethods.GetUtf8String(
+        (byte* b, int s, out int r) => NativeMethods.ListGetDirectory(Handle, b, s, out r));
+
+    private nint Handle => _handle != nint.Zero ? _handle : throw new ObjectDisposedException(nameof(NativeImageList));
+
+    /// <summary>Opens an image (selects it) or a folder (selects the first image). Returns a NativeStatus code.</summary>
+    public int Open(string path) => NativeMethods.ListOpen(Handle, path);
+
+    public void SetWrap(bool wrap) => NativeMethods.ListSetWrap(Handle, wrap ? 1 : 0);
+
+    public NavResult Navigate(NavCommand command, out int index) => NativeMethods.ListNavigate(Handle, command, out index);
+
+    public bool Select(int index) => NativeMethods.ListSelect(Handle, index) == NativeStatus.Ok;
+
+    public string? GetPath(int index)
+    {
+        nint h = Handle;
+        return NativeMethods.GetUtf8String((byte* b, int s, out int r) => NativeMethods.ListGetPath(h, index, b, s, out r));
+    }
+
+    public void Dispose()
+    {
+        nint h = Interlocked.Exchange(ref _handle, nint.Zero);
+        if (h != nint.Zero)
+        {
+            NativeMethods.ListDestroy(h);
+        }
+    }
+}

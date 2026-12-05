@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Platform-neutral implementation of the C ABI declared in yaiv_native.h.
+// Windows-specific decoders are plugged in through RegisterPlatformDecoders().
+#include "yaiv_native.h"
+
+#include <cstring>
+#include <limits>
+#include <mutex>
+#include <new>
+#include <string>
+
+#include "platform_decoders.h"
+#include "yaiv/core/directory_scanner.h"
+#include "yaiv/core/image_list.h"
+#include "yaiv/core/natural_sort.h"
+#include "yaiv/core/viewport.h"
+
+static_assert(sizeof(yaiv_viewport) == 64, "yaiv_viewport layout is mirrored in C#");
+static_assert(sizeof(yaiv_decode_options) == 32, "yaiv_decode_options layout is mirrored in C#");
+static_assert(sizeof(yaiv_image_info) == 48, "yaiv_image_info layout is mirrored in C#");
+
+struct yaiv_list {
+    mutable std::mutex mutex;
+    yaiv::core::ImageList list;
+    std::string directory;
+};
+
+struct yaiv_image {
+    yaiv::core::DecodedImage image;
+};
+
+namespace yaiv::native {
+
+const core::DecoderRegistry& Registry() {
+    static const core::DecoderRegistry registry = [] {
+        core::DecoderRegistry r;
+        RegisterPlatformDecoders(r);
+        return r;
+    }();
+    return registry;
+}
+
+}  // namespace yaiv::native
+
+namespace {
+
+using yaiv::core::DecodeStatus;
+using yaiv::core::NavCommand;
+using yaiv::core::NavResult;
+using yaiv::core::PixelFormat;
+using yaiv::core::ScanStatus;
+using yaiv::core::Viewport;
+using yaiv::core::ViewportState;
+using yaiv::core::ZoomMode;
+
+yaiv_status CopyString(const std::string& value, char* buffer, int32_t bufferSize, int32_t* requiredSize) {
+    if (value.size() + 1 > static_cast<std::size_t>(std::numeric_limits<int32_t>::max())) {
+        return YAIV_E_FAILED;
+    }
+    const auto needed = static_cast<int32_t>(value.size() + 1);
+    if (requiredSize != nullptr) {
+        *requiredSize = needed;
+    }
+    if (buffer == nullptr || bufferSize < needed) {
+        return YAIV_E_BUFFER_TOO_SMALL;
+    }
+    std::memcpy(buffer, value.data(), value.size());
+    buffer[value.size()] = '\0';
+    return YAIV_OK;
+}
+
+yaiv_status FromScanStatus(ScanStatus s) {
+    switch (s) {
+        case ScanStatus::Ok: return YAIV_OK;
+        case ScanStatus::NotFound: return YAIV_E_NOT_FOUND;
+        case ScanStatus::Unsupported: return YAIV_E_UNSUPPORTED;
+        case ScanStatus::Empty: return YAIV_E_EMPTY;
+        case ScanStatus::IoError: return YAIV_E_IO;
+    }
+    return YAIV_E_FAILED;
+}
+
+yaiv_status FromDecodeStatus(DecodeStatus s) {
+    switch (s) {
+        case DecodeStatus::Ok: return YAIV_OK;
+        case DecodeStatus::NotFound: return YAIV_E_NOT_FOUND;
+        case DecodeStatus::Unsupported: return YAIV_E_UNSUPPORTED;
+        case DecodeStatus::Corrupt: return YAIV_E_CORRUPT;
+        case DecodeStatus::Cancelled: return YAIV_E_CANCELLED;
+        case DecodeStatus::OutOfMemory: return YAIV_E_OUT_OF_MEMORY;
+        case DecodeStatus::Failed: return YAIV_E_FAILED;
+    }
+    return YAIV_E_FAILED;
+}
+
+ViewportState ToState(const yaiv_viewport& vp) {
+    ViewportState s;
+    s.imageWidth = vp.image_width;
+    s.imageHeight = vp.image_height;
+    s.viewWidth = vp.view_width;
+    s.viewHeight = vp.view_height;
+    s.scale = vp.scale;
+    s.offsetX = vp.offset_x;
+    s.offsetY = vp.offset_y;
+    switch (vp.mode) {
+        case YAIV_ZOOM_ACTUAL: s.mode = ZoomMode::ActualSize; break;
+        case YAIV_ZOOM_CUSTOM: s.mode = ZoomMode::Custom; break;
+        default: s.mode = ZoomMode::Fit; break;
+    }
+    return s;
+}
+
+void FromState(const ViewportState& s, yaiv_viewport& vp) {
+    vp.image_width = s.imageWidth;
+    vp.image_height = s.imageHeight;
+    vp.view_width = s.viewWidth;
+    vp.view_height = s.viewHeight;
+    vp.scale = s.scale;
+    vp.offset_x = s.offsetX;
+    vp.offset_y = s.offsetY;
+    vp.mode = static_cast<yaiv_zoom_mode>(s.mode);
+    vp.reserved = 0;
+}
+
+template <typename Fn>
+void WithViewport(yaiv_viewport* vp, Fn&& fn) noexcept {
+    if (vp == nullptr) {
+        return;
+    }
+    Viewport v(ToState(*vp));
+    fn(v);
+    FromState(v.State(), *vp);
+}
+
+const std::string& SupportedExtensionsJoined() {
+    static const std::string joined = [] {
+        std::string s;
+        for (const std::string& e : yaiv::native::Registry().SupportedExtensions().Extensions()) {
+            if (!s.empty()) {
+                s.push_back(';');
+            }
+            s += e;
+        }
+        return s;
+    }();
+    return joined;
+}
+
+}  // namespace
+
+extern "C" {
+
+uint32_t YAIV_CALL yaiv_native_abi_version(void) {
+    return YAIV_NATIVE_ABI_VERSION;
+}
+
+const char* YAIV_CALL yaiv_native_version_string(void) {
+    return "Yaiv.Native 0.1.0 (Phase 1)";
+}
+
+const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
+    switch (status) {
+        case YAIV_OK: return "ok";
+        case YAIV_E_INVALID_ARG: return "invalid argument";
+        case YAIV_E_NOT_FOUND: return "file or folder not found";
+        case YAIV_E_UNSUPPORTED: return "unsupported format";
+        case YAIV_E_CORRUPT: return "corrupt or truncated image";
+        case YAIV_E_CANCELLED: return "cancelled";
+        case YAIV_E_OUT_OF_MEMORY: return "out of memory";
+        case YAIV_E_EMPTY: return "no supported images in folder";
+        case YAIV_E_BUFFER_TOO_SMALL: return "buffer too small";
+        case YAIV_E_IO: return "I/O error";
+        default: return "failed";
+    }
+}
+
+int32_t YAIV_CALL yaiv_natural_compare(const char* a, const char* b) {
+    if (a == nullptr || b == nullptr) {
+        return (a == b) ? 0 : (a == nullptr ? -1 : 1);
+    }
+    return yaiv::core::NaturalCompare(a, b);
+}
+
+int32_t YAIV_CALL yaiv_is_supported_path(const char* utf8Path) {
+    if (utf8Path == nullptr) {
+        return 0;
+    }
+    try {
+        return yaiv::native::Registry().SupportedExtensions().Matches(utf8Path) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+const char* YAIV_CALL yaiv_supported_extensions(void) {
+    try {
+        return SupportedExtensionsJoined().c_str();
+    } catch (...) {
+        return "";
+    }
+}
+
+// ---- list ------------------------------------------------------------------
+
+yaiv_list* YAIV_CALL yaiv_list_create(void) {
+    return new (std::nothrow) yaiv_list();
+}
+
+void YAIV_CALL yaiv_list_destroy(yaiv_list* list) {
+    delete list;
+}
+
+yaiv_status YAIV_CALL yaiv_list_open(yaiv_list* list, const char* utf8Target) {
+    if (list == nullptr || utf8Target == nullptr || *utf8Target == '\0') {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        // Scan outside the lock: it is the slow part.
+        const auto& filter = yaiv::native::Registry().SupportedExtensions();
+        yaiv::core::ScanResult scan = yaiv::core::ScanImageTarget(utf8Target, filter);
+
+        std::lock_guard lock(list->mutex);
+        if (scan.status != ScanStatus::Ok) {
+            list->list.Clear();
+            list->directory.clear();
+            return FromScanStatus(scan.status);
+        }
+        list->list.Assign(std::move(scan.files), &filter);
+        list->directory = std::move(scan.directory);
+        if (!scan.selectedPath.empty()) {
+            list->list.SelectPath(scan.selectedPath);
+        }
+        return list->list.Empty() ? YAIV_E_EMPTY : YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+int32_t YAIV_CALL yaiv_list_count(const yaiv_list* list) {
+    if (list == nullptr) {
+        return 0;
+    }
+    std::lock_guard lock(list->mutex);
+    const std::size_t n = list->list.Size();
+    return n > static_cast<std::size_t>(std::numeric_limits<int32_t>::max())
+               ? std::numeric_limits<int32_t>::max()
+               : static_cast<int32_t>(n);
+}
+
+int32_t YAIV_CALL yaiv_list_current(const yaiv_list* list) {
+    if (list == nullptr) {
+        return -1;
+    }
+    std::lock_guard lock(list->mutex);
+    const std::size_t i = list->list.CurrentIndex();
+    return i == yaiv::core::ImageList::npos ? -1 : static_cast<int32_t>(i);
+}
+
+void YAIV_CALL yaiv_list_set_wrap(yaiv_list* list, int32_t wrap) {
+    if (list == nullptr) {
+        return;
+    }
+    std::lock_guard lock(list->mutex);
+    list->list.SetPolicy(wrap != 0 ? yaiv::core::BoundaryPolicy::Wrap : yaiv::core::BoundaryPolicy::Stop);
+}
+
+yaiv_nav_result YAIV_CALL yaiv_list_navigate(yaiv_list* list, yaiv_nav_command command, int32_t* outIndex) {
+    if (list == nullptr) {
+        if (outIndex != nullptr) {
+            *outIndex = -1;
+        }
+        return YAIV_NAV_EMPTY;
+    }
+    std::lock_guard lock(list->mutex);
+    NavResult r = NavResult::Empty;
+    if (command >= YAIV_NAV_NEXT && command <= YAIV_NAV_LAST) {
+        r = list->list.Navigate(static_cast<NavCommand>(command));
+    } else if (!list->list.Empty()) {
+        r = list->list.CurrentIndex() == 0 ? NavResult::AtStart : NavResult::AtEnd;
+    }
+    if (outIndex != nullptr) {
+        const std::size_t i = list->list.CurrentIndex();
+        *outIndex = i == yaiv::core::ImageList::npos ? -1 : static_cast<int32_t>(i);
+    }
+    return static_cast<yaiv_nav_result>(r);
+}
+
+yaiv_status YAIV_CALL yaiv_list_select(yaiv_list* list, int32_t index) {
+    if (list == nullptr || index < 0) {
+        return YAIV_E_INVALID_ARG;
+    }
+    std::lock_guard lock(list->mutex);
+    return list->list.Select(static_cast<std::size_t>(index)) ? YAIV_OK : YAIV_E_INVALID_ARG;
+}
+
+yaiv_status YAIV_CALL yaiv_list_get_path(const yaiv_list* list, int32_t index, char* buffer, int32_t bufferSize,
+                                         int32_t* requiredSize) {
+    if (list == nullptr || index < 0) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        std::lock_guard lock(list->mutex);
+        if (static_cast<std::size_t>(index) >= list->list.Size()) {
+            return YAIV_E_INVALID_ARG;
+        }
+        return CopyString(list->list.PathAt(static_cast<std::size_t>(index)), buffer, bufferSize, requiredSize);
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_list_get_directory(const yaiv_list* list, char* buffer, int32_t bufferSize,
+                                              int32_t* requiredSize) {
+    if (list == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        std::lock_guard lock(list->mutex);
+        return CopyString(list->directory, buffer, bufferSize, requiredSize);
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+// ---- viewport --------------------------------------------------------------
+
+void YAIV_CALL yaiv_viewport_init(yaiv_viewport* vp, double imageWidth, double imageHeight, double viewWidth,
+                                  double viewHeight) {
+    if (vp == nullptr) {
+        return;
+    }
+    Viewport v;
+    v.SetViewSize(viewWidth, viewHeight);
+    v.SetImageSize(imageWidth, imageHeight);
+    FromState(v.State(), *vp);
+}
+
+void YAIV_CALL yaiv_viewport_set_view_size(yaiv_viewport* vp, double viewWidth, double viewHeight) {
+    WithViewport(vp, [&](Viewport& v) { v.SetViewSize(viewWidth, viewHeight); });
+}
+
+void YAIV_CALL yaiv_viewport_fit(yaiv_viewport* vp) {
+    WithViewport(vp, [](Viewport& v) { v.FitToView(); });
+}
+
+void YAIV_CALL yaiv_viewport_actual_size(yaiv_viewport* vp, double anchorX, double anchorY) {
+    WithViewport(vp, [&](Viewport& v) { v.ActualSize(anchorX, anchorY); });
+}
+
+void YAIV_CALL yaiv_viewport_zoom_to(yaiv_viewport* vp, double scale, double anchorX, double anchorY) {
+    WithViewport(vp, [&](Viewport& v) { v.ZoomTo(scale, anchorX, anchorY); });
+}
+
+void YAIV_CALL yaiv_viewport_pan(yaiv_viewport* vp, double dx, double dy) {
+    WithViewport(vp, [&](Viewport& v) { v.Pan(dx, dy); });
+}
+
+void YAIV_CALL yaiv_viewport_toggle_fit_actual(yaiv_viewport* vp, double anchorX, double anchorY) {
+    WithViewport(vp, [&](Viewport& v) { v.ToggleFitActual(anchorX, anchorY); });
+}
+
+double YAIV_CALL yaiv_viewport_fit_scale(const yaiv_viewport* vp) {
+    if (vp == nullptr) {
+        return 1.0;
+    }
+    return Viewport(ToState(*vp)).FitScale();
+}
+
+double YAIV_CALL yaiv_viewport_wheel_target(const yaiv_viewport* vp, double fromScale, double wheelDelta) {
+    if (vp == nullptr) {
+        return fromScale;
+    }
+    return Viewport(ToState(*vp)).WheelTargetScale(fromScale, wheelDelta);
+}
+
+int32_t YAIV_CALL yaiv_viewport_can_pan(const yaiv_viewport* vp) {
+    if (vp == nullptr) {
+        return 0;
+    }
+    return Viewport(ToState(*vp)).CanPan() ? 1 : 0;
+}
+
+// ---- decoding --------------------------------------------------------------
+
+yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_options* options,
+                                       yaiv_image** outImage) {
+    if (outImage == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    *outImage = nullptr;
+    if (utf8Path == nullptr || *utf8Path == '\0') {
+        return YAIV_E_INVALID_ARG;
+    }
+    if (options != nullptr && options->struct_size < sizeof(yaiv_decode_options)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        yaiv::core::DecodeRequest request;
+        if (options != nullptr) {
+            switch (options->pixel_format) {
+                case YAIV_PIXEL_BGRA8_PREMULTIPLIED: request.format = PixelFormat::Bgra8Premultiplied; break;
+                case YAIV_PIXEL_RGBA16F_PREMULTIPLIED: request.format = PixelFormat::Rgba16FloatPremultiplied; break;
+                default: return YAIV_E_INVALID_ARG;
+            }
+            request.maxWidth = options->max_width;
+            request.maxHeight = options->max_height;
+            request.applyExifOrientation = options->apply_orientation != 0;
+            request.cancel = yaiv::core::CancellationToken(options->cancel_flag);
+        }
+
+        yaiv::core::DecodeResult result = yaiv::native::Registry().Decode(utf8Path, request);
+        if (result.status != DecodeStatus::Ok) {
+            return FromDecodeStatus(result.status);
+        }
+        if (!result.image.frame.Valid()) {
+            return YAIV_E_FAILED;
+        }
+        auto* image = new (std::nothrow) yaiv_image{std::move(result.image)};
+        if (image == nullptr) {
+            return YAIV_E_OUT_OF_MEMORY;
+        }
+        *outImage = image;
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_image_get_info(const yaiv_image* image, yaiv_image_info* outInfo) {
+    if (image == nullptr || outInfo == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    const auto& img = image->image;
+    const auto& fb = img.frame;
+    yaiv_image_info info{};
+    info.width = fb.Width();
+    info.height = fb.Height();
+    info.stride = fb.Stride();
+    info.pixel_format = static_cast<yaiv_pixel_format>(fb.Format());
+    info.source_width = img.sourceWidth;
+    info.source_height = img.sourceHeight;
+    info.frame_count = img.frameCount;
+    info.flags = img.flags;
+    info.exif_orientation = img.exifOrientation;
+    info.pixels_size = fb.SizeBytes();
+    *outInfo = info;
+    return YAIV_OK;
+}
+
+const uint8_t* YAIV_CALL yaiv_image_get_pixels(const yaiv_image* image) {
+    if (image == nullptr) {
+        return nullptr;
+    }
+    return reinterpret_cast<const uint8_t*>(image->image.frame.Data());
+}
+
+yaiv_status YAIV_CALL yaiv_image_get_format_name(const yaiv_image* image, char* buffer, int32_t bufferSize,
+                                                 int32_t* requiredSize) {
+    if (image == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        return CopyString(image->image.formatName, buffer, bufferSize, requiredSize);
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+void YAIV_CALL yaiv_image_release(yaiv_image* image) {
+    delete image;
+}
+
+}  // extern "C"

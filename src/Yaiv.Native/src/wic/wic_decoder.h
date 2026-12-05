@@ -1,0 +1,20 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// IImageDecoder implementation on top of Windows Imaging Component.
+// Phase 1 formats: JPEG, PNG, WebP*, BMP, GIF (first frame), TIFF (first page),
+// ICO (largest embedded size), JPEG XR.
+// (*) WebP needs the Windows WebP codec, which ships with Windows 11.
+#pragma once
+
+#include "yaiv/core/image_decoder.h"
+
+namespace yaiv::native::wic {
+
+class WicDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "WIC"; }
+    std::vector<std::string> Extensions() const override;
+    int Priority() const noexcept override { return 0; }  // generic fallback; specialised decoders go higher
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
+};
+
+}  // namespace yaiv::native::wic

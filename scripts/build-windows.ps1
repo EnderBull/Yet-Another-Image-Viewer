@@ -1,0 +1,161 @@
+<#
+.SYNOPSIS
+    One-click Windows 11 build for Yet Another Image Viewer.
+
+.DESCRIPTION
+    1. Locates Visual Studio 2022 (BuildTools/Community/Pro/Enterprise) with the
+       x64 C++ toolset via vswhere and imports the vcvars64.bat environment.
+    2. Configures + builds the CMake project (Yaiv.Core, Yaiv.Native.dll, unit tests)
+       with Ninja into <repo>\.cache\windows-build\<Configuration>.
+    3. Runs the C++ unit tests with CTest (skip with -SkipTests).
+    4. Builds src\Yaiv.App (WinUI 3, unpackaged) with dotnet; Yaiv.Native.dll is
+       copied next to Yaiv.exe by the project file.
+
+    No user-specific paths are hard-coded. Script text is ASCII on purpose so it
+    parses identically in Windows PowerShell 5.1 and PowerShell 7.
+
+.EXAMPLE
+    powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+.EXAMPLE
+    pwsh scripts\build-windows.ps1 -Configuration Debug -Run
+#>
+[CmdletBinding()]
+param(
+    [ValidateSet('Debug', 'Release')]
+    [string]$Configuration = 'Release',
+    [switch]$SkipTests,
+    [switch]$SkipApp,
+    [switch]$Run
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$BuildDir = Join-Path $RepoRoot ".cache\windows-build\$Configuration"
+$AppProject = Join-Path $RepoRoot 'src\Yaiv.App\Yaiv.App.csproj'
+
+function Write-Step([string]$Message) {
+    Write-Host ''
+    Write-Host "==> $Message" -ForegroundColor Cyan
+}
+
+function Invoke-Checked([string]$File, [string[]]$Arguments) {
+    Write-Host "    $File $($Arguments -join ' ')" -ForegroundColor DarkGray
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "'$File' failed with exit code $LASTEXITCODE"
+    }
+}
+
+function Import-VsDevEnvironment {
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    if (-not (Test-Path $vswhere)) {
+        throw "vswhere.exe not found at '$vswhere'. Install Visual Studio 2022 Build Tools with the C++ workload."
+    }
+    $vsPath = & $vswhere -latest -products * -version '[17.0,)' `
+        -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 `
+        -property installationPath | Select-Object -First 1
+    if (-not $vsPath) {
+        throw 'No Visual Studio 2022 instance with the x64 C++ toolset was found.'
+    }
+    $vcvars = Join-Path $vsPath 'VC\Auxiliary\Build\vcvars64.bat'
+    if (-not (Test-Path $vcvars)) {
+        throw "vcvars64.bat not found under '$vsPath'."
+    }
+    Write-Host "    Visual Studio: $vsPath"
+
+    # Run vcvars64 in cmd and import the resulting environment into this session.
+    # (No trailing backslashes inside quoted args: they would escape the closing quote.)
+    $envDump = & cmd.exe /c "call `"$vcvars`" >nul 2>&1 && set"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'vcvars64.bat failed.'
+    }
+    foreach ($line in $envDump) {
+        $idx = $line.IndexOf('=')
+        if ($idx -gt 0) {
+            [Environment]::SetEnvironmentVariable($line.Substring(0, $idx), $line.Substring($idx + 1), 'Process')
+        }
+    }
+
+    # VS ships CMake + Ninja; make sure they are reachable even if vcvars did not add them.
+    $cmakeBin = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin'
+    $ninjaBin = Join-Path $vsPath 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja'
+    foreach ($dir in @($cmakeBin, $ninjaBin)) {
+        if ((Test-Path $dir) -and ($env:PATH -notlike "*$dir*")) {
+            $env:PATH = "$dir;$env:PATH"
+        }
+    }
+}
+
+function Assert-Tool([string]$Name) {
+    $cmd = Get-Command $Name -ErrorAction SilentlyContinue
+    if (-not $cmd) {
+        throw "'$Name' was not found on PATH."
+    }
+    Write-Host "    $Name -> $($cmd.Source)"
+}
+
+Write-Step "Repository: $RepoRoot  ($Configuration)"
+
+Write-Step 'Importing Visual Studio x64 developer environment'
+Import-VsDevEnvironment
+Assert-Tool 'cl'
+Assert-Tool 'cmake'
+Assert-Tool 'ninja'
+
+Write-Step 'Configuring CMake (Ninja)'
+Invoke-Checked 'cmake' @(
+    '-S', $RepoRoot,
+    '-B', $BuildDir,
+    '-G', 'Ninja',
+    "-DCMAKE_BUILD_TYPE=$Configuration",
+    '-DYAIV_BUILD_TESTS=ON',
+    '-DYAIV_BUILD_NATIVE=ON'
+)
+
+Write-Step 'Building Yaiv.Core / Yaiv.Native.dll / unit tests'
+Invoke-Checked 'cmake' @('--build', $BuildDir, '--config', $Configuration)
+
+$NativeBinDir = Join-Path $BuildDir 'bin'
+$NativeDll = Join-Path $NativeBinDir 'Yaiv.Native.dll'
+if (-not (Test-Path $NativeDll)) {
+    throw "Build finished but '$NativeDll' does not exist."
+}
+Write-Host "    Native DLL: $NativeDll"
+
+if (-not $SkipTests) {
+    Write-Step 'Running C++ unit tests (CTest)'
+    Invoke-Checked 'ctest' @('--test-dir', $BuildDir, '--output-on-failure', '-C', $Configuration)
+}
+
+if (-not $SkipApp) {
+    Write-Step 'Building Yaiv.App (WinUI 3, unpackaged)'
+    Assert-Tool 'dotnet'
+    Invoke-Checked 'dotnet' @(
+        'build', $AppProject,
+        '-c', $Configuration,
+        '-p:Platform=x64',
+        "-p:YaivNativeBinDir=$NativeBinDir"
+    )
+
+    $exe = Get-ChildItem -Path (Join-Path $RepoRoot 'src\Yaiv.App\bin') -Filter 'Yaiv.exe' -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -like "*\$Configuration\*" } |
+        Sort-Object LastWriteTime -Descending |
+        Select-Object -First 1
+    if ($exe) {
+        $nativeNextToExe = Join-Path $exe.DirectoryName 'Yaiv.Native.dll'
+        if (-not (Test-Path $nativeNextToExe)) {
+            Write-Warning "Yaiv.Native.dll was not copied next to $($exe.FullName)"
+        }
+        Write-Host ''
+        Write-Host "App: $($exe.FullName)" -ForegroundColor Green
+        if ($Run) {
+            Start-Process -FilePath $exe.FullName
+        }
+    } else {
+        Write-Warning 'Yaiv.exe not found under src\Yaiv.App\bin.'
+    }
+}
+
+Write-Step 'Done'
