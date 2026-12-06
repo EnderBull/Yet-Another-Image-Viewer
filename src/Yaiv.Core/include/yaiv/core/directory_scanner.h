@@ -20,10 +20,21 @@ enum class ScanStatus : std::int32_t {
     IoError = 4,      // directory could not be enumerated
 };
 
+// Phase 4: cheap per-file facts captured while enumerating (on Windows the
+// directory iterator already holds them, no extra I/O), used by the
+// modified-time / file-size sort orders. 0 when unknown.
+struct ImageFileInfo {
+    std::uint64_t size = 0;
+    std::int64_t modifiedTime = 0;  // file clock ticks (ns); only the order matters
+
+    friend bool operator==(const ImageFileInfo&, const ImageFileInfo&) = default;
+};
+
 struct ScanResult {
     ScanStatus status = ScanStatus::NotFound;
     std::string directory;           // UTF-8, absolute
     std::vector<std::string> files;  // UTF-8, absolute, unsorted
+    std::vector<ImageFileInfo> infos;  // Phase 4: parallel to `files` (same size)
     std::string selectedPath;        // the opened file, or empty for a folder
 };
 

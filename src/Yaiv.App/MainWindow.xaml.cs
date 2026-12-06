@@ -24,6 +24,7 @@ using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
 using Yaiv.App.Settings;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
+using SortKey = Yaiv.App.Interop.SortKey;
 
 namespace Yaiv.App;
 
@@ -38,6 +39,11 @@ namespace Yaiv.App;
 /// Phase 3A: Direct3D 11 FP16 HDR canvas (in <see cref="ImageViewer"/>) and
 /// conditional status-bar micro controls: animation playback (Space, ',' / '.'),
 /// multi-size ICO picker, HDR / SDR comparison and the transparency background.
+/// Phase 4: on-demand left folder tree (Ctrl+B) with sort orders, bottom floating
+/// virtualised filmstrip with macOS Dock magnification, right info drawer (I) with
+/// histogram / EXIF / FITS / HDR facts, unified settings dialog (Ctrl+,), theme, wheel mode,
+/// and Delete to the Recycle Bin with one-click / Ctrl+Z undo. Floating glass buttons that a
+/// panel covers fade out together with their GPU frosted circles.
 /// </summary>
 public sealed partial class MainWindow : Window
 {
@@ -99,6 +105,31 @@ public sealed partial class MainWindow : Window
     private int _fitsRenditionSequence = -1;   // sequence whose pixels came from ApplyFitsRendition
     private DecodeCancellation? _fitsCancel;
 
+    // Phase 4: tree / drawer / filmstrip / delete (UI thread only).
+    private const double FilmstripSenseHeight = 120.0;
+    private static readonly TimeSpan FilmstripHideDelay = TimeSpan.FromMilliseconds(350);
+    private static readonly TimeSpan UndoToastDuration = TimeSpan.FromSeconds(5);
+    private readonly DispatcherQueueTimer _filmstripHideTimer;
+    private readonly DispatcherQueueTimer _undoTimer;
+    private FilmstripBar? _filmstrip;
+    private ThumbnailCache? _thumbnails;
+    private FolderTreePanel? _tree;
+    private InfoDrawer? _info;
+    private bool _treeOpen;
+    private bool _infoOpen;
+    private bool _pointerInFilmstripZone;
+    private bool _deleteDialogOpen;
+    private bool _restoreInProgress;
+    private DeletedRecord? _lastDeleted;
+    private ImageMetadataInfo _shownMetadata = ImageMetadataInfo.Empty;
+    private string? _shownMetadataPath;
+    private NativeImage? _infoImage;          // retained picture for the histogram (drawer open only)
+    private int _infoImageSequence = -1;
+    private int _infoRequest;
+    private bool _shownIsEmbeddedPreview;
+
+    private sealed record DeletedRecord(string Path, DateTime DeletedUtc, string Directory);
+
     private NativeImageList? _list;
     private bool _nativeVerified;
     private int _openGeneration;
@@ -120,8 +151,11 @@ public sealed partial class MainWindow : Window
         _hintTimer = CreateTimer(HintDuration, () => HintToast.Opacity = 0);
         _holdTimer = CreateTimer(HoldDelay, OnHoldElapsed);
         _openButtonMagnet = new MagneticEffect(MagnetArea, OpenButton);
+        _filmstripHideTimer = CreateTimer(FilmstripHideDelay, OnFilmstripHideElapsed);
+        _undoTimer = CreateTimer(UndoToastDuration, HideUndoToast);
 
         SetupWindowChrome();
+        ApplyAppearance();
 
         RootGrid.PreviewKeyDown += OnPreviewKeyDown;
         RootGrid.PreviewKeyUp += OnPreviewKeyUp;
@@ -140,6 +174,7 @@ public sealed partial class MainWindow : Window
             UpdateCacheViewport();
             SyncFrostedCircles(renderImmediately: false);
         };
+        ContentHost.SizeChanged += (_, _) => UpdateGlassSuppression();
         Viewer.WindowHandle = WindowNative.GetWindowHandle(this);
         Viewer.DisplayChanged += (_, _) => UpdateImageTools();
         Viewer.VectorRasterWanted += OnVectorRasterWanted;
@@ -175,6 +210,11 @@ public sealed partial class MainWindow : Window
             _hintTimer.Stop();
             _holdTimer.Stop();
             _openButtonMagnet.Dispose();
+            _filmstripHideTimer.Stop();
+            _undoTimer.Stop();
+            _infoImage?.Dispose();
+            _infoImage = null;
+            _thumbnails?.Dispose();
             _loader.Dispose();
             _cache?.Dispose();  // joins the native workers and returns every cached frame to the OS
             _cache = null;
@@ -208,10 +248,10 @@ public sealed partial class MainWindow : Window
             RootGrid.Background = brush;
         }
 
-        RootGrid.ActualThemeChanged += (_, _) => UpdateCaptionButtonColors();
+        RootGrid.ActualThemeChanged += (_, _) => ApplyFrameTheme();
         RootGrid.Loaded += (_, _) =>
         {
-            UpdateCaptionButtonColors();
+            ApplyFrameTheme();
             UpdateTitleBarInsets();
         };
         AppTitleBar.SizeChanged += (_, _) => UpdateTitleBarInsets();
@@ -225,6 +265,26 @@ public sealed partial class MainWindow : Window
             int height = (int)(work.Height * 0.78);
             AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
         }
+    }
+
+    /// <summary>Phase 4 (decision Q15): theme from settings (system / dark / light).</summary>
+    private void ApplyAppearance()
+    {
+        RootGrid.RequestedTheme = AppConfig.Browse.Theme switch
+        {
+            AppTheme.Dark => ElementTheme.Dark,
+            AppTheme.Light => ElementTheme.Light,
+            _ => ElementTheme.Default,
+        };
+        ApplyFrameTheme();
+    }
+
+    /// <summary>Caption buttons + Win32 immersive dark frame follow the actual theme; the
+    /// D3D11 canvas re-renders its background via ImageViewer.ActualThemeChanged.</summary>
+    private void ApplyFrameTheme()
+    {
+        UpdateCaptionButtonColors();
+        WindowChrome.SetImmersiveDarkMode(WindowNative.GetWindowHandle(this), RootGrid.ActualTheme == ElementTheme.Dark);
     }
 
     private void UpdateCaptionButtonColors()
@@ -268,6 +328,10 @@ public sealed partial class MainWindow : Window
     {
         int count = _list?.Count ?? 0;
         IndexText.Text = index >= 0 && count > 0 ? $"{index + 1} / {count}" : "1 / 1";
+        if (index >= 0)
+        {
+            _filmstrip?.SetCurrent(index, animate: true);
+        }
     }
 
     private void UpdateStatusBarMetadata(string path, NativeImage? image, bool readColorProfile = true)
@@ -303,21 +367,38 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>Reads the embedded ICC profile name in the background (skipped per frame during playback).</summary>
+    /// <remarks>
+    /// Phase 4: the native metadata reader (few small reads) names PSD / PSB / HEIC / AVIF /
+    /// JXL / TIFF / WebP / JPEG profiles and FITS linear data; PNG iCCP (deflated) and anything
+    /// unnamed fall back to the managed reader. The parsed metadata is kept for the info drawer.
+    /// </remarks>
     private void RefreshColorProfile(string path)
     {
         int seq = _shownSequence;
         ColorProfileText.Text = "…";
-        _ = Task.Run(() => ColorProfileReader.ReadProfileName(path)).ContinueWith(t =>
+        _ = Task.Run(() =>
         {
-            string profile = t.IsCompletedSuccessfully ? t.Result : "sRGB";
+            ImageMetadataInfo metadata = ImageMetadataInfo.Read(path);
+            string profile = metadata.ProfileLabel ??
+                             (metadata.IsFits ? "线性 (FITS)" : ColorProfileReader.ReadProfileName(path));
+            return (metadata, profile);
+        }).ContinueWith(t =>
+        {
+            (ImageMetadataInfo metadata, string profile) = t.IsCompletedSuccessfully ? t.Result : (ImageMetadataInfo.Empty, "sRGB");
             DispatcherQueue.TryEnqueue(() =>
             {
                 if (_shownSequence == seq)
                 {
                     ColorProfileText.Text = profile;
+                    _shownMetadata = metadata;
+                    _shownMetadataPath = path;
+                    if (_infoOpen)
+                    {
+                        RefreshInfoDrawer();
+                    }
                 }
             });
-        });
+        }, TaskScheduler.Default);
     }
 
     private static string FormatDisplayLabel(string nativeFormat, string path)
@@ -418,7 +499,13 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== open
 
-    private async void OpenPath(string rawPath)
+    private async void OpenPath(string rawPath) => await OpenPathAsync(rawPath, fromTree: false);
+
+    /// <param name="fromTree">
+    /// Phase 4: a folder clicked in the tree. The folder is scanned before anything on screen
+    /// changes, so a folder without pictures only shows a hint and keeps the current picture.
+    /// </param>
+    private async Task OpenPathAsync(string rawPath, bool fromTree)
     {
         string path;
         try
@@ -435,6 +522,11 @@ public sealed partial class MainWindow : Window
         bool isFile = File.Exists(path);
         if (!isFile && !Directory.Exists(path))
         {
+            if (fromTree)
+            {
+                ShowHint($"找不到：{path}");
+                return;
+            }
             ShowOpenError($"找不到：{path}");
             return;
         }
@@ -446,15 +538,15 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            // New target: stop playback and give the old folder's frames back to the OS now.
-            ReleaseHeldKey();
-            StopAnimationPlayback();
-            _awaitIndex = -1;
-            _awaitFullIndex = -1;
-            _cache?.Clear();
-
             if (isFile)
             {
+                // New target: stop playback and give the old folder's frames back to the OS now.
+                ReleaseHeldKey();
+                StopAnimationPlayback();
+                _awaitIndex = -1;
+                _awaitFullIndex = -1;
+                _cache?.Clear();
+
                 if (NativeMethods.IsSupportedPath(path) == 0)
                 {
                     ShowOpenError($"暂不支持此格式：{Path.GetFileName(path)}");
@@ -471,6 +563,7 @@ public sealed partial class MainWindow : Window
             }
 
             var list = new NativeImageList();
+            list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);  // Phase 4: persisted order
             int status = await Task.Run(() => list.Open(path));
             if (generation != _openGeneration)
             {
@@ -480,16 +573,30 @@ public sealed partial class MainWindow : Window
             if (status != NativeStatus.Ok)
             {
                 list.Dispose();
-                if (!isFile)
+                if (!isFile && fromTree)
+                {
+                    ShowHint(status == NativeStatus.Empty ? "该文件夹下没有支持的图片" : $"{DescribeStatus(status)}：{path}");
+                }
+                else if (!isFile)
                 {
                     ShowOpenError($"{DescribeStatus(status)}：{path}");
                 }
                 return;  // a single file stays displayed even if its folder cannot be listed
             }
 
+            if (!isFile)
+            {
+                // The folder has pictures: only now leave the current one.
+                ReleaseHeldKey();
+                StopAnimationPlayback();
+                _awaitIndex = -1;
+                _awaitFullIndex = -1;
+                _cache?.Clear();
+            }
             _list?.Dispose();
             _list = list;
             EnsureCache()?.SetList(list);  // prefetching around the selected image starts now
+            RefreshFilmstripSource();
             int index = list.CurrentIndex;
             if (isFile && index >= 0 && string.Equals(list.GetPath(index), _currentPath, StringComparison.OrdinalIgnoreCase))
             {
@@ -544,6 +651,7 @@ public sealed partial class MainWindow : Window
         }
         _viewerMode = true;
         ApplyViewerSettings();
+        Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
         Viewer.Visibility = Visibility.Visible;
@@ -878,7 +986,7 @@ public sealed partial class MainWindow : Window
         _cache?.SetBurst(false, 0);
         if (_currentPath is not null && _shownIndex == _currentIndex)
         {
-            RefreshColorProfile(_currentPath);
+            RefreshColorProfile(_currentPath);  // also refreshes an open info drawer
         }
         else if (_currentIndex >= 0 && _currentPath is not null)
         {
@@ -1041,6 +1149,10 @@ public sealed partial class MainWindow : Window
         {
             return;  // animations already show full-resolution canvas frames
         }
+        if (_shownIsEmbeddedPreview && !AppConfig.Browse.RawAutoRefine)
+        {
+            return;  // Phase 4 setting: keep the fast embedded RAW preview (no LibRaw stage two)
+        }
         _fullRequestedSequence = _sequence;
         if (_cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
         {
@@ -1074,7 +1186,38 @@ public sealed partial class MainWindow : Window
         {
             if (!repeat)
             {
-                _ = ShowCacheSettingsAsync();
+                _ = ShowSettingsAsync();
+            }
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == VirtualKey.B)
+        {
+            if (!repeat)
+            {
+                ToggleTree();
+            }
+            e.Handled = true;
+            return;
+        }
+        if (ctrl && e.Key == VirtualKey.Z)
+        {
+            if (!repeat && _lastDeleted is not null && !_settingsOpen && !_deleteDialogOpen)
+            {
+                UndoDelete();
+                e.Handled = true;
+            }
+            return;
+        }
+        if (e.Key == VirtualKey.Escape && (_infoOpen || _treeOpen))
+        {
+            if (_infoOpen)
+            {
+                SetInfoOpen(false);
+            }
+            else
+            {
+                SetTreeOpen(false);
             }
             e.Handled = true;
             return;
@@ -1110,9 +1253,16 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 break;
             case VirtualKey.I:
+                if (!repeat && !ctrl)
+                {
+                    SetInfoOpen(!_infoOpen);
+                }
+                e.Handled = true;
+                break;
+            case VirtualKey.Delete:
                 if (!repeat)
                 {
-                    InfoGlassButton_Click(this, EventArgs.Empty);
+                    RequestDelete();
                 }
                 e.Handled = true;
                 break;
@@ -1162,6 +1312,7 @@ public sealed partial class MainWindow : Window
         _viewerSettingsApplied = true;
         Viewer.CanvasBackground = AppConfig.Viewer.TransparencyBackground;
         Viewer.HdrOutputEnabled = AppConfig.Viewer.HdrOutput;
+        Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
     }
 
     /// <summary>
@@ -1173,6 +1324,15 @@ public sealed partial class MainWindow : Window
         StopAnimationPlayback();
         _icoSizes = Array.Empty<NativeSubImage>();
         _imageIsFits = image?.IsFits ?? false;
+        _shownIsEmbeddedPreview = image?.IsEmbeddedPreview ?? false;
+        if (!playback)
+        {
+            KeepInfoImage(image);
+            if (_infoOpen)
+            {
+                RefreshInfoDrawer();
+            }
+        }
         if (_fitsRenditionSequence != _shownSequence)
         {
             _fitsRenditionSequence = -1;
@@ -1739,6 +1899,7 @@ public sealed partial class MainWindow : Window
     private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         Point p = e.GetCurrentPoint(ContentHost).Position;
+        UpdateFilmstripProximity(p);
         TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
         if (_viewerMode)
         {
@@ -1751,6 +1912,11 @@ public sealed partial class MainWindow : Window
     private void OnContentPointerExited(object sender, PointerRoutedEventArgs e)
     {
         Point zero = new(0, 0);
+        _pointerInFilmstripZone = false;
+        if (_filmstrip?.IsShown == true && !_filmstrip.IsPointerInside)
+        {
+            RestartFilmstripHideTimer();
+        }
         TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
         if (_viewerMode)
         {
@@ -1781,49 +1947,60 @@ public sealed partial class MainWindow : Window
         }
         (float sx, float sy) = Viewer.CompositionScale;
         UIElement target = Viewer.SwapChainPanelElement;
+        // Phase 4: one fixed slot per button; a hidden / suppressed / faded-out button sends
+        // radius 0 and opacity 0, so no frosted disc can linger behind a drawer or the filmstrip.
         Span<NativeFrostedCircle> circles = stackalloc NativeFrostedCircle[4];
-        int count = 0;
-        if (TreeGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c0)) circles[count++] = c0;
-        if (InfoGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c1)) circles[count++] = c1;
-        if (PrevGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c2)) circles[count++] = c2;
-        if (NextGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c3)) circles[count++] = c3;
-        Viewer.SetFrostedCircles(circles[..count], renderImmediately);
+        circles[0] = TreeGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c0) ? c0 : default;
+        circles[1] = InfoGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c1) ? c1 : default;
+        circles[2] = PrevGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c2) ? c2 : default;
+        circles[3] = NextGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c3) ? c3 : default;
+        Viewer.SetFrostedCircles(circles, renderImmediately);
     }
 
     private void PrevButton_Click(object? sender, EventArgs e) => Navigate(NavCommand.Previous, isRepeat: false);
 
     private void NextButton_Click(object? sender, EventArgs e) => Navigate(NavCommand.Next, isRepeat: false);
 
-    private void TreeGlassButton_Click(object? sender, EventArgs e) => ShowHint("左侧目录树面板将于 Phase 4 接入");
+    private void TreeGlassButton_Click(object? sender, EventArgs e) => ToggleTree();
 
-    private void InfoGlassButton_Click(object? sender, EventArgs e) => ShowHint("右侧详细信息与直方图抽屉将于 Phase 4 接入");
+    private void InfoGlassButton_Click(object? sender, EventArgs e) => SetInfoOpen(!_infoOpen);
 
-    // ================================================================== cache settings (Phase 2)
+    // ================================================================== settings (Phase 2 cache, Phase 4 unified)
 
-    private void CacheSettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowCacheSettingsAsync();
+    private void CacheSettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowSettingsAsync();
 
-    private async Task ShowCacheSettingsAsync()
+    private async Task ShowSettingsAsync()
     {
         XamlRoot? root = RootGrid.XamlRoot;
-        if (_settingsOpen || root is null)
+        if (_settingsOpen || _deleteDialogOpen || root is null)
         {
             return;
         }
         _settingsOpen = true;
+        HideFilmstrip();
+        UpdateGlassSuppression();
         try
         {
             ReleaseHeldKey();
-            CacheSettings? updated = await CacheSettingsDialog.ShowAsync(root, AppConfig.Cache, _cache, DispatcherQueue);
+            SettingsResult? updated = await SettingsDialog.ShowAsync(root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue);
             if (updated is null)
             {
                 return;
             }
-            AppConfig.Cache = updated;
+            AppConfig.Cache = updated.Cache;
+            AppConfig.Browse = updated.Browse;
+            AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
             if (!AppConfig.TrySave(out string? error))
             {
                 ShowHint($"设置保存失败：{error}");
             }
-            _cache?.Configure(updated.ToSnapshot());
+            // Everything applies at once, no restart.
+            _cache?.Configure(updated.Cache.ToSnapshot());
+            ApplyAppearance();
+            Viewer.CanvasBackground = updated.TransparencyBackground;
+            Viewer.WheelNavigates = updated.Browse.Wheel == WheelAction.Navigate;
+            ApplyFilmstripSettings();
+            UpdateImageTools();
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -1832,6 +2009,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
+            UpdateGlassSuppression();
             if (_viewerMode)
             {
                 Viewer.Focus(FocusState.Programmatic);
@@ -1841,6 +2019,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowHint(string text)
     {
+        UpdateToastOffsets();  // stacks above the undo toast / filmstrip card when they are up
         HintText.Text = text;
         HintToast.Opacity = 1;
         _hintTimer.Stop();
@@ -1936,6 +2115,621 @@ public sealed partial class MainWindow : Window
         finally
         {
             deferral.Complete();
+        }
+    }
+
+    // ================================================================== Phase 4: glass avoidance
+
+    /// <summary>
+    /// Floating buttons covered by the folder tree (left), the info drawer (right), the
+    /// filmstrip (small windows) or a modal dialog fade out; their frosted circles go with them.
+    /// </summary>
+    private void UpdateGlassSuppression()
+    {
+        bool modal = _settingsOpen || _deleteDialogOpen;
+        double height = ContentHost.ActualHeight;
+        double stripTop = _filmstrip?.IsShown == true
+            ? height - 10.0 - FilmstripBar.TotalHeight
+            : double.PositiveInfinity;
+        const double TopButtonsBottom = 12.0 + 42.0 + 8.0;
+        double middleButtonsBottom = height * 0.5 + 24.0 + 10.0;
+        TreeGlassButton.Suppressed = modal || _treeOpen || TopButtonsBottom > stripTop;
+        InfoGlassButton.Suppressed = modal || _infoOpen || TopButtonsBottom > stripTop;
+        PrevGlassButton.Suppressed = modal || _treeOpen || middleButtonsBottom > stripTop;
+        NextGlassButton.Suppressed = modal || _infoOpen || middleButtonsBottom > stripTop;
+        SyncFrostedCircles(renderImmediately: false);
+    }
+
+    // ================================================================== Phase 4: folder tree
+
+    private void ToggleTree() => SetTreeOpen(!_treeOpen);
+
+    private void SetTreeOpen(bool open)
+    {
+        if (open == _treeOpen)
+        {
+            return;
+        }
+        if (open && _tree is null)
+        {
+            _tree = new FolderTreePanel();
+            _tree.SetSortState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
+            _tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
+            _tree.CloseRequested += (_, _) => SetTreeOpen(false);
+            _tree.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
+            TreeHost.Children.Add(_tree);
+        }
+        _treeOpen = open;
+        _tree?.SetOpen(open);
+        if (open)
+        {
+            string? directory = _list?.Directory ??
+                                (_currentPath is not null ? Path.GetDirectoryName(_currentPath) : null);
+            _ = _tree!.RevealAsync(directory);
+        }
+        else if (_viewerMode)
+        {
+            Viewer.Focus(FocusState.Programmatic);
+        }
+        UpdateFilmstripMargins();
+        UpdateGlassSuppression();
+    }
+
+    /// <summary>Re-sorts the open folder in place: same picture on screen, cached frames kept.</summary>
+    private void ApplySortOrder(SortKey key, bool descending)
+    {
+        AppConfig.Browse.SortKey = key;
+        AppConfig.Browse.SortDescending = descending;
+        AppConfig.TrySave(out _);
+        _tree?.SetSortState(key, descending);
+        string keyName = key switch
+        {
+            SortKey.ModifiedTime => "修改时间",
+            SortKey.FileSize => "文件大小",
+            _ => "名称",
+        };
+        ShowHint($"排序：{keyName}（{(descending ? "降序" : "升序")}）");
+        if (_list is null)
+        {
+            return;
+        }
+        ReleaseHeldKey();
+        try
+        {
+            _list.SetSort(key, descending);
+            _cache?.SyncList(_list);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            ShowHint("当前 Yaiv.Native.dll 不支持排序，请重新编译原生模块");
+            return;
+        }
+        int index = _list.CurrentIndex;
+        bool wasShown = _shownIndex == _currentIndex;
+        _currentIndex = index;
+        _shownIndex = wasShown ? index : -1;
+        if (_awaitIndex >= 0)
+        {
+            _awaitIndex = index;
+        }
+        _awaitFullIndex = -1;
+        _fullRequestedSequence = -1;
+        _cache?.SetCurrent(index);
+        UpdateIndexText(index);
+        RefreshFilmstripSource();
+        RestartDwellTimer();
+    }
+
+    // ================================================================== Phase 4: info drawer
+
+    private void SetInfoOpen(bool open)
+    {
+        if (open == _infoOpen)
+        {
+            return;
+        }
+        if (open && _info is null)
+        {
+            _info = new InfoDrawer();
+            _info.CloseRequested += (_, _) => SetInfoOpen(false);
+            InfoHost.Children.Add(_info);
+        }
+        _infoOpen = open;
+        _info?.SetOpen(open);
+        if (open)
+        {
+            RefreshInfoDrawer();
+        }
+        else
+        {
+            // Zero cost while closed: no retained picture, no histogram work.
+            _infoRequest++;
+            _infoImage?.Dispose();
+            _infoImage = null;
+            _infoImageSequence = -1;
+            if (_viewerMode)
+            {
+                Viewer.Focus(FocusState.Programmatic);
+            }
+        }
+        UpdateFilmstripMargins();
+        UpdateGlassSuppression();
+    }
+
+    /// <summary>Keeps a shared reference to the picture on screen while the drawer is open (histogram source).</summary>
+    private void KeepInfoImage(NativeImage? image)
+    {
+        _infoImage?.Dispose();
+        _infoImage = null;
+        _infoImageSequence = -1;
+        if (_infoOpen && image is not null)
+        {
+            _infoImage = image.Retain();
+            _infoImageSequence = _shownSequence;
+        }
+    }
+
+    private async void RefreshInfoDrawer()
+    {
+        if (_info is null || !_infoOpen)
+        {
+            return;
+        }
+        int request = ++_infoRequest;
+        string? path = _currentPath;
+        if (!_viewerMode || path is null || !Viewer.HasImage)
+        {
+            _info.ShowEmpty("尚未打开图片");
+            return;
+        }
+        if (_playing)
+        {
+            return;  // updated when the held key is released
+        }
+
+        // Histogram source: the retained frame of this picture, else the cached preview.
+        NativeImage? image = _infoImageSequence == _shownSequence ? _infoImage?.Retain() : null;
+        if (image is null && _cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
+        {
+            if (_cache.TryGet(_currentIndex, QualityTier.Preview, out NativeImage? cached) == NativeStatus.Ok)
+            {
+                image = cached;
+            }
+        }
+        NativeImageInfo info = image?.Info ?? default;
+        string format = FormatText.Text ?? string.Empty;
+        ImageMetadataInfo? known = string.Equals(_shownMetadataPath, path, StringComparison.OrdinalIgnoreCase) ? _shownMetadata : null;
+        uint width = image is not null ? info.SourceWidth : (uint)Viewer.SourceWidth;
+        uint height = image is not null ? info.SourceHeight : (uint)Viewer.SourceHeight;
+        NativeImageFlags flags = info.Flags | (_imageIsFits ? NativeImageFlags.Fits : 0) |
+                                 (Viewer.ImageIsHdr ? NativeImageFlags.Hdr : 0);
+        float peak = info.ContentPeakNits;
+        _info.SetHistogram(null);
+
+        InfoDrawerModel model;
+        HistogramData? histogram;
+        try
+        {
+            (model, histogram) = await Task.Run(() =>
+            {
+                ImageMetadataInfo metadata = known ?? ImageMetadataInfo.Read(path);
+                long bytes = -1;
+                DateTime? modified = null;
+                try
+                {
+                    var fi = new FileInfo(path);
+                    bytes = fi.Length;
+                    modified = fi.LastWriteTime;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    // deleted / locked meanwhile
+                }
+                HistogramData? h = null;
+                try
+                {
+                    h = image?.ComputeHistogram();
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+                {
+                    h = null;  // stale Yaiv.Native.dll
+                }
+                return (new InfoDrawerModel(path, format, width, height, flags, peak, bytes, modified, metadata), h);
+            });
+        }
+        finally
+        {
+            image?.Dispose();
+        }
+        if (request != _infoRequest || _info is null || !_infoOpen || !string.Equals(path, _currentPath, StringComparison.Ordinal))
+        {
+            return;
+        }
+        _info.ShowModel(model);
+        _info.SetHistogram(histogram, histogram is null ? "无法计算直方图" : null);
+    }
+
+    // ================================================================== Phase 4: filmstrip
+
+    private FilmstripBar EnsureFilmstrip()
+    {
+        if (_filmstrip is not null)
+        {
+            return _filmstrip;
+        }
+        _thumbnails = new ThumbnailCache(DispatcherQueue);
+        _filmstrip = new FilmstripBar();
+        _filmstrip.Attach(_thumbnails);
+        _filmstrip.ItemInvoked += (_, index) => OnFilmstripItemInvoked(index);
+        _filmstrip.UserActivity += (_, _) => _filmstripHideTimer.Stop();
+        FilmstripHost.Children.Add(_filmstrip);
+        ApplyFilmstripSettings();
+        UpdateFilmstripMargins();
+        RefreshFilmstripSource();
+        return _filmstrip;
+    }
+
+    private void ApplyFilmstripSettings()
+    {
+        if (_filmstrip is null)
+        {
+            return;
+        }
+        _filmstrip.MagnifyEnabled = AppConfig.Browse.DockMagnify;
+        _filmstrip.MaxScale = AppConfig.Browse.DockScale;
+    }
+
+    private void RefreshFilmstripSource()
+    {
+        if (_filmstrip is null)
+        {
+            return;
+        }
+        NativeImageList? list = _list;
+        if (list is null)
+        {
+            _filmstrip.SetSource(0, _ => null, -1);
+            return;
+        }
+        _filmstrip.SetSource(list.Count, i => ReferenceEquals(list, _list) ? list.GetPath(i) : null, _currentIndex);
+    }
+
+    private void UpdateFilmstripMargins()
+    {
+        double left = _treeOpen ? 260.0 + 12.0 : 12.0;
+        double right = _infoOpen ? 320.0 + 12.0 : 12.0;
+        FilmstripHost.Margin = new Thickness(left, 0, right, 10);
+    }
+
+    private bool FilmstripAllowed => _viewerMode && _list is not null && _list.Count >= 1 && !_settingsOpen &&
+                                     !_deleteDialogOpen && !_playing;
+
+    private void UpdateFilmstripProximity(Point p)
+    {
+        double height = ContentHost.ActualHeight;
+        _pointerInFilmstripZone = height > 0 && p.Y >= height - FilmstripSenseHeight - 10.0;
+        if (_pointerInFilmstripZone && FilmstripAllowed)
+        {
+            _filmstripHideTimer.Stop();
+            ShowFilmstrip();
+        }
+        else if (_filmstrip?.IsShown == true && !_filmstrip.IsPointerInside)
+        {
+            RestartFilmstripHideTimer();
+        }
+        else if (_filmstrip?.IsShown == true)
+        {
+            _filmstripHideTimer.Stop();
+        }
+    }
+
+    private void RestartFilmstripHideTimer()
+    {
+        if (!_filmstripHideTimer.IsRunning)
+        {
+            _filmstripHideTimer.Start();
+        }
+    }
+
+    private void OnFilmstripHideElapsed()
+    {
+        if (_filmstrip is null || !_filmstrip.IsShown)
+        {
+            return;
+        }
+        if ((_filmstrip.IsPointerInside || _pointerInFilmstripZone) && FilmstripAllowed)
+        {
+            return;  // hovering a magnified thumbnail or scrolling the strip keeps it up
+        }
+        HideFilmstrip();
+    }
+
+    private void ShowFilmstrip()
+    {
+        FilmstripBar strip = EnsureFilmstrip();
+        if (strip.IsShown)
+        {
+            return;
+        }
+        strip.SetCurrent(_currentIndex, animate: false);
+        strip.Show();
+        UpdateToastOffsets();
+        UpdateGlassSuppression();
+    }
+
+    private void HideFilmstrip()
+    {
+        _filmstripHideTimer.Stop();
+        if (_filmstrip is null || !_filmstrip.IsShown)
+        {
+            return;
+        }
+        _filmstrip.Hide();
+        UpdateToastOffsets();
+        UpdateGlassSuppression();
+    }
+
+    /// <summary>Toasts sit above the filmstrip card while it is up (they are drawn on top of it anyway).</summary>
+    private void UpdateToastOffsets()
+    {
+        double bottom = _filmstrip?.IsShown == true ? 10.0 + FilmstripBar.CardHeight + 12.0 : 20.0;
+        UndoToast.Margin = new Thickness(0, 0, 0, bottom);
+        bool undoVisible = UndoToast.IsHitTestVisible;
+        HintToast.Margin = new Thickness(0, 0, 0, undoVisible ? bottom + 52.0 : bottom);
+    }
+
+    private void OnFilmstripItemInvoked(int index)
+    {
+        if (_list is null || !_viewerMode || index < 0 || index >= _list.Count)
+        {
+            return;
+        }
+        ReleaseHeldKey();
+        if (_list.Select(index))
+        {
+            ShowIndex(index);
+        }
+    }
+
+    // ================================================================== Phase 4: delete / undo (decision Q16)
+
+    /// <summary>
+    /// Delete: confirmation dialog (Enter = confirm, Esc = cancel). Pressing Delete again while
+    /// it is open confirms at once, so a quick double press works like "delete directly" while a
+    /// single press can never delete by accident.
+    /// </summary>
+    private async void RequestDelete()
+    {
+        if (_list is null || _currentPath is null || _currentIndex < 0 || _deleteDialogOpen || _settingsOpen ||
+            _restoreInProgress || RootGrid.XamlRoot is null)
+        {
+            return;
+        }
+        ReleaseHeldKey();
+        string path = _currentPath;
+        int index = _currentIndex;
+        _deleteDialogOpen = true;
+        HideFilmstrip();
+        UpdateGlassSuppression();
+        bool confirmed = false;
+        try
+        {
+            var dialog = new Microsoft.UI.Xaml.Controls.ContentDialog
+            {
+                XamlRoot = RootGrid.XamlRoot,
+                RequestedTheme = RootGrid.ActualTheme,
+                Title = "删除图片",
+                Content = $"将“{Path.GetFileName(path)}”移至回收站？\n（再按一次 Delete 立即确认，可随时撤回）",
+                PrimaryButtonText = "移至回收站",
+                CloseButtonText = "取消",
+                DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Primary,
+            };
+            bool deleteKey = false;
+            dialog.PreviewKeyDown += (_, args) =>
+            {
+                if (args.Key == VirtualKey.Delete && !args.KeyStatus.WasKeyDown)
+                {
+                    deleteKey = true;
+                    args.Handled = true;
+                    dialog.Hide();
+                }
+            };
+            Microsoft.UI.Xaml.Controls.ContentDialogResult result = await dialog.ShowAsync();
+            confirmed = deleteKey || result == Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary;
+        }
+        finally
+        {
+            _deleteDialogOpen = false;
+            UpdateGlassSuppression();
+        }
+        if (confirmed && string.Equals(path, _currentPath, StringComparison.Ordinal) && index == _currentIndex)
+        {
+            await DeleteCurrentAsync(path, index);
+        }
+        if (_viewerMode)
+        {
+            Viewer.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private async Task DeleteCurrentAsync(string path, int index)
+    {
+        // Let go of everything that may still read the file (animation player, FITS
+        // rendition, full-resolution decode) before handing it to the shell.
+        StopAnimationPlayback();
+        _fitsCancel?.Cancel();
+        _loader.CancelFull();
+        _thumbnails?.Remove(path);
+
+        nint hwnd = WindowNative.GetWindowHandle(this);
+        RecycleResult result = RecycleBin.MoveToRecycleBin(path, hwnd);
+        if (result.Outcome == RecycleOutcome.Failed)
+        {
+            await Task.Delay(150);  // a decoder thread may have had the file open for a moment
+            result = RecycleBin.MoveToRecycleBin(path, hwnd);
+        }
+        switch (result.Outcome)
+        {
+            case RecycleOutcome.Ok:
+                break;
+            case RecycleOutcome.Unsupported:
+                ShowHint("该位置不支持回收站，已取消删除（为安全不会永久删除）");
+                return;
+            case RecycleOutcome.Cancelled:
+                ShowHint("已取消删除");
+                return;
+            case RecycleOutcome.NotFound:
+                ShowHint("文件已不存在");
+                break;  // still drop it from the list below
+            default:
+                ShowHint($"无法移至回收站：{result.Message ?? "文件可能正被占用"}");
+                return;
+        }
+
+        if (result.Succeeded)
+        {
+            _lastDeleted = new DeletedRecord(path, DateTime.UtcNow, Path.GetDirectoryName(path) ?? string.Empty);
+            ShowUndoToast(Path.GetFileName(path));
+        }
+        if (_list is null)
+        {
+            return;
+        }
+        int next = _list.Remove(index);
+        if (next < 0)
+        {
+            ReturnToWelcome();
+            return;
+        }
+        _cache?.SyncList(_list);
+        RefreshFilmstripSource();
+        _shownIndex = -1;
+        ShowIndex(next);
+    }
+
+    /// <summary>The folder became empty: back to the welcome canvas (no disk scan).</summary>
+    private void ReturnToWelcome()
+    {
+        ReleaseHeldKey();
+        StopAnimationPlayback();
+        HideFilmstrip();
+        SetInfoOpen(false);
+        _loader.CancelFull();
+        _dwellTimer.Stop();
+        _awaitIndex = -1;
+        _awaitFullIndex = -1;
+        _cache?.Clear();
+        _list?.Dispose();
+        _list = null;
+        RefreshFilmstripSource();
+        _currentIndex = -1;
+        _shownIndex = -1;
+        _currentPath = null;
+        _sequence++;
+        _viewerMode = false;
+        Viewer.Clear();
+        Viewer.Visibility = Visibility.Collapsed;
+        StatusBar.Visibility = Visibility.Collapsed;
+        PrevGlassButton.Visibility = Visibility.Collapsed;
+        NextGlassButton.Visibility = Visibility.Collapsed;
+        InfoGlassButton.Visibility = Visibility.Collapsed;
+        WelcomePanel.Visibility = Visibility.Visible;
+        WelcomeError.Visibility = Visibility.Collapsed;
+        UpdateTitle(null);
+        UpdateFloatingBackdropMode();
+        UpdateGlassSuppression();
+    }
+
+    private void ShowUndoToast(string fileName)
+    {
+        HintToast.Opacity = 0;
+        UndoText.Text = $"已移至回收站：{fileName}";
+        UndoToast.Opacity = 1;
+        UndoToast.IsHitTestVisible = true;
+        UpdateToastOffsets();
+        _undoTimer.Stop();
+        _undoTimer.Start();
+    }
+
+    private void HideUndoToast()
+    {
+        _undoTimer.Stop();
+        UndoToast.Opacity = 0;
+        UndoToast.IsHitTestVisible = false;
+    }
+
+    private void UndoButton_Click(object sender, RoutedEventArgs e) => UndoDelete();
+
+    /// <summary>Restores the most recently deleted picture from the Recycle Bin and shows it again.</summary>
+    private async void UndoDelete()
+    {
+        DeletedRecord? record = _lastDeleted;
+        if (record is null || _restoreInProgress || _settingsOpen || _deleteDialogOpen)
+        {
+            return;
+        }
+        _restoreInProgress = true;
+        HideUndoToast();
+        ShowHint("正在撤回删除…");
+        try
+        {
+            RecycleResult result = await RecycleBin.RestoreAsync(record.Path, record.DeletedUtc);
+            if (!result.Succeeded)
+            {
+                ShowHint(result.Outcome switch
+                {
+                    RecycleOutcome.NotFound => "回收站中找不到该文件（可能已被清空），无法撤回",
+                    RecycleOutcome.AlreadyExists => "原位置已存在同名文件，未覆盖",
+                    _ => $"撤回失败：{result.Message ?? "未知错误"}",
+                });
+                if (result.Outcome == RecycleOutcome.NotFound)
+                {
+                    _lastDeleted = null;
+                }
+                return;
+            }
+            _lastDeleted = null;
+            _thumbnails?.Remove(record.Path);
+            await ReopenAfterRestoreAsync(record);
+            ShowHint("已撤回删除");
+        }
+        finally
+        {
+            _restoreInProgress = false;
+        }
+    }
+
+    private async Task ReopenAfterRestoreAsync(DeletedRecord record)
+    {
+        string? currentDirectory = _list?.Directory;
+        bool sameFolder = _viewerMode && _list is not null && currentDirectory is not null &&
+                          string.Equals(Path.TrimEndingDirectorySeparator(currentDirectory),
+                                        Path.TrimEndingDirectorySeparator(record.Directory),
+                                        StringComparison.OrdinalIgnoreCase);
+        if (!sameFolder)
+        {
+            await OpenPathAsync(record.Path, fromTree: false);
+            return;
+        }
+        var list = new NativeImageList();
+        list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
+        int status = await Task.Run(() => list.Open(record.Path));
+        if (status != NativeStatus.Ok || !_viewerMode)
+        {
+            list.Dispose();
+            await OpenPathAsync(record.Path, fromTree: false);
+            return;
+        }
+        ReleaseHeldKey();
+        _list?.Dispose();
+        _list = list;
+        _cache?.SyncList(list);  // every other picture keeps its decoded frames
+        RefreshFilmstripSource();
+        int index = list.CurrentIndex;
+        if (index >= 0)
+        {
+            _shownIndex = -1;
+            ShowIndex(index);
         }
     }
 

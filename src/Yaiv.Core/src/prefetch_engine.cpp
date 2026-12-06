@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <new>
+#include <unordered_map>
 #include <utility>
 
 namespace yaiv::core {
@@ -125,6 +126,42 @@ void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t cu
         previewBytesEma_ = 0.0;
     }
     released.clear();  // pages go back to the OS here, outside the lock
+    workCv_.notify_all();
+    readyCv_.notify_all();
+}
+
+void PrefetchEngine::RemapList(std::vector<std::string> utf8Paths, std::int64_t current) {
+    std::vector<PrefetchCache::Entry> released;
+    {
+        std::unordered_map<std::string, std::int64_t> newIndex;
+        newIndex.reserve(utf8Paths.size());
+        for (std::size_t i = 0; i < utf8Paths.size(); ++i) {
+            newIndex.emplace(utf8Paths[i], static_cast<std::int64_t>(i));
+        }
+        std::lock_guard lock(mutex_);
+        ++generation_;
+        CancelAllLocked();
+        requests_.clear();
+        const std::vector<std::string>& oldPaths = paths_;
+        cache_.Remap(
+            [&](std::int64_t oldIndex) -> std::int64_t {
+                if (oldIndex < 0 || static_cast<std::uint64_t>(oldIndex) >= oldPaths.size()) {
+                    return -1;
+                }
+                const auto it = newIndex.find(oldPaths[static_cast<std::size_t>(oldIndex)]);
+                return it == newIndex.end() ? -1 : it->second;
+            },
+            &released);
+        paths_ = std::move(utf8Paths);
+        current_ = (current >= 0 && static_cast<std::uint64_t>(current) < paths_.size()) ? current
+                   : paths_.empty()                                                       ? -1
+                                                                                          : 0;
+        burst_ = false;
+        burstGrace_ = false;
+        trimPending_ = false;
+        suspended_ = false;
+    }
+    released.clear();  // pages of dropped frames go back to the OS here, outside the lock
     workCv_.notify_all();
     readyCv_.notify_all();
 }

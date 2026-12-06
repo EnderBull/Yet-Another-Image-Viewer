@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -87,6 +88,12 @@ public:
 
     // Removes everything. Returns the number of entries removed.
     std::size_t Clear(std::vector<Entry>* released = nullptr);
+
+    // Phase 4: re-keys every entry through `newIndexOf(oldIndex)` (same tier).
+    // Entries mapped to a negative index are removed (appended to `released`).
+    // Returns the number of entries kept.
+    std::size_t Remap(const std::function<std::int64_t(std::int64_t)>& newIndexOf,
+                      std::vector<Entry>* released = nullptr);
 
     std::uint64_t BytesUsed() const;
     std::size_t Count() const;

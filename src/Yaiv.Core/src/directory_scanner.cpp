@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yaiv/core/directory_scanner.h"
 
+#include <chrono>
 #include <filesystem>
 #include <system_error>
 
@@ -9,6 +10,36 @@
 namespace yaiv::core {
 
 namespace fs = std::filesystem;
+
+namespace {
+
+std::int64_t TicksOf(fs::file_time_type t) noexcept {
+    return static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
+}
+
+ImageFileInfo InfoOf(const fs::directory_entry& entry) noexcept {
+    ImageFileInfo info;
+    std::error_code ec;
+    const std::uintmax_t size = entry.file_size(ec);
+    if (!ec) {
+        info.size = static_cast<std::uint64_t>(size);
+    }
+    ec.clear();
+    const fs::file_time_type time = entry.last_write_time(ec);
+    if (!ec) {
+        info.modifiedTime = TicksOf(time);
+    }
+    return info;
+}
+
+ImageFileInfo InfoOfPath(const fs::path& path) noexcept {
+    std::error_code ec;
+    const fs::directory_entry entry(path, ec);
+    return ec ? ImageFileInfo{} : InfoOf(entry);
+}
+
+}  // namespace
 
 ScanResult ScanImageTarget(std::string_view utf8Target, const ExtensionFilter& filter) {
     ScanResult result;
@@ -46,6 +77,7 @@ ScanResult ScanImageTarget(std::string_view utf8Target, const ExtensionFilter& f
         // still show that file alone.
         if (!result.selectedPath.empty()) {
             result.files.push_back(result.selectedPath);
+            result.infos.push_back(InfoOfPath(target));
             result.status = ScanStatus::Ok;
         } else {
             result.status = ScanStatus::IoError;
@@ -67,6 +99,7 @@ ScanResult ScanImageTarget(std::string_view utf8Target, const ExtensionFilter& f
             continue;
         }
         result.files.push_back(PathToUtf8(p));
+        result.infos.push_back(InfoOf(*it));
     }
 
     if (!result.selectedPath.empty()) {
@@ -81,6 +114,7 @@ ScanResult ScanImageTarget(std::string_view utf8Target, const ExtensionFilter& f
             // e.g. the listing used a different spelling; ImageList::IndexOf
             // does a case-insensitive match, otherwise make sure it is present.
             result.files.push_back(result.selectedPath);
+            result.infos.push_back(InfoOfPath(target));
         }
     }
 

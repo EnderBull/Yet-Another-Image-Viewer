@@ -839,6 +839,184 @@ TEST_CASE("abi v3: struct layouts mirrored by NativeMethods.cs") {
     CHECK_EQ(std::string(yaiv_status_message(YAIV_E_DEVICE_LOST)), std::string("graphics device lost"));
 }
 
+TEST_CASE("abi phase 4: struct layouts mirrored by NativeMethods.cs") {
+    CHECK_EQ(sizeof(yaiv_histogram), static_cast<std::size_t>(4112));
+    CHECK_EQ(offsetof(yaiv_histogram, sample_count), static_cast<std::size_t>(8));
+    CHECK_EQ(offsetof(yaiv_histogram, red), static_cast<std::size_t>(16));
+    CHECK_EQ(offsetof(yaiv_histogram, luma), static_cast<std::size_t>(16 + 3 * 1024));
+    CHECK_EQ(sizeof(yaiv_dock_params), static_cast<std::size_t>(88));
+    CHECK_EQ(offsetof(yaiv_dock_params, item_size), static_cast<std::size_t>(8));
+    CHECK_EQ(offsetof(yaiv_dock_params, bounds_max), static_cast<std::size_t>(72));
+    CHECK_EQ(offsetof(yaiv_dock_params, falloff), static_cast<std::size_t>(80));
+    CHECK_EQ(offsetof(yaiv_dock_params, clamp_to_bounds), static_cast<std::size_t>(84));
+    CHECK_EQ(sizeof(yaiv_dock_item), static_cast<std::size_t>(32));
+    CHECK_EQ(sizeof(yaiv_dock_result), static_cast<std::size_t>(56));
+    CHECK_EQ(offsetof(yaiv_dock_result, shift), static_cast<std::size_t>(16));
+    CHECK_EQ(offsetof(yaiv_dock_result, right), static_cast<std::size_t>(48));
+    // The v3 structs are untouched by Phase 4.
+    CHECK_EQ(sizeof(yaiv_decode_options), static_cast<std::size_t>(64));
+    CHECK_EQ(sizeof(yaiv_image_info), static_cast<std::size_t>(48));
+    CHECK_EQ(sizeof(yaiv_cache_config), static_cast<std::size_t>(40));
+    CHECK_EQ(sizeof(yaiv_cache_stats), static_cast<std::size_t>(72));
+    CHECK_EQ(yaiv_native_abi_version(), 3u);
+}
+
+TEST_CASE("abi phase 4: list sort orders keep the current image, remove, index_of, cache sync") {
+    yaiv::test::ScopedTempDir dir("abi-sort");
+    auto write = [&](const char* name, std::size_t bytes) {
+        const auto p = dir.Path() / name;
+        std::ofstream(p, std::ios::binary) << std::string(bytes, 'x');
+        return yaiv::core::PathToUtf8(p);
+    };
+    const std::string big = write("IMG_1.jpg", 5000);
+    const std::string small = write("IMG_2.jpg", 10);
+    const std::string mid = write("IMG_10.jpg", 700);
+
+    yaiv_list* list = yaiv_list_create();
+    REQUIRE(list != nullptr);
+    yaiv_sort_key key = -1;
+    int32_t desc = -1;
+    CHECK_EQ(yaiv_list_get_sort(list, &key, &desc), YAIV_OK);
+    CHECK_EQ(key, YAIV_SORT_NATURAL_NAME);
+    CHECK_EQ(desc, 0);
+    REQUIRE(yaiv_list_open(list, small.c_str()) == YAIV_OK);
+    CHECK_EQ(yaiv_list_current(list), 1);  // IMG_1, IMG_2, IMG_10
+
+    CHECK_EQ(yaiv_list_set_sort(list, YAIV_SORT_FILE_SIZE, 1), YAIV_OK);
+    CHECK_EQ(GetPath(list, 0), big);
+    CHECK_EQ(GetPath(list, 1), mid);
+    CHECK_EQ(GetPath(list, 2), small);
+    CHECK_EQ(yaiv_list_current(list), 2);  // still IMG_2
+    CHECK_EQ(yaiv_list_get_sort(list, &key, &desc), YAIV_OK);
+    CHECK_EQ(key, YAIV_SORT_FILE_SIZE);
+    CHECK_EQ(desc, 1);
+    CHECK_EQ(yaiv_list_set_sort(list, 7, 0), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_list_set_sort(nullptr, 0, 0), YAIV_E_INVALID_ARG);
+
+    // The order sticks to the list object: a new folder open uses it.
+    REQUIRE(yaiv_list_open(list, dir.Utf8().c_str()) == YAIV_OK);
+    CHECK_EQ(GetPath(list, 0), big);
+    CHECK_EQ(yaiv_list_current(list), 0);
+
+    CHECK_EQ(yaiv_list_index_of(list, mid.c_str()), 1);
+    CHECK_EQ(yaiv_list_index_of(list, "nope.jpg"), -1);
+    CHECK_EQ(yaiv_list_index_of(nullptr, mid.c_str()), -1);
+
+    yaiv_cache_config cfg{};
+    yaiv_cache_config_init(&cfg);
+    cfg.worker_threads = 2;
+    yaiv_cache* cache = yaiv_cache_create(&cfg);
+    REQUIRE(cache != nullptr);
+    CHECK_EQ(yaiv_cache_set_viewport(cache, 200, 200), YAIV_OK);
+    CHECK_EQ(yaiv_cache_set_list(cache, list), YAIV_OK);
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_cache_wait(cache, 1, YAIV_TIER_PREVIEW, 5000, &image) == YAIV_OK);
+    yaiv_image_release(image);
+
+    // Delete the first image: selection stays on index 0 (= the next one).
+    CHECK_EQ(yaiv_list_select(list, 0), YAIV_OK);
+    int32_t current = -5;
+    CHECK_EQ(yaiv_list_remove(list, 0, &current), YAIV_OK);
+    CHECK_EQ(current, 0);
+    CHECK_EQ(yaiv_list_count(list), 2);
+    CHECK_EQ(GetPath(list, 0), mid);
+    CHECK_EQ(yaiv_cache_sync_list(cache, list), YAIV_OK);
+    // The previously decoded IMG_10 frame moved from index 1 to 0 without a new decode.
+    image = nullptr;
+    CHECK_EQ(yaiv_cache_try_get(cache, 0, YAIV_TIER_PREVIEW, &image), YAIV_OK);
+    yaiv_image_release(image);
+    CHECK_EQ(yaiv_list_remove(list, 9, &current), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_cache_sync_list(nullptr, list), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_list_remove(list, 1, nullptr), YAIV_OK);
+    CHECK_EQ(yaiv_list_remove(list, 0, &current), YAIV_OK);
+    CHECK_EQ(current, -1);
+    CHECK_EQ(yaiv_cache_sync_list(cache, list), YAIV_OK);
+    yaiv_cache_destroy(cache);
+    yaiv_list_destroy(list);
+}
+
+TEST_CASE("abi phase 4: metadata text, histogram of a decoded image, Dock layout") {
+    yaiv::test::ScopedTempDir dir("abi-meta");
+    std::string header;
+    auto card = [&](std::string text) {
+        text.resize(80, ' ');
+        header += text;
+    };
+    card("SIMPLE  = T");
+    card("BITPIX  = 16");
+    card("NAXIS   = 2");
+    card("NAXIS1  = 4");
+    card("NAXIS2  = 4");
+    card("OBJECT  = 'M42'");
+    card("EXPTIME = 300.0");
+    card("END");
+    header.resize(2880, ' ');
+    header += std::string(2880, '\0');
+    const auto fitsPath = dir.Path() / "nebula.fits";
+    std::ofstream(fitsPath, std::ios::binary) << header;
+    const std::string fits = yaiv::core::PathToUtf8(fitsPath);
+
+    int32_t required = 0;
+    char tiny[8];
+    CHECK_EQ(yaiv_read_image_metadata(fits.c_str(), tiny, sizeof(tiny), &required), YAIV_E_BUFFER_TOO_SMALL);
+    REQUIRE(required > 8);
+    std::string text(static_cast<std::size_t>(required), '\0');
+    CHECK_EQ(yaiv_read_image_metadata(fits.c_str(), text.data(), required, &required), YAIV_OK);
+    text.resize(static_cast<std::size_t>(required - 1));
+    CHECK(text.find("container\tFITS\n") != std::string::npos);
+    CHECK(text.find("fits.object\tM42\n") != std::string::npos);
+    CHECK(text.find("fits.exposure\t300 s\n") != std::string::npos);
+    CHECK(text.find("color.bit_depth\t16\n") != std::string::npos);
+    CHECK_EQ(yaiv_read_image_metadata((dir.Utf8() + "/missing.jpg").c_str(), tiny, sizeof(tiny), &required),
+             YAIV_E_NOT_FOUND);
+    CHECK_EQ(yaiv_read_image_metadata(nullptr, tiny, sizeof(tiny), &required), YAIV_E_INVALID_ARG);
+    const std::string plain = dir.Touch("plain.jpg");  // 1 byte: no metadata at all
+    CHECK_EQ(yaiv_read_image_metadata(plain.c_str(), tiny, sizeof(tiny), &required), YAIV_OK);
+    CHECK_EQ(required, 1);
+
+    // Histogram of a fake decoded 400x300 image (every byte 0x7F: premultiplied grey at 50 %).
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_decode_file(plain.c_str(), nullptr, &image) == YAIV_OK);
+    yaiv_histogram hist{};
+    hist.struct_size = sizeof(hist);
+    CHECK_EQ(yaiv_image_compute_histogram(image, 0, &hist), YAIV_OK);
+    CHECK_EQ(hist.sample_count, 120000u);
+    CHECK_EQ(hist.step, 1u);
+    CHECK_EQ(hist.red[255], 120000u);
+    CHECK_EQ(hist.luma[255], 120000u);
+    CHECK_EQ(yaiv_image_compute_histogram(image, 1000, &hist), YAIV_OK);
+    CHECK(hist.sample_count <= 1000u);
+    hist.struct_size = 16;
+    CHECK_EQ(yaiv_image_compute_histogram(image, 0, &hist), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_image_compute_histogram(nullptr, 0, &hist), YAIV_E_INVALID_ARG);
+    yaiv_image_release(image);
+
+    yaiv_dock_params params{};
+    params.struct_size = sizeof(params);
+    params.count = 20;
+    params.item_size = 56.0;
+    params.gap = 6.0;
+    params.padding = 10.0;
+    params.pointer_x = 10.0 + 7 * 62.0 + 28.0;  // centre of item 7
+    params.engagement = 1.0;
+    params.max_scale = 1.6;
+    params.radius = 160.0;
+    yaiv_dock_item items[6]{};
+    yaiv_dock_result result{};
+    result.struct_size = sizeof(result);
+    CHECK_EQ(yaiv_dock_layout(&params, 5, items, 6, &result), YAIV_OK);
+    CHECK_NEAR(items[2].scale, 1.6, 1e-9);  // item 7
+    CHECK_NEAR(items[2].center, params.pointer_x, 1e-9);
+    CHECK_NEAR(items[1].scale, items[3].scale, 1e-9);
+    CHECK(result.influence_first <= 7 && result.influence_last > 7);
+    CHECK(result.total_extra > 0.0);
+    CHECK_EQ(yaiv_dock_layout(&params, 0, nullptr, 0, nullptr), YAIV_OK);
+    CHECK_EQ(yaiv_dock_layout(&params, 0, nullptr, 3, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_dock_layout(&params, -1, items, 1, nullptr), YAIV_E_INVALID_ARG);
+    params.struct_size = 8;
+    CHECK_EQ(yaiv_dock_layout(&params, 0, items, 1, nullptr), YAIV_E_INVALID_ARG);
+}
+
 TEST_CASE("abi v3: decode options — vector scale / region, v2 size compatibility") {
     yaiv::test::ScopedTempDir dir("abi-v3-decode");
     const std::string vec = dir.Touch("logo.vec");

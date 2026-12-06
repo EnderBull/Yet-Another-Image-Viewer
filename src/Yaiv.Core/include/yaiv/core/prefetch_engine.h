@@ -99,6 +99,11 @@ public:
     // New folder: drops every cached frame (pages returned to the OS), cancels
     // in-flight work, leaves burst mode. `current` may be -1 (nothing yet).
     void SetList(std::vector<std::string> utf8Paths, std::int64_t current);
+    // Phase 4: the same folder in another order, or with entries removed /
+    // added (sort change, delete to recycle bin, undo). Frames whose path is
+    // still listed are kept and re-indexed; the others are dropped. In-flight
+    // work is cancelled and re-planned around `current`.
+    void RemapList(std::vector<std::string> utf8Paths, std::int64_t current);
     std::size_t ListSize() const;
 
     // Preview box in physical pixels (the canvas size).

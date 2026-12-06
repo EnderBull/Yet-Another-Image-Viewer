@@ -2,6 +2,7 @@
 #include "yaiv/core/image_list.h"
 
 #include <algorithm>
+#include <numeric>
 
 #include "yaiv/core/natural_sort.h"
 #include "yaiv/core/utf8.h"
@@ -23,27 +24,130 @@ std::u32string FoldPathForCompare(std::string_view utf8Path) {
     return folded;
 }
 
+int NaturalByName(std::string_view a, std::string_view b) noexcept {
+    const int byName = NaturalCompare(FileNamePart(a), FileNamePart(b));
+    return byName != 0 ? byName : NaturalCompare(a, b);
+}
+
+template <typename T>
+int Compare3(const T& a, const T& b) noexcept {
+    return a < b ? -1 : (b < a ? 1 : 0);
+}
+
 }  // namespace
 
-void ImageList::Assign(std::vector<std::string> utf8Paths, const ExtensionFilter* filter) {
-    if (filter != nullptr && !filter->Empty()) {
-        std::erase_if(utf8Paths, [filter](const std::string& p) { return !filter->Matches(p); });
+bool SortLess(const SortOrder& order, std::string_view pathA, const ImageFileInfo& infoA, std::string_view pathB,
+              const ImageFileInfo& infoB) {
+    int primary = 0;
+    switch (order.key) {
+        case SortKey::ModifiedTime: primary = Compare3(infoA.modifiedTime, infoB.modifiedTime); break;
+        case SortKey::FileSize: primary = Compare3(infoA.size, infoB.size); break;
+        case SortKey::NaturalName:
+        default: primary = NaturalByName(pathA, pathB); break;
     }
-    std::sort(utf8Paths.begin(), utf8Paths.end(), [](const std::string& a, const std::string& b) {
-        const int byName = NaturalCompare(FileNamePart(a), FileNamePart(b));
-        if (byName != 0) {
-            return byName < 0;
+    if (primary != 0) {
+        return order.descending ? primary > 0 : primary < 0;
+    }
+    // Tie: ascending natural name, whatever the direction (stable, deterministic).
+    return NaturalByName(pathA, pathB) < 0;
+}
+
+void ImageList::Assign(std::vector<std::string> utf8Paths, const ExtensionFilter* filter) {
+    Assign(std::move(utf8Paths), {}, filter);
+}
+
+void ImageList::Assign(std::vector<std::string> utf8Paths, std::vector<ImageFileInfo> infos,
+                       const ExtensionFilter* filter) {
+    infos.resize(utf8Paths.size());
+    std::vector<std::size_t> order;
+    order.reserve(utf8Paths.size());
+    for (std::size_t i = 0; i < utf8Paths.size(); ++i) {
+        if (filter == nullptr || filter->Empty() || filter->Matches(utf8Paths[i])) {
+            order.push_back(i);
         }
-        return NaturalCompare(a, b) < 0;
+    }
+    // Natural order first so exact duplicates become adjacent and are dropped.
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return NaturalByName(utf8Paths[a], utf8Paths[b]) < 0;
     });
-    utf8Paths.erase(std::unique(utf8Paths.begin(), utf8Paths.end()), utf8Paths.end());
-    paths_ = std::move(utf8Paths);
+    order.erase(std::unique(order.begin(), order.end(),
+                            [&](std::size_t a, std::size_t b) { return utf8Paths[a] == utf8Paths[b]; }),
+                order.end());
+    std::vector<std::string> paths;
+    std::vector<ImageFileInfo> kept;
+    paths.reserve(order.size());
+    kept.reserve(order.size());
+    for (const std::size_t i : order) {
+        paths.push_back(std::move(utf8Paths[i]));
+        kept.push_back(infos[i]);
+    }
+    paths_ = std::move(paths);
+    infos_ = std::move(kept);
+    if (!(sort_ == SortOrder{})) {
+        SortEntries();
+    }
     current_ = paths_.empty() ? npos : 0;
 }
 
 void ImageList::Clear() noexcept {
     paths_.clear();
+    infos_.clear();
     current_ = npos;
+}
+
+void ImageList::SortEntries() {
+    std::vector<std::size_t> order(paths_.size());
+    std::iota(order.begin(), order.end(), std::size_t{0});
+    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+        return SortLess(sort_, paths_[a], infos_[a], paths_[b], infos_[b]);
+    });
+    std::vector<std::string> paths;
+    std::vector<ImageFileInfo> infos;
+    paths.reserve(order.size());
+    infos.reserve(order.size());
+    for (const std::size_t i : order) {
+        paths.push_back(std::move(paths_[i]));
+        infos.push_back(infos_[i]);
+    }
+    paths_ = std::move(paths);
+    infos_ = std::move(infos);
+}
+
+bool ImageList::SetSortOrder(const SortOrder& order) {
+    if (order == sort_) {
+        return false;
+    }
+    sort_ = order;
+    if (paths_.empty()) {
+        return true;
+    }
+    std::string currentPath = current_ < paths_.size() ? paths_[current_] : std::string();
+    SortEntries();
+    if (!currentPath.empty()) {
+        for (std::size_t i = 0; i < paths_.size(); ++i) {
+            if (paths_[i] == currentPath) {
+                current_ = i;
+                break;
+            }
+        }
+    }
+    return true;
+}
+
+bool ImageList::Remove(std::size_t index) {
+    if (index >= paths_.size()) {
+        return false;
+    }
+    paths_.erase(paths_.begin() + static_cast<std::ptrdiff_t>(index));
+    infos_.erase(infos_.begin() + static_cast<std::ptrdiff_t>(index));
+    if (paths_.empty()) {
+        current_ = npos;
+    } else if (current_ != npos && current_ > index) {
+        --current_;
+    } else if (current_ != npos && current_ >= paths_.size()) {
+        current_ = paths_.size() - 1;
+    }
+    return true;
 }
 
 const std::string* ImageList::Current() const noexcept {

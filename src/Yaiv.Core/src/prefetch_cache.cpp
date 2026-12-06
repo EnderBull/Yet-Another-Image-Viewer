@@ -141,6 +141,44 @@ std::size_t PrefetchCache::Clear(std::vector<Entry>* released) {
     return n;
 }
 
+std::size_t PrefetchCache::Remap(const std::function<std::int64_t(std::int64_t)>& newIndexOf,
+                                std::vector<Entry>* released) {
+    std::vector<Entry> local;
+    std::vector<Entry>& out = released != nullptr ? *released : local;
+    std::size_t kept = 0;
+    {
+        std::lock_guard lock(mutex_);
+        std::unordered_map<FrameKey, Entry, FrameKeyHash> remapped;
+        remapped.reserve(entries_.size());
+        std::uint64_t bytes = 0;
+        for (auto& [key, entry] : entries_) {
+            const std::int64_t index = newIndexOf(key.index);
+            if (index < 0) {
+                out.push_back(std::move(entry));
+                continue;
+            }
+            const FrameKey newKey{index, key.tier};
+            const auto [it, inserted] = remapped.emplace(newKey, std::move(entry));
+            if (!inserted) {
+                out.push_back(std::move(it->second));  // two old keys onto one: keep neither ambiguity
+                it->second = nullptr;
+            }
+        }
+        for (auto it = remapped.begin(); it != remapped.end();) {
+            if (!it->second) {
+                it = remapped.erase(it);
+            } else {
+                bytes += it->second->Bytes();
+                ++it;
+            }
+        }
+        entries_ = std::move(remapped);
+        bytes_ = bytes;
+        kept = entries_.size();
+    }
+    return kept;
+}
+
 std::uint64_t PrefetchCache::BytesUsed() const {
     std::lock_guard lock(mutex_);
     return bytes_;

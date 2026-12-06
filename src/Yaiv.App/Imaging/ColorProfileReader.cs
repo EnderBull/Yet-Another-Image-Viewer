@@ -71,7 +71,7 @@ internal static class ColorProfileReader
         }
     }
 
-    private static string NormalizeProfileLabel(string raw)
+    internal static string NormalizeProfileLabel(string raw)
     {
         string trimmed = raw.Trim();
         if (trimmed.Contains("Display P3", StringComparison.OrdinalIgnoreCase) ||

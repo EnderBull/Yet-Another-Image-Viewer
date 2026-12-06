@@ -468,6 +468,46 @@ TEST_CASE("prefetch engine: handed-out frames survive eviction; larger canvas re
     CHECK_EQ(h.engine->TryGet(10, QualityTier::Preview).entry->boxWidth, 2400u);
 }
 
+TEST_CASE("prefetch engine: RemapList keeps decoded frames by path (sort change, delete, undo)") {
+    Harness h(64, 100000);
+    std::vector<std::string> paths = MakePaths(100);
+    h.engine->SetList(paths, 50);
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    REQUIRE(h.engine->TryGet(50, QualityTier::Preview).state == LookupState::Ready);
+    const int callsBefore = h.decoder.calls.load();
+
+    // Reverse order (e.g. name descending): frame_00050 is now at index 49.
+    std::vector<std::string> reversed(paths.rbegin(), paths.rend());
+    h.engine->RemapList(reversed, 49);
+    const FrameLookup moved = h.engine->TryGet(49, QualityTier::Preview);
+    REQUIRE(moved.state == LookupState::Ready);
+    CHECK_EQ(static_cast<int>(moved.entry->image.frame.Data()[0]), 50);  // same pixels, new index
+    CHECK_EQ(h.decoder.CallsFor(50), 1);
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    CHECK_EQ(h.decoder.CallsFor(50), 1);  // never decoded again
+    CHECK(h.decoder.calls.load() - callsBefore < 12);  // only the window edges that were new
+
+    // Delete frame_00051 (index 48 in the reversed list): its frame is dropped, others shift.
+    std::vector<std::string> removed = reversed;
+    removed.erase(removed.begin() + 48);
+    const auto statsBefore = h.engine->Stats();
+    h.engine->RemapList(removed, 48);
+    CHECK(h.engine->Stats().frameCount < statsBefore.frameCount);
+    const FrameLookup next = h.engine->TryGet(48, QualityTier::Preview);
+    REQUIRE(next.state == LookupState::Ready);
+    CHECK_EQ(static_cast<int>(next.entry->image.frame.Data()[0]), 50);
+    CHECK_EQ(h.engine->ListSize(), 99u);
+
+    // Undo: the path comes back and only it has to be decoded.
+    h.engine->RemapList(reversed, 48);
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    CHECK_EQ(h.decoder.CallsFor(51), 2);
+    CHECK_EQ(h.decoder.CallsFor(50), 1);
+    h.engine->RemapList({}, -1);
+    CHECK_EQ(h.engine->ListSize(), 0u);
+    CHECK_EQ(h.engine->Stats().frameCount, 0u);
+}
+
 TEST_CASE("prefetch engine: concurrent API use under load is safe (stress)") {
     Harness h(16, 300, 6);
     h.decoder.delayMicros = 150;
