@@ -22,6 +22,7 @@ add_library(Yaiv.Core STATIC
     src/webp_container.cpp
     src/animation.cpp
     src/render_model.cpp
+    src/svg_style_inliner.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC

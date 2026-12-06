@@ -23,7 +23,7 @@ set_tests_properties(prefetch_tests PROPERTIES TIMEOUT 300)
 
 # Phase 3A: HDR colour math / tone mapping, animation compositing + player,
 # container probes (PNG cICP, ICO, animated WebP), renderer model (shader spec).
-foreach(name color animation container render_model)
+foreach(name color animation container render_model svg_style)
     add_executable(yaiv_${name}_tests ${name}_tests.cpp)
     target_link_libraries(yaiv_${name}_tests PRIVATE Yaiv::Core)
     target_include_directories(yaiv_${name}_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

@@ -233,6 +233,18 @@ TEST_CASE("shade: HDR content — HDR display keeps highlights, SDR tone maps") 
     CHECK_NEAR(onSdr[0], 1.0, 1e-4);
     const auto semi = ShadePixel(c, 60.5f, 20.5f, Constant({6.25f, 6.25f, 6.25f, 0.5f}));  // premultiplied
     CHECK(semi[0] > 0.5f && semi[0] <= 1.0f);
+
+    // Low Windows SDR brightness slider (e.g. 120 nits) must NOT dim absolute HDR
+    // content on an HDR monitor, while SDR comparison still targets sdrWhite.
+    in.display.hdrEnabled = true;
+    in.display.sdrWhiteNits = 120.0f;
+    in.display.maxLuminanceNits = 1000.0f;
+    in.hdrOutputRequested = true;
+    c = BuildRenderConstants(in);
+    CHECK_NEAR(ShadePixel(c, 60.5f, 20.5f, nits1000)[0], 12.5, 1e-3);
+    in.hdrOutputRequested = false;
+    c = BuildRenderConstants(in);
+    CHECK_NEAR(ShadePixel(c, 60.5f, 20.5f, nits1000)[0], 120.0 / 80.0, 1e-3);
 }
 
 TEST_CASE("shade: detail layer priority and texture coordinates") {

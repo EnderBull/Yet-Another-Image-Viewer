@@ -44,7 +44,7 @@ public sealed partial class MainWindow : Window
     private const string AppName = "盯帧";
     private const double MinSliderScale = 0.10;   // 10%
     private const double MaxSliderScale = 8.00;   // 800%
-    private static readonly TimeSpan DwellDelay = TimeSpan.FromMilliseconds(180);
+    private static readonly TimeSpan DwellDelay = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan HintDuration = TimeSpan.FromMilliseconds(1400);
 
     /// <summary>A pressed arrow key still down after this long counts as "held" (playback).</summary>
@@ -134,6 +134,7 @@ public sealed partial class MainWindow : Window
         Viewer.WindowHandle = WindowNative.GetWindowHandle(this);
         Viewer.DisplayChanged += (_, _) => UpdateImageTools();
         Viewer.VectorRasterWanted += OnVectorRasterWanted;
+        StatusBar.SizeChanged += (_, _) => UpdateStatusBarLayout();
         AppWindow.Changed += (_, args) =>
         {
             if (args.DidPositionChange)
@@ -1185,6 +1186,62 @@ public sealed partial class MainWindow : Window
         {
             UpdateAnimationStatus();
         }
+        UpdateStatusBarLayout();
+    }
+
+    /// <summary>
+    /// Progressively collapses lower-priority status bar items as the window narrows
+    /// so metadata, the centred index and right-hand controls never overlap.
+    /// </summary>
+    private void UpdateStatusBarLayout()
+    {
+        double w = StatusBar.ActualWidth;
+        if (w <= 0)
+        {
+            return;
+        }
+        bool anim = _animation is not null;
+        bool ico = _icoSizes.Count > 1;
+        bool hdr = Viewer.ImageIsHdr;
+        bool alpha = Viewer.ImageHasAlpha;
+
+        // Animation frame counter collapses first when narrow while keeping Prev/Play/Next buttons.
+        bool showAnimCounter = anim && w >= 620;
+        AnimFrameText.Visibility = showAnimCounter ? Visibility.Visible : Visibility.Collapsed;
+
+        double extraTools = (anim ? (showAnimCounter ? 185 : 110) : 0) +
+                            (ico ? 96 : 0) +
+                            (hdr ? 52 : 0) +
+                            (alpha ? 40 : 0);
+        double effective = w - extraTools;
+
+        ColorProfilePanel.Visibility = effective >= 920 ? Visibility.Visible : Visibility.Collapsed;
+        FileSizePanel.Visibility = effective >= 780 ? Visibility.Visible : Visibility.Collapsed;
+        ResolutionPanel.Visibility = effective >= 660 ? Visibility.Visible : Visibility.Collapsed;
+        ZoomSlider.Visibility = effective >= 580 ? Visibility.Visible : Visibility.Collapsed;
+
+        bool showStepZoom = effective >= 480;
+        ZoomOutButton.Visibility = showStepZoom ? Visibility.Visible : Visibility.Collapsed;
+        ZoomInButton.Visibility = showStepZoom ? Visibility.Visible : Visibility.Collapsed;
+
+        FormatText.Visibility = effective >= 430 ? Visibility.Visible : Visibility.Collapsed;
+
+        bool showFitActual = effective >= 350;
+        FitButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
+        ActualSizeButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
+        ZoomDivider.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
+
+        bool hasLeftMeta = FormatText.Visibility == Visibility.Visible ||
+                           ResolutionPanel.Visibility == Visibility.Visible ||
+                           FileSizePanel.Visibility == Visibility.Visible ||
+                           ColorProfilePanel.Visibility == Visibility.Visible;
+        LeftMetaPanel.Visibility = hasLeftMeta ? Visibility.Visible : Visibility.Collapsed;
+
+        // Keep IndexText truly centred on spacious windows; switch left column to Auto
+        // when cramped so the right controls never collide with the index label.
+        bool balancedCenter = effective >= 560 && hasLeftMeta;
+        StatusLeftCol.Width = balancedCenter ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
+        StatusRightCol.Width = new GridLength(1, GridUnitType.Star);
     }
 
     private static string BackgroundName(BackgroundMode mode) => mode switch

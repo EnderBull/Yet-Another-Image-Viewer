@@ -18,6 +18,7 @@
 
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/image_probe.h"
+#include "yaiv/core/svg_style_inliner.h"
 
 namespace yaiv::native::svg {
 
@@ -305,6 +306,11 @@ DecodeResult SvgDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     if (bytes->empty()) {
         return Fail(DecodeStatus::Corrupt, "empty file");
     }
+    // Inline <style> CSS rules and style="..." attributes into native SVG
+    // presentation attributes so Direct2D renders Illustrator / Figma exports
+    // with full colour instead of default black.
+    const std::optional<std::vector<std::uint8_t>> styled = core::InlineSvgCssStylesBytes(*bytes);
+    const std::vector<std::uint8_t>& svgBytes = styled ? *styled : *bytes;
     for (int attempt = 0; attempt < 2; ++attempt) {
         ComPtr<ID2D1Device> device;
         const HRESULT hr = Devices().Get(device);
@@ -312,7 +318,7 @@ DecodeResult SvgDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
             return Fail(DecodeStatus::Failed, "Direct2D / D3D11 device", hr);
         }
         bool recreate = false;
-        DecodeResult result = Rasterise(device.Get(), *bytes, request, recreate);
+        DecodeResult result = Rasterise(device.Get(), svgBytes, request, recreate);
         if (!recreate) {
             return result;
         }

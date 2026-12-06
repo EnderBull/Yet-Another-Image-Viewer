@@ -19,7 +19,7 @@ cbuffer RenderConstants : register(b0)
     float4 LayerRect[2];   // x, y, 1/width, 1/height (image space)
     float4 LayerParams[2]; // enabled, nearest, encoding (0 sRGB8, 1 linear half), 0
     float4 Tone;           // outputMode, contentScale, whiteScale, toneMapOperator
-    float4 Peaks;          // contentPeakRel, displayPeakRel, 0, 0
+    float4 Peaks;          // contentPeakRel, displayPeakRel, bgWhiteScale, darkTheme
     float4 BgColorA;       // linear RGB, 1
     float4 BgColorB;
     float4 BgParams;       // checkerSize, originX, originY, checkerboard
@@ -104,10 +104,10 @@ float4 PSMain(VSOut input) : SV_Target
 {
     float2 p = input.pos.xy; // pixel centre in swap chain pixels
     if (View.w == 0.0 || !(View.x > 0.0))
-        return float4(0.0, 0.0, 0.0, 0.0);
+        discard;
     float2 ip = (p - View.yz) / View.x;
     if (ip.x < 0.0 || ip.y < 0.0 || ip.x >= Image.x || ip.y >= Image.y)
-        return float4(0.0, 0.0, 0.0, 0.0); // outside the picture: Mica shows through
+        discard; // outside the picture: keep RTV clear colour (matte canvas / transparent)
 
     float2 uv0 = (ip - LayerRect[0].xy) * LayerRect[0].zw;
     float2 uv1 = (ip - LayerRect[1].xy) * LayerRect[1].zw;
@@ -160,7 +160,8 @@ float4 PSMain(VSOut input) : SV_Target
         float parity = frac((cell.x + cell.y) * 0.5);
         bg = parity < 0.25 ? BgColorA.rgb : BgColorB.rgb;
     }
-    return float4(outc + bg * Tone.z * (1.0 - a), 1.0);
+    float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
+    return float4(outc + bg * bgScale * (1.0 - a), 1.0);
 }
 )hlsl";
 

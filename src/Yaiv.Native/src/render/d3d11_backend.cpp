@@ -32,6 +32,7 @@
 #include <vector>
 
 #include "render/d3d11_shaders.h"
+#include "yaiv/core/color_transfer.h"
 
 namespace yaiv::native::render {
 
@@ -180,6 +181,7 @@ public:
             error = HrMessage("ISwapChainPanelNative::SetSwapChain", hr);
             return YAIV_E_FAILED;
         }
+        ApplyColorSpace();
         panelNative_ = native;
         return YAIV_OK;
     }
@@ -217,6 +219,7 @@ public:
             if (!CreateRenderTarget(error)) {
                 return YAIV_E_FAILED;
             }
+            ApplyColorSpace();
         }
         ApplyMatrix();
         return YAIV_OK;
@@ -268,7 +271,20 @@ public:
 
             ID3D11RenderTargetView* rtv = rtv_.Get();
             const D3D11_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
-            const float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            // When the swap chain uses DXGI_ALPHA_MODE_IGNORE (for unclamped HDR
+            // MPO scanout), clear to a clean theme-matched matte canvas scaled to
+            // the desktop SDR white level; in PREMULTIPLIED fallback, clear to 0.
+            float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (alphaIgnored_) {
+                const bool dark = constants.peaks[3] > 0.5f;
+                const float srgbLevel = dark ? (0x1C / 255.0f) : (0xF3 / 255.0f);
+                const float bgScale = constants.peaks[2] > 0.0f ? constants.peaks[2] : constants.tone[2];
+                const float linear = core::SrgbToLinear(srgbLevel) * bgScale;
+                clear[0] = linear;
+                clear[1] = linear;
+                clear[2] = linear;
+                clear[3] = 1.0f;
+            }
             ID3D11SamplerState* samplers[2] = {linear_.Get(), point_.Get()};
             ID3D11Buffer* cb = constants_.Get();
             context_->OMSetRenderTargets(1, &rtv, nullptr);
@@ -425,17 +441,23 @@ private:
         }
 
         D3D11_SAMPLER_DESC sd{};
-        sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+        sd.Filter = D3D11_FILTER_ANISOTROPIC;
         sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
-        sd.MaxAnisotropy = 1;
+        sd.MaxAnisotropy = 8;
         sd.ComparisonFunc = D3D11_COMPARISON_NEVER;
         sd.MinLOD = 0.0f;
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         ComPtr<ID3D11SamplerState> linear;
         ComPtr<ID3D11SamplerState> point;
         hr = device->CreateSamplerState(&sd, &linear);
+        if (FAILED(hr)) {
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.MaxAnisotropy = 1;
+            hr = device->CreateSamplerState(&sd, &linear);
+        }
         if (SUCCEEDED(hr)) {
             sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
+            sd.MaxAnisotropy = 1;
             hr = device->CreateSamplerState(&sd, &point);
         }
         D3D11_RASTERIZER_DESC rd{};
@@ -498,34 +520,59 @@ private:
         desc.BufferCount = 2;
         desc.Scaling = DXGI_SCALING_STRETCH;  // the only scaling composition swap chains accept
         desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+        // Prefer IGNORE over PREMULTIPLIED on FP16 HDR composition swap chains:
+        // avoids WinUI 3 / DWM premultiplied RGB <= A clamping (which caps scRGB
+        // highlights at 1.0 == 80 nits) and keeps MPO direct scanout eligible.
+        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+        bool alphaIgnored = true;
         ComPtr<IDXGISwapChain1> swapChain;
         hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
         if (FAILED(hr)) {
+            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            alphaIgnored = false;
+            hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
+        }
+        if (FAILED(hr)) {
             desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;  // older composition stacks
+            desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+            alphaIgnored = true;
+            hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
+        }
+        if (FAILED(hr)) {
+            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
+            alphaIgnored = false;
             hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
         }
         if (FAILED(hr)) {
             error = HrMessage("CreateSwapChainForComposition(R16G16B16A16_FLOAT)", hr);
             return false;
         }
-        ComPtr<IDXGISwapChain3> swapChain3;
-        if (SUCCEEDED(swapChain.As(&swapChain3))) {
-            UINT support = 0;
-            if (SUCCEEDED(swapChain3->CheckColorSpaceSupport(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, &support)) &&
-                (support & DXGI_SWAP_CHAIN_COLOR_SPACE_SUPPORT_FLAG_PRESENT) != 0) {
-                swapChain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
-            }
-        }
         width_ = desc.Width;
         height_ = desc.Height;
+        alphaIgnored_ = alphaIgnored;
         swapChain_ = swapChain;
+        ApplyColorSpace();
         if (!CreateRenderTarget(error)) {
             swapChain_.Reset();
             return false;
         }
         ApplyMatrix();
         return true;
+    }
+
+    void ApplyColorSpace() {
+        ComPtr<IDXGISwapChain3> swapChain3;
+        if (!swapChain_ || FAILED(swapChain_.As(&swapChain3))) {
+            return;
+        }
+        // Always set scRGB unconditionally: CheckColorSpaceSupport can return 0
+        // on composition swap chains before they are attached to an output.
+        const HRESULT hr = swapChain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+        char msg[160];
+        std::snprintf(msg, sizeof(msg),
+                      "D3D11 renderer: SetColorSpace1(G10_NONE_P709) hr=0x%08lX alphaIgnored=%d\n",
+                      static_cast<unsigned long>(hr), alphaIgnored_ ? 1 : 0);
+        ::OutputDebugStringA(msg);
     }
 
     bool CreateRenderTarget(std::string& error) {
@@ -721,6 +768,7 @@ private:
     std::uint32_t height_ = 1;
     float scaleX_ = 1.0f;
     float scaleY_ = 1.0f;
+    bool alphaIgnored_ = false;
 
     // Display (UI thread).
     ComPtr<IDXGIFactory1> displayFactory_;

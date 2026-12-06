@@ -27,9 +27,9 @@
             </Border.RenderTransform>
             <Border.Background>
                 <AcrylicBrush TintColor="#181A20"
-                              TintOpacity="0.44"
-                              TintLuminosityOpacity="0.50"
-                              FallbackColor="#CC202228" />
+                              TintOpacity="0.20"
+                              TintLuminosityOpacity="0.24"
+                              FallbackColor="#7A202228" />
             </Border.Background>
 
             <Grid>

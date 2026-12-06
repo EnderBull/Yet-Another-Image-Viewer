@@ -639,11 +639,14 @@ public sealed partial class ImageViewer : UserControl
         }
         else if (_detailTexture is not null && !_detailIsVector)
         {
-            bool show = _previewPixelWidth <= 0 || beyondPreview;
-            if (show != _detailVisible)
+            // Once the full-resolution GPU texture (with full mipmap chain +
+            // anisotropic filtering) arrives after the 150 ms dwell, show it at
+            // every zoom ratio — including fit-to-window — so fast linear previews
+            // never leave moiré on fine patterns like star trails.
+            if (!_detailVisible)
             {
-                _detailVisible = show;
-                _renderer?.SetLayerVisible(NativeMethods.LayerDetail, show);
+                _detailVisible = true;
+                _renderer?.SetLayerVisible(NativeMethods.LayerDetail, true);
             }
         }
         if (_isVector)
@@ -1083,7 +1086,11 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnHostSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        Host.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        // Only clip the software fallback Canvas; setting UIElement.Clip on the
+        // parent of a SwapChainPanel can force an 8-bit intermediate surface in
+        // WinUI 3 composition (clamping FP16 HDR output). SwapChainPanel clips
+        // itself to its own bounds natively.
+        PictureCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
         if (_transitionActive)
         {
             StopAnimation();

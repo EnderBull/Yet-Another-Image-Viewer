@@ -94,15 +94,22 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
     const OutputMode mode = SelectOutputMode(in);
     const float sdrWhite = in.display.sdrWhiteNits > 0.0f ? in.display.sdrWhiteNits : kScRgbWhiteNits;
     const float whiteScale = in.display.hdrEnabled ? sdrWhite / kScRgbWhiteNits : 1.0f;
+    // Absolute HDR content (1.0 scRGB == 80 nits, 203 nits diffuse white) should
+    // never be dimmed below 1:1 absolute nits when the Windows SDR brightness
+    // slider is set low; keep desktop SDR white for SDR content & backgrounds.
+    const float hdrRefWhite = std::max(sdrWhite, kHdrReferenceWhiteNits);
+    const float imageWhiteScale = mode == OutputMode::HdrDisplay ? hdrRefWhite / kScRgbWhiteNits : whiteScale;
     const float contentPeakNits = in.contentPeakNits > 0.0f ? in.contentPeakNits : kAssumedPeakNits;
     const float displayPeakNits = in.display.maxLuminanceNits > 0.0f ? in.display.maxLuminanceNits : kAssumedPeakNits;
     c.tone[0] = static_cast<float>(static_cast<std::int32_t>(mode));
     // scRGB (1.0 == 80 nits) -> relative to reference white (HDR: 203 nits).
     c.tone[1] = in.hdrContent ? kScRgbWhiteNits / kHdrReferenceWhiteNits : 1.0f;
-    c.tone[2] = whiteScale;
+    c.tone[2] = imageWhiteScale;
     c.tone[3] = static_cast<float>(static_cast<std::int32_t>(in.toneMap));
     c.peaks[0] = std::max(contentPeakNits / kHdrReferenceWhiteNits, 1.0f);
-    c.peaks[1] = std::max(displayPeakNits / sdrWhite, 1.0f);
+    c.peaks[1] = std::max(displayPeakNits / hdrRefWhite, 1.0f);
+    c.peaks[2] = whiteScale;
+    c.peaks[3] = in.darkTheme ? 1.0f : 0.0f;
 
     const auto colors = BackgroundColorsSrgb(in.background, in.darkTheme);
     for (int k = 0; k < 3; ++k) {
@@ -194,7 +201,8 @@ std::array<float, 4> ShadePixel(const RenderConstants& c, float px, float py, co
         bg = ((cx + cy) & 1) == 0 ? c.bgColorA : c.bgColorB;
     }
     const float inv = 1.0f - a;
-    return {out[0] + bg[0] * c.tone[2] * inv, out[1] + bg[1] * c.tone[2] * inv, out[2] + bg[2] * c.tone[2] * inv, 1.0f};
+    const float bgScale = c.peaks[2] > 0.0f ? c.peaks[2] : c.tone[2];
+    return {out[0] + bg[0] * bgScale * inv, out[1] + bg[1] * bgScale * inv, out[2] + bg[2] * bgScale * inv, 1.0f};
 }
 
 }  // namespace yaiv::core
