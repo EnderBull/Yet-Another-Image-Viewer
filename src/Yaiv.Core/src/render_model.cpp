@@ -128,6 +128,16 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
     c.target[1] = static_cast<float>(in.targetHeight);
     c.target[2] = Inv(in.targetWidth);
     c.target[3] = Inv(in.targetHeight);
+
+    for (std::size_t i = 0; i < kMaxFrostedCircles; ++i) {
+        const FrostedCircle& fc = in.frostedCircles[i];
+        const bool active = fc.radius > 0.0f && fc.opacity > 0.001f;
+        c.frostedCircles[i][0] = active ? fc.centerX : 0.0f;
+        c.frostedCircles[i][1] = active ? fc.centerY : 0.0f;
+        c.frostedCircles[i][2] = active ? fc.radius : 0.0f;
+        c.frostedCircles[i][3] = active ? std::clamp(fc.opacity, 0.0f, 1.0f) : 0.0f;
+        c.frostedHover[i] = active ? std::clamp(fc.hover, 0.0f, 1.0f) : 0.0f;
+    }
     return c;
 }
 

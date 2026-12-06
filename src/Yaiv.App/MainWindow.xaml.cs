@@ -130,11 +130,21 @@ public sealed partial class MainWindow : Window
         Viewer.ViewChanged += (_, _) => SyncZoomControls();
         Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
-        Viewer.SizeChanged += (_, _) => UpdateCacheViewport();
+        Viewer.SizeChanged += (_, _) =>
+        {
+            UpdateCacheViewport();
+            SyncFrostedCircles(renderImmediately: false);
+        };
         Viewer.WindowHandle = WindowNative.GetWindowHandle(this);
         Viewer.DisplayChanged += (_, _) => UpdateImageTools();
         Viewer.VectorRasterWanted += OnVectorRasterWanted;
+        Viewer.RendererStateChanged += (_, _) => UpdateFloatingBackdropMode();
         StatusBar.SizeChanged += (_, _) => UpdateStatusBarLayout();
+
+        TreeGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
+        InfoGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
+        PrevGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
+        NextGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
         AppWindow.Changed += (_, args) =>
         {
             if (args.DidPositionChange)
@@ -536,6 +546,7 @@ public sealed partial class MainWindow : Window
         PrevGlassButton.Visibility = Visibility.Visible;
         NextGlassButton.Visibility = Visibility.Visible;
         InfoGlassButton.Visibility = Visibility.Visible;
+        UpdateFloatingBackdropMode();
         DispatcherQueue.TryEnqueue(() => Viewer.Focus(FocusState.Programmatic));
     }
 
@@ -1627,6 +1638,36 @@ public sealed partial class MainWindow : Window
             NextGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
             InfoGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
         }
+    }
+
+    private void UpdateFloatingBackdropMode()
+    {
+        bool useGpu = _viewerMode && Viewer.IsGpuRendering;
+        TreeGlassButton.UseGpuBackdrop = useGpu;
+        InfoGlassButton.UseGpuBackdrop = useGpu;
+        PrevGlassButton.UseGpuBackdrop = useGpu;
+        NextGlassButton.UseGpuBackdrop = useGpu;
+        if (useGpu)
+        {
+            SyncFrostedCircles(renderImmediately: false);
+        }
+    }
+
+    private void SyncFrostedCircles(bool renderImmediately)
+    {
+        if (!_viewerMode || !Viewer.IsGpuRendering)
+        {
+            return;
+        }
+        (float sx, float sy) = Viewer.CompositionScale;
+        UIElement target = Viewer.SwapChainPanelElement;
+        Span<NativeFrostedCircle> circles = stackalloc NativeFrostedCircle[4];
+        int count = 0;
+        if (TreeGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c0)) circles[count++] = c0;
+        if (InfoGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c1)) circles[count++] = c1;
+        if (PrevGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c2)) circles[count++] = c2;
+        if (NextGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c3)) circles[count++] = c3;
+        Viewer.SetFrostedCircles(circles[..count], renderImmediately);
     }
 
     private void PrevButton_Click(object? sender, EventArgs e) => Navigate(NavCommand.Previous, isRepeat: false);

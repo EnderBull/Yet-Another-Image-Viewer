@@ -19,6 +19,7 @@ static_assert(sizeof(yaiv_renderer_config) == 16, "yaiv_renderer_config layout i
 static_assert(sizeof(yaiv_renderer_info) == 24, "yaiv_renderer_info layout is mirrored in C#");
 static_assert(sizeof(yaiv_display_info) == 32, "yaiv_display_info layout is mirrored in C#");
 static_assert(sizeof(yaiv_rect_f) == 16, "yaiv_rect_f layout is mirrored in C#");
+static_assert(sizeof(yaiv_frosted_circle) == 32, "yaiv_frosted_circle layout is mirrored in C#");
 static_assert(sizeof(yaiv_render_params) == 80, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, scale) == 8, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, dark_theme) == 48, "yaiv_render_params layout is mirrored in C#");
@@ -46,6 +47,7 @@ struct yaiv_renderer {
     mutable std::mutex mutex;
     std::unique_ptr<yaiv::native::render::IRenderBackend> backend;
     LayerState layers[2];
+    std::array<yaiv::core::FrostedCircle, yaiv::core::kMaxFrostedCircles> frostedCircles{};
     yaiv::core::DisplayState display{};
     bool displayKnown = false;
     std::string lastError;
@@ -293,6 +295,7 @@ yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_r
         in.toneMap = params->tone_map_operator == 1 ? yaiv::core::ToneMapOperator::AcesFitted
                                                     : yaiv::core::ToneMapOperator::ReinhardJodie;
         in.display = renderer->display;
+        in.frostedCircles = renderer->frostedCircles;
         in.hdrContent = params->hdr_content != 0;
         in.contentPeakNits = params->content_peak_nits > 0.0f ? params->content_peak_nits : 0.0f;
 
@@ -378,6 +381,28 @@ yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void
     } catch (...) {
         return YAIV_E_FAILED;
     }
+}
+
+yaiv_status YAIV_CALL yaiv_renderer_set_frosted_circles(yaiv_renderer* renderer,
+                                                        const yaiv_frosted_circle* circles, int32_t count) {
+    if (renderer == nullptr || count < 0 || (count > 0 && circles == nullptr)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    std::lock_guard lock(renderer->mutex);
+    renderer->frostedCircles = {};
+    const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(count), yaiv::core::kMaxFrostedCircles);
+    for (std::size_t i = 0; i < n; ++i) {
+        const yaiv_frosted_circle& src = circles[i];
+        if (!std::isfinite(src.center_x) || !std::isfinite(src.center_y) || !std::isfinite(src.radius) ||
+            !std::isfinite(src.opacity) || !std::isfinite(src.hover)) {
+            continue;
+        }
+        renderer->frostedCircles[i] = yaiv::core::FrostedCircle{
+            src.center_x, src.center_y, std::max(src.radius, 0.0f),
+            std::clamp(src.opacity, 0.0f, 1.0f), std::clamp(src.hover, 0.0f, 1.0f),
+        };
+    }
+    return YAIV_OK;
 }
 
 yaiv_status YAIV_CALL yaiv_renderer_trim(yaiv_renderer* renderer) {

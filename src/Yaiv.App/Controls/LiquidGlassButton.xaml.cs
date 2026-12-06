@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using Microsoft.UI;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
+using Windows.UI;
+using Yaiv.App.Interop;
 
 namespace Yaiv.App.Controls;
 
@@ -31,9 +34,13 @@ public sealed partial class LiquidGlassButton : UserControl
     private double _targetHover;
     private double _currentHover;
 
+    private static readonly SolidColorBrush TransparentHitBrush = new(Colors.Transparent);
+    private static readonly SolidColorBrush FallbackBackdropBrush = new(Color.FromArgb(0x80, 0x18, 0x1A, 0x20));
+
     private bool _pointerOver;
     private bool _pointerPressed;
     private bool _running;
+    private bool _useGpuBackdrop;
     private TimeSpan _lastFrameTime;
 
     public LiquidGlassButton()
@@ -50,6 +57,59 @@ public sealed partial class LiquidGlassButton : UserControl
     }
 
     public event EventHandler? Click;
+
+    /// <summary>Raised on every visual animation step so the D3D11 frosted-glass backdrop stays 1:1 synced.</summary>
+    public event EventHandler? VisualChanged;
+
+    /// <summary>
+    /// When true, the D3D11 shader draws the blurred frosted-glass circle behind this button,
+    /// so XAML hides its flat fallback circle while keeping the icon and hit target intact.
+    /// </summary>
+    public bool UseGpuBackdrop
+    {
+        get => _useGpuBackdrop;
+        set
+        {
+            if (_useGpuBackdrop == value)
+            {
+                return;
+            }
+            _useGpuBackdrop = value;
+            GlassShell.Background = value ? TransparentHitBrush : FallbackBackdropBrush;
+            HoverOverlay.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
+            VisualChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>Computes the button's live circle in swap-chain physical pixels relative to <paramref name="target"/>.</summary>
+    internal bool TryGetCircleIn(UIElement target, float scaleX, float scaleY, out NativeFrostedCircle circle)
+    {
+        circle = default;
+        if (Visibility != Visibility.Visible || _currentOpacity <= 0.002 || ActualWidth <= 0 || ActualHeight <= 0)
+        {
+            return false;
+        }
+        try
+        {
+            Point restCenter = TransformToVisual(target).TransformPoint(new Point(ActualWidth * 0.5, ActualHeight * 0.5));
+            double cx = (restCenter.X + ShellTransform.TranslateX) * scaleX;
+            double cy = (restCenter.Y + ShellTransform.TranslateY) * scaleY;
+            double radius = ButtonSize * 0.5 * _currentScale * scaleX;
+            circle = new NativeFrostedCircle
+            {
+                CenterX = (float)cx,
+                CenterY = (float)cy,
+                Radius = (float)radius,
+                Opacity = (float)_currentOpacity,
+                Hover = (float)_currentHover,
+            };
+            return radius > 0.5;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
 
     public string Glyph
     {
@@ -151,6 +211,7 @@ public sealed partial class LiquidGlassButton : UserControl
         ShellTransform.TranslateY = 0.0;
         ShellTransform.ScaleX = 1.0;
         ShellTransform.ScaleY = 1.0;
+        VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 
     // ------------------------------------------------------------------ pointer interaction
@@ -293,5 +354,6 @@ public sealed partial class LiquidGlassButton : UserControl
         ShellTransform.TranslateY = Math.Round(_magnet.CurrentY * r) / r;
         ShellTransform.ScaleX = _currentScale;
         ShellTransform.ScaleY = _currentScale;
+        VisualChanged?.Invoke(this, EventArgs.Empty);
     }
 }

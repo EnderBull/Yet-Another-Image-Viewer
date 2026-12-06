@@ -286,4 +286,17 @@ TEST_CASE("shade: detail layer priority and texture coordinates") {
     CHECK_EQ(calls[0].layer, 0);
 }
 
+TEST_CASE("render model: frosted glass circles packing") {
+    RenderInput in = BaseInput();
+    in.frostedCircles[0] = {100.0f, 50.0f, 24.0f, 0.85f, 1.0f};
+    in.frostedCircles[1] = {200.0f, 50.0f, 24.0f, 0.0f, 0.5f};  // zero opacity -> inactive
+    const RenderConstants c = BuildRenderConstants(in);
+    CHECK_NEAR(c.frostedCircles[0][0], 100.0, 1e-6);
+    CHECK_NEAR(c.frostedCircles[0][2], 24.0, 1e-6);
+    CHECK_NEAR(c.frostedCircles[0][3], 0.85, 1e-6);
+    CHECK_NEAR(c.frostedHover[0], 1.0, 1e-6);
+    CHECK_NEAR(c.frostedCircles[1][2], 0.0, 0.0);
+    CHECK_NEAR(c.frostedHover[1], 0.0, 0.0);
+}
+
 YAIV_TEST_MAIN()

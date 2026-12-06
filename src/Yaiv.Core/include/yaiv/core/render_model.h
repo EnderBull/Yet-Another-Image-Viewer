@@ -62,6 +62,16 @@ struct RenderLayer {
     RectF imageRect{};                // area covered, in image (source) pixels
 };
 
+inline constexpr std::size_t kMaxFrostedCircles = 4;
+
+struct FrostedCircle {
+    float centerX = 0.0f;  // swap chain physical pixels
+    float centerY = 0.0f;
+    float radius = 0.0f;
+    float opacity = 0.0f;  // 0..1 proximity reveal
+    float hover = 0.0f;    // 0..1 hover brighten
+};
+
 struct RenderInput {
     std::uint32_t targetWidth = 0;
     std::uint32_t targetHeight = 0;
@@ -80,6 +90,7 @@ struct RenderInput {
     ToneMapOperator toneMap = ToneMapOperator::ReinhardJodie;
     DisplayState display{};
     std::array<RenderLayer, 2> layers{};  // 0 = base (preview / frame), 1 = detail (full / vector region)
+    std::array<FrostedCircle, kMaxFrostedCircles> frostedCircles{};
 };
 
 // Constant buffer (HLSL cbuffer RenderConstants : register(b0)).
@@ -89,13 +100,15 @@ struct alignas(16) RenderConstants {
     float layerRect[2][4];    // x, y, 1/width, 1/height (image space)
     float layerParams[2][4];  // enabled, nearest, encoding, 0
     float tone[4];            // outputMode, contentScale, whiteScale, toneMapOperator
-    float peaks[4];           // contentPeakRel, displayPeakRel, 0, 0
+    float peaks[4];           // contentPeakRel, displayPeakRel, bgWhiteScale, darkTheme
     float bgColorA[4];        // linear relative RGB, 1
     float bgColorB[4];
     float bgParams[4];        // checkerSize, originX, originY, checkerboard?
     float target[4];          // width, height, 1/width, 1/height
+    float frostedCircles[kMaxFrostedCircles][4];  // cx, cy, radius, opacity (swap chain pixels)
+    float frostedHover[kMaxFrostedCircles];       // hover brighten (0..1)
 };
-static_assert(sizeof(RenderConstants) == 12 * 16, "RenderConstants is mirrored in HLSL");
+static_assert(sizeof(RenderConstants) == 17 * 16, "RenderConstants is mirrored in HLSL");
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept;
 // Target pixels per texel of a layer at the current zoom.

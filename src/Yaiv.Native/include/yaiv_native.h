@@ -484,6 +484,19 @@ YAIV_API yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, con
  * showing `hwnd` (window moved, HDR toggled). *out_changed = 1 on change. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void* hwnd,
                                                             yaiv_display_info* out_info, int32_t* out_changed);
+typedef struct yaiv_frosted_circle {
+    float center_x;  /* swap chain physical pixels */
+    float center_y;
+    float radius;
+    float opacity;   /* 0..1 proximity reveal */
+    float hover;     /* 0..1 hover brighten */
+    float reserved[3];
+} yaiv_frosted_circle;
+
+/* Sets up to 4 GPU-blurred frosted-glass backdrop circles (for floating buttons).
+ * Passing count == 0 or circles == NULL clears all circles. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_frosted_circles(yaiv_renderer* renderer,
+                                                                 const yaiv_frosted_circle* circles, int32_t count);
 /* Releases driver-internal memory while the window is hidden / minimised. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_trim(yaiv_renderer* renderer);
 

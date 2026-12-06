@@ -229,6 +229,20 @@ internal struct NativeRectF
     public float Height;
 }
 
+/// <summary>Mirror of <c>yaiv_frosted_circle</c> (32 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeFrostedCircle
+{
+    public float CenterX;
+    public float CenterY;
+    public float Radius;
+    public float Opacity;
+    public float Hover;
+    public float Reserved0;
+    public float Reserved1;
+    public float Reserved2;
+}
+
 /// <summary>Mirror of <c>yaiv_render_params</c> (80 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeRenderParams
@@ -464,6 +478,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_update_display")]
     public static partial int RendererUpdateDisplay(nint renderer, nint hwnd, ref NativeDisplayInfo info, out int changed);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_set_frosted_circles")]
+    public static partial int RendererSetFrostedCircles(nint renderer, NativeFrostedCircle* circles, int count);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_trim")]
     public static partial int RendererTrim(nint renderer);

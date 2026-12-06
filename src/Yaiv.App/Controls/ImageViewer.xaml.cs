@@ -162,6 +162,9 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>The SVG on screen needs a sharper raster for the current zoom (after a short dwell).</summary>
     internal event EventHandler<VectorRasterRequest>? VectorRasterWanted;
 
+    /// <summary>Raised when the D3D11 renderer becomes ready or falls back to software.</summary>
+    public event EventHandler? RendererStateChanged;
+
     public bool HasImage => _hasImage;
 
     public double ZoomScale => _hasImage ? _viewport.Scale : 1.0;
@@ -196,6 +199,28 @@ public sealed partial class ImageViewer : UserControl
 
     /// <summary>True when the GPU renderer is active (false: software fallback / starting).</summary>
     public bool IsGpuRendering => _renderer is not null && !_useFallback;
+
+    /// <summary>SwapChainPanel element used as the coordinate target for GPU frosted-glass circles.</summary>
+    internal UIElement SwapChainPanelElement => RenderPanel;
+
+    internal (float ScaleX, float ScaleY) CompositionScale => (_compositionScaleX, _compositionScaleY);
+
+    internal void SetFrostedCircles(ReadOnlySpan<NativeFrostedCircle> circles, bool renderImmediately)
+    {
+        if (_renderer is null || _useFallback)
+        {
+            return;
+        }
+        _renderer.SetFrostedCircles(circles);
+        if (renderImmediately)
+        {
+            RenderNow();
+        }
+        else
+        {
+            RequestRender();
+        }
+    }
 
     internal BackgroundMode CanvasBackground
     {
@@ -825,6 +850,7 @@ public sealed partial class ImageViewer : UserControl
         }
         UpdateSource();
         RequestRender();
+        RendererStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>No Direct3D 11 device (not even WARP): Phase 1 WriteableBitmap path.</summary>
@@ -861,6 +887,7 @@ public sealed partial class ImageViewer : UserControl
             }
         }
         ApplyView();
+        RendererStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     private void ShutdownRenderer()

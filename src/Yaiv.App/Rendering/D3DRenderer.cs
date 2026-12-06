@@ -100,6 +100,19 @@ internal sealed unsafe class D3DRenderer : IDisposable
         return NativeMethods.RendererUpdateDisplay(Handle, hwnd, ref info, out int changed) == NativeStatus.Ok && changed != 0;
     }
 
+    public void SetFrostedCircles(ReadOnlySpan<NativeFrostedCircle> circles)
+    {
+        if (circles.IsEmpty)
+        {
+            NativeMethods.RendererSetFrostedCircles(Handle, null, 0);
+            return;
+        }
+        fixed (NativeFrostedCircle* ptr = circles)
+        {
+            NativeMethods.RendererSetFrostedCircles(Handle, ptr, circles.Length);
+        }
+    }
+
     public void Trim() => NativeMethods.RendererTrim(Handle);
 
     public void Dispose()
