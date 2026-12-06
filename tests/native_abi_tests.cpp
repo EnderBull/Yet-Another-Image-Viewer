@@ -3,7 +3,10 @@
 // fake decoder, so the exact surface used by C# P/Invoke is tested on Linux.
 // The Windows WIC decoder itself is NOT covered here.
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstdio>
+#include <fstream>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -11,8 +14,11 @@
 #include <vector>
 
 #include "platform_decoders.h"
+#include "render/render_backend.h"
 #include "test_harness.h"
 #include "test_temp_dir.h"
+#include "yaiv/core/color_transfer.h"
+#include "yaiv/core/image_probe.h"
 #include "yaiv/core/utf8.h"
 #include "yaiv_native.h"
 
@@ -57,11 +63,293 @@ public:
     }
 };
 
+bool Exists(std::string_view utf8Path) {
+    std::error_code ec;
+    return std::filesystem::exists(core::PathFromUtf8(utf8Path), ec);
+}
+
+core::AnimationFrame SolidFrame(std::uint32_t w, std::uint32_t h, std::int32_t left, std::int32_t top,
+                                std::uint32_t bgra, std::uint32_t delay, core::DisposalMethod disposal) {
+    core::AnimationFrame f;
+    f.pixels = core::FrameBuffer::Allocate(w, h, core::PixelFormat::Bgra8Premultiplied);
+    for (std::uint32_t y = 0; y < h; ++y) {
+        for (std::uint32_t x = 0; x < w; ++x) {
+            std::memcpy(f.pixels.Row(y) + x * 4u, &bgra, 4);
+        }
+    }
+    f.left = left;
+    f.top = top;
+    f.delayMs = delay;
+    f.disposal = disposal;
+    return f;
+}
+
+// *.gif: 8 x 6 still (first frame) + a 3 frame animation (files named *still*
+// are not animated).
+class FakeAnimatedDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "fake-anim"; }
+    std::vector<std::string> Extensions() const override { return {"gif"}; }
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override {
+        core::DecodeResult r;
+        if (!Exists(utf8Path)) {
+            r.status = core::DecodeStatus::NotFound;
+            return r;
+        }
+        r.image.frame = core::FrameBuffer::Allocate(8, 6, request.format);
+        r.image.sourceWidth = 8;
+        r.image.sourceHeight = 6;
+        r.image.frameCount = 3;
+        r.image.flags = core::kImageFlagAnimated | core::kImageFlagHasAlpha;
+        r.image.formatName = "GIF";
+        r.status = core::DecodeStatus::Ok;
+        return r;
+    }
+    core::AnimationDecodeResult DecodeAnimation(std::string_view utf8Path, const core::AnimationRequest& request) override {
+        core::AnimationDecodeResult r;
+        if (request.cancel.IsCancelled()) {
+            r.status = core::DecodeStatus::Cancelled;
+            return r;
+        }
+        if (!Exists(utf8Path)) {
+            r.status = core::DecodeStatus::NotFound;
+            return r;
+        }
+        if (utf8Path.find("still") != std::string_view::npos) {
+            r.status = core::DecodeStatus::Unsupported;
+            return r;
+        }
+        if (request.maxRawBytes < 8 * 6 * 4 + 2 * 2 * 4 + 4) {
+            r.status = core::DecodeStatus::OutOfMemory;
+            return r;
+        }
+        core::AnimationData& a = r.animation;
+        a.canvasWidth = 8;
+        a.canvasHeight = 6;
+        a.totalPlays = 2;
+        a.formatName = "GIF";
+        a.frames.push_back(SolidFrame(8, 6, 0, 0, 0xFFFF0000u, 0, core::DisposalMethod::None));                // red, 0 ms -> 100
+        a.frames.push_back(SolidFrame(2, 2, 1, 1, 0xFF00FF00u, 50, core::DisposalMethod::RestoreBackground));  // green
+        a.frames.push_back(SolidFrame(1, 1, 7, 5, 0xFF0000FFu, 30, core::DisposalMethod::None));               // blue
+        r.status = core::DecodeStatus::Ok;
+        return r;
+    }
+};
+
+// *.ico: sizes from the real ICO directory parser; decodes the requested size.
+class FakeIcoDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "fake-ico"; }
+    std::vector<std::string> Extensions() const override { return {"ico"}; }
+    std::vector<core::SubImageInfo> ListSubImages(std::string_view utf8Path) override {
+        std::vector<core::SubImageInfo> list = core::ProbeIcoFile(utf8Path);
+        return list.size() > 1 ? list : std::vector<core::SubImageInfo>{};
+    }
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override {
+        core::DecodeResult r;
+        const std::vector<core::SubImageInfo> list = core::ProbeIcoFile(utf8Path);
+        if (list.empty()) {
+            r.status = Exists(utf8Path) ? core::DecodeStatus::Corrupt : core::DecodeStatus::NotFound;
+            return r;
+        }
+        const std::size_t pick = request.subImageIndex >= 0 && static_cast<std::size_t>(request.subImageIndex) < list.size()
+                                     ? static_cast<std::size_t>(request.subImageIndex)
+                                     : core::PickLargestSubImage(list);
+        r.image.frame = core::FrameBuffer::Allocate(list[pick].width, list[pick].height, request.format);
+        r.image.sourceWidth = list[pick].width;
+        r.image.sourceHeight = list[pick].height;
+        r.image.frameCount = static_cast<std::uint32_t>(list.size());
+        r.image.flags = core::kImageFlagHasAlpha | (list.size() > 1 ? core::kImageFlagMultiSize : 0u);
+        r.image.formatName = "ICO";
+        r.status = core::DecodeStatus::Ok;
+        return r;
+    }
+};
+
+// *.vec: 100 x 50 vector image; honours vectorScale / region / box like the SVG decoder.
+class FakeVectorDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "fake-vector"; }
+    std::vector<std::string> Extensions() const override { return {"vec"}; }
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override {
+        core::DecodeResult r;
+        if (!Exists(utf8Path)) {
+            r.status = core::DecodeStatus::NotFound;
+            return r;
+        }
+        const bool region = request.regionWidth > 0.0f && request.regionHeight > 0.0f;
+        const double scale = request.vectorScale > 0.0 ? request.vectorScale : 1.0;
+        double w = (region ? request.regionWidth : 100.0) * scale;
+        double h = (region ? request.regionHeight : 50.0) * scale;
+        if (!region && request.maxWidth != 0 && (w > request.maxWidth || h > request.maxHeight)) {
+            const double s = std::min(request.maxWidth / w, request.maxHeight / h);
+            w *= s;
+            h *= s;
+        }
+        r.image.frame = core::FrameBuffer::Allocate(static_cast<std::uint32_t>(std::ceil(w)),
+                                                    static_cast<std::uint32_t>(std::ceil(h)), request.format);
+        r.image.sourceWidth = 100;
+        r.image.sourceHeight = 50;
+        r.image.flags = core::kImageFlagVector | core::kImageFlagHasAlpha;
+        r.image.formatName = "SVG";
+        r.status = core::DecodeStatus::Ok;
+        return r;
+    }
+};
+
+// *.jxr: HDR source (1000 nit grey); promoted to RGBA16F unless disabled.
+class FakeHdrDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "fake-hdr"; }
+    std::vector<std::string> Extensions() const override { return {"jxr"}; }
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override {
+        core::DecodeResult r;
+        if (!Exists(utf8Path)) {
+            r.status = core::DecodeStatus::NotFound;
+            return r;
+        }
+        const bool half = request.format == core::PixelFormat::Rgba16FloatPremultiplied || request.allowHdrPromotion;
+        r.image.frame = core::FrameBuffer::Allocate(4, 2, core::PixelFormat::Rgba16FloatPremultiplied);
+        const std::uint16_t px[4] = {core::FloatToHalf(12.5f), core::FloatToHalf(12.5f), core::FloatToHalf(12.5f),
+                                     core::FloatToHalf(1.0f)};
+        for (std::uint32_t y = 0; y < 2; ++y) {
+            for (std::uint32_t x = 0; x < 4; ++x) {
+                std::memcpy(r.image.frame.Row(y) + x * 8u, px, sizeof(px));
+            }
+        }
+        r.image.sourceWidth = 4;
+        r.image.sourceHeight = 2;
+        r.image.formatName = "JPEG XR";
+        r.image.flags = core::kImageFlagHighBitDepth;
+        if (half) {
+            r.image.flags |= core::kImageFlagHdr;
+            r.image.contentPeakNits = 1000.0f;
+        } else {
+            r.image.frame = core::FrameBuffer::Allocate(4, 2, core::PixelFormat::Bgra8Premultiplied);
+        }
+        r.status = core::DecodeStatus::Ok;
+        return r;
+    }
+};
+
 }  // namespace
 
 void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
     registry.Register(std::make_shared<FakeRasterDecoder>());
+    registry.Register(std::make_shared<FakeAnimatedDecoder>());
+    registry.Register(std::make_shared<FakeIcoDecoder>());
+    registry.Register(std::make_shared<FakeVectorDecoder>());
+    registry.Register(std::make_shared<FakeHdrDecoder>());
 }
+
+// ---- recording fake GPU backend (stands in for D3D11) --------------------------
+
+namespace render {
+
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // intentional alignment padding from core::RenderConstants
+#endif
+struct FakeBackendLog {
+    bool returnNull = false;
+    bool failInitialize = false;
+    int attachCount = 0;
+    void* lastPanel = nullptr;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    float scaleX = 0.0f;
+    int renders = 0;
+    int textures = 0;
+    int trims = 0;
+    core::RenderConstants constants{};
+    const Texture* layer0 = nullptr;
+    const Texture* layer1 = nullptr;
+    DisplayQuery display{};
+};
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+
+FakeBackendLog& Log() {
+    static FakeBackendLog log;
+    return log;
+}
+
+namespace {
+
+class FakeGpuTexture final : public BackendTexture {};
+
+class FakeBackend final : public IRenderBackend {
+public:
+    yaiv_status Initialize(bool, bool, std::string& error) override {
+        if (Log().failInitialize) {
+            error = "fake init failure";
+            return YAIV_E_FAILED;
+        }
+        return YAIV_OK;
+    }
+    BackendInfo Info() const override {
+        BackendInfo i;
+        i.isWarp = true;
+        i.featureLevel = 0xb000;
+        i.maxTextureDimension = 16384;
+        i.panelAttached = attached_;
+        return i;
+    }
+    yaiv_status AttachPanel(void* panel, std::string&) override {
+        ++Log().attachCount;
+        Log().lastPanel = panel;
+        attached_ = true;
+        return YAIV_OK;
+    }
+    yaiv_status DetachPanel() override {
+        attached_ = false;
+        return YAIV_OK;
+    }
+    yaiv_status Resize(std::uint32_t w, std::uint32_t h, float sx, float, std::string&) override {
+        Log().width = w;
+        Log().height = h;
+        Log().scaleX = sx;
+        return YAIV_OK;
+    }
+    std::uint32_t TargetWidth() const override { return Log().width; }
+    std::uint32_t TargetHeight() const override { return Log().height; }
+    yaiv_status CreateTexture(Texture& texture, std::string& error) override {
+        if (texture.width > 16384) {
+            error = "too large";
+            return YAIV_E_UNSUPPORTED;
+        }
+        texture.gpu = std::make_shared<FakeGpuTexture>();
+        ++Log().textures;
+        return YAIV_OK;
+    }
+    yaiv_status Render(const core::RenderConstants& c, Texture* l0, Texture* l1, std::string&) override {
+        ++Log().renders;
+        Log().constants = c;
+        Log().layer0 = l0;
+        Log().layer1 = l1;
+        return YAIV_OK;
+    }
+    yaiv_status QueryDisplay(void*, DisplayQuery& out, std::string&) override {
+        out = Log().display;
+        return YAIV_OK;
+    }
+    void Trim() override { ++Log().trims; }
+
+private:
+    bool attached_ = false;
+};
+
+}  // namespace
+
+std::unique_ptr<IRenderBackend> CreatePlatformRenderBackend() {
+    if (Log().returnNull) {
+        return nullptr;
+    }
+    return std::make_unique<FakeBackend>();
+}
+
+}  // namespace render
 
 }  // namespace yaiv::native
 
@@ -84,7 +372,7 @@ std::string GetPath(const yaiv_list* list, int32_t index) {
 
 TEST_CASE("abi: version, status strings, natural compare, supported extensions") {
     CHECK_EQ(yaiv_native_abi_version(), YAIV_NATIVE_ABI_VERSION);
-    CHECK_EQ(yaiv_native_abi_version(), 2u);
+    CHECK_EQ(yaiv_native_abi_version(), 3u);
     CHECK_EQ(std::string(yaiv_status_message(YAIV_E_PENDING)), std::string("not decoded yet"));
     CHECK(std::strlen(yaiv_native_version_string()) > 0);
     CHECK_EQ(std::string(yaiv_status_message(YAIV_E_UNSUPPORTED)), std::string("unsupported format"));
@@ -95,7 +383,7 @@ TEST_CASE("abi: version, status strings, natural compare, supported extensions")
     CHECK_EQ(yaiv_natural_compare(nullptr, nullptr), 0);
     CHECK(yaiv_natural_compare(nullptr, "a") < 0);
 
-    CHECK_EQ(std::string(yaiv_supported_extensions()), std::string("jpeg;jpg;png"));
+    CHECK_EQ(std::string(yaiv_supported_extensions()), std::string("gif;ico;jpeg;jpg;jxr;png;vec"));
     CHECK_EQ(yaiv_is_supported_path("C:\\a\\B.JPG"), 1);
     CHECK_EQ(yaiv_is_supported_path("C:\\a\\b.txt"), 0);
     CHECK_EQ(yaiv_is_supported_path(nullptr), 0);
@@ -430,6 +718,481 @@ TEST_CASE("abi v2: cache prefetch, burst playback in order, burst release, Full 
     CHECK_EQ(yaiv_cache_set_list(cache, list), YAIV_OK);
     yaiv_cache_destroy(cache);  // joins the workers with work possibly in flight
     yaiv_list_destroy(list);
+}
+
+// ---------------------------------------------------------------- ABI v3 --
+
+namespace {
+
+void WriteBytes(const std::string& path, const std::vector<std::uint8_t>& bytes) {
+    std::ofstream out(yaiv::core::PathFromUtf8(path), std::ios::binary | std::ios::trunc);
+    out.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+}
+
+// ICO with BMP entries of the given (size, bits) pairs.
+std::vector<std::uint8_t> MakeIco(const std::vector<std::pair<std::uint32_t, std::uint16_t>>& entries) {
+    std::vector<std::uint8_t> ico = {0, 0, 1, 0, static_cast<std::uint8_t>(entries.size()), 0};
+    std::uint32_t offset = static_cast<std::uint32_t>(6 + 16 * entries.size());
+    std::vector<std::uint8_t> images;
+    for (const auto& [size, bits] : entries) {
+        const std::uint32_t bytes = 40 + 16;
+        ico.insert(ico.end(), {static_cast<std::uint8_t>(size >= 256 ? 0 : size), static_cast<std::uint8_t>(size >= 256 ? 0 : size), 0, 0, 1, 0,
+                               static_cast<std::uint8_t>(bits), 0});
+        for (std::uint32_t v : {bytes, offset}) {
+            for (int k = 0; k < 4; ++k) {
+                ico.push_back(static_cast<std::uint8_t>((v >> (8 * k)) & 0xFF));
+            }
+        }
+        std::vector<std::uint8_t> bmp(bytes, 0);
+        bmp[0] = 40;
+        for (int k = 0; k < 4; ++k) {
+            bmp[static_cast<std::size_t>(4 + k)] = static_cast<std::uint8_t>((size >> (8 * k)) & 0xFF);
+            bmp[static_cast<std::size_t>(8 + k)] = static_cast<std::uint8_t>(((size * 2) >> (8 * k)) & 0xFF);
+        }
+        bmp[12] = 1;
+        bmp[14] = static_cast<std::uint8_t>(bits);
+        images.insert(images.end(), bmp.begin(), bmp.end());
+        offset += bytes;
+    }
+    ico.insert(ico.end(), images.begin(), images.end());
+    return ico;
+}
+
+std::uint32_t PixelAt(const yaiv_image* image, std::uint32_t x, std::uint32_t y) {
+    yaiv_image_info info{};
+    yaiv_image_get_info(image, &info);
+    std::uint32_t v = 0;
+    std::memcpy(&v, yaiv_image_get_pixels(image) + static_cast<std::size_t>(y) * info.stride + x * 4u, 4);
+    return v;
+}
+
+yaiv_render_params Params(double scale, double imageW, double imageH) {
+    yaiv_render_params p{};
+    p.struct_size = sizeof(p);
+    p.background = YAIV_BACKGROUND_CHECKERBOARD;
+    p.scale = scale;
+    p.image_width = imageW;
+    p.image_height = imageH;
+    p.hdr_output = 1;
+    return p;
+}
+
+}  // namespace
+
+TEST_CASE("abi v3: struct layouts mirrored by NativeMethods.cs") {
+    CHECK_EQ(sizeof(yaiv_decode_options), static_cast<std::size_t>(64));
+    CHECK_EQ(offsetof(yaiv_decode_options, cancel_flag), static_cast<std::size_t>(24));
+    CHECK_EQ(offsetof(yaiv_decode_options, sub_image_index), static_cast<std::size_t>(32));
+    CHECK_EQ(offsetof(yaiv_decode_options, decode_flags), static_cast<std::size_t>(36));
+    CHECK_EQ(offsetof(yaiv_decode_options, vector_scale), static_cast<std::size_t>(40));
+    CHECK_EQ(offsetof(yaiv_decode_options, region_x), static_cast<std::size_t>(44));
+    CHECK_EQ(offsetof(yaiv_decode_options, region_height), static_cast<std::size_t>(56));
+    CHECK_EQ(sizeof(yaiv_image_info), static_cast<std::size_t>(48));
+    CHECK_EQ(offsetof(yaiv_image_info, content_peak_nits), static_cast<std::size_t>(36));
+    CHECK_EQ(sizeof(yaiv_sub_image), static_cast<std::size_t>(16));
+    CHECK_EQ(sizeof(yaiv_anim_info), static_cast<std::size_t>(40));
+    CHECK_EQ(offsetof(yaiv_anim_info, total_duration_ms), static_cast<std::size_t>(24));
+    CHECK_EQ(offsetof(yaiv_anim_info, raw_bytes), static_cast<std::size_t>(32));
+    CHECK_EQ(sizeof(yaiv_anim_state), static_cast<std::size_t>(32));
+    CHECK_EQ(offsetof(yaiv_anim_state, elapsed_in_frame_ms), static_cast<std::size_t>(24));
+    CHECK_EQ(sizeof(yaiv_renderer_config), static_cast<std::size_t>(16));
+    CHECK_EQ(sizeof(yaiv_renderer_info), static_cast<std::size_t>(24));
+    CHECK_EQ(sizeof(yaiv_display_info), static_cast<std::size_t>(32));
+    CHECK_EQ(offsetof(yaiv_display_info, sdr_white_nits), static_cast<std::size_t>(20));
+    CHECK_EQ(sizeof(yaiv_rect_f), static_cast<std::size_t>(16));
+    CHECK_EQ(sizeof(yaiv_render_params), static_cast<std::size_t>(80));
+    CHECK_EQ(offsetof(yaiv_render_params, scale), static_cast<std::size_t>(8));
+    CHECK_EQ(offsetof(yaiv_render_params, image_height), static_cast<std::size_t>(40));
+    CHECK_EQ(offsetof(yaiv_render_params, dark_theme), static_cast<std::size_t>(48));
+    CHECK_EQ(offsetof(yaiv_render_params, checker_size_px), static_cast<std::size_t>(56));
+    CHECK_EQ(offsetof(yaiv_render_params, hdr_content), static_cast<std::size_t>(64));
+    CHECK_EQ(offsetof(yaiv_render_params, tone_map_operator), static_cast<std::size_t>(72));
+    CHECK_EQ(std::string(yaiv_status_message(YAIV_E_DEVICE_LOST)), std::string("graphics device lost"));
+}
+
+TEST_CASE("abi v3: decode options — vector scale / region, v2 size compatibility") {
+    yaiv::test::ScopedTempDir dir("abi-v3-decode");
+    const std::string vec = dir.Touch("logo.vec");
+    yaiv_decode_options o{};
+    o.struct_size = sizeof(o);
+    o.pixel_format = YAIV_PIXEL_BGRA8_PREMULTIPLIED;
+    o.sub_image_index = -1;
+    o.vector_scale = 3.0f;
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_decode_file(vec.c_str(), &o, &image) == YAIV_OK);
+    yaiv_image_info info{};
+    yaiv_image_get_info(image, &info);
+    CHECK_EQ(info.width, 300u);
+    CHECK_EQ(info.height, 150u);
+    CHECK_EQ(info.source_width, 100u);
+    CHECK((info.flags & YAIV_IMAGE_VECTOR) != 0u);
+    yaiv_image_release(image);
+
+    o.region_x = 10.0f;
+    o.region_y = 5.0f;
+    o.region_width = 20.0f;
+    o.region_height = 10.0f;
+    o.vector_scale = 8.0f;
+    REQUIRE(yaiv_decode_file(vec.c_str(), &o, &image) == YAIV_OK);
+    yaiv_image_get_info(image, &info);
+    CHECK_EQ(info.width, 160u);
+    CHECK_EQ(info.height, 80u);
+    yaiv_image_release(image);
+
+    // The 32-byte v2 layout is still accepted (v3 fields ignored).
+    o.struct_size = 32;
+    REQUIRE(yaiv_decode_file(vec.c_str(), &o, &image) == YAIV_OK);
+    yaiv_image_get_info(image, &info);
+    CHECK_EQ(info.width, 100u);
+    yaiv_image_release(image);
+
+    o.struct_size = sizeof(o);
+    o.vector_scale = -1.0f;
+    CHECK_EQ(yaiv_decode_file(vec.c_str(), &o, &image), YAIV_E_INVALID_ARG);
+    o.vector_scale = std::nanf("");
+    CHECK_EQ(yaiv_decode_file(vec.c_str(), &o, &image), YAIV_E_INVALID_ARG);
+    o.vector_scale = 1.0f;
+    o.region_width = -2.0f;
+    CHECK_EQ(yaiv_decode_file(vec.c_str(), &o, &image), YAIV_E_INVALID_ARG);
+    CHECK(image == nullptr);
+}
+
+TEST_CASE("abi v3: HDR promotion, content peak, retain, convert to BGRA8") {
+    yaiv::test::ScopedTempDir dir("abi-v3-hdr");
+    const std::string jxr = dir.Touch("sunset.jxr");
+    yaiv_image* hdr = nullptr;
+    REQUIRE(yaiv_decode_file(jxr.c_str(), nullptr, &hdr) == YAIV_OK);  // BGRA8 requested, promoted
+    yaiv_image_info info{};
+    yaiv_image_get_info(hdr, &info);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_RGBA16F_PREMULTIPLIED);
+    CHECK((info.flags & YAIV_IMAGE_HDR) != 0u);
+    CHECK((info.flags & YAIV_IMAGE_HIGH_BIT_DEPTH) != 0u);
+    CHECK_NEAR(info.content_peak_nits, 1000.0, 1e-3);
+
+    yaiv_image* shared = yaiv_image_retain(hdr);
+    REQUIRE(shared != nullptr);
+    CHECK(yaiv_image_get_pixels(shared) == yaiv_image_get_pixels(hdr));  // same pixels
+    yaiv_image_release(hdr);
+    CHECK(yaiv_image_get_pixels(shared) != nullptr);  // still alive
+
+    yaiv_image* sdr = nullptr;
+    REQUIRE(yaiv_image_convert_to_bgra8(shared, &sdr) == YAIV_OK);
+    yaiv_image_get_info(sdr, &info);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    CHECK_EQ(info.flags & YAIV_IMAGE_HDR, 0u);
+    CHECK_EQ(yaiv_image_get_pixels(sdr)[2], 255);  // 1000 nit peak -> white
+    yaiv_image* again = nullptr;
+    REQUIRE(yaiv_image_convert_to_bgra8(sdr, &again) == YAIV_OK);  // BGRA8: shared, no copy
+    CHECK(yaiv_image_get_pixels(again) == yaiv_image_get_pixels(sdr));
+    yaiv_image_release(again);
+    yaiv_image_release(sdr);
+    yaiv_image_release(shared);
+
+    yaiv_decode_options o{};
+    o.struct_size = sizeof(o);
+    o.pixel_format = YAIV_PIXEL_BGRA8_PREMULTIPLIED;
+    o.sub_image_index = -1;
+    o.decode_flags = YAIV_DECODE_NO_HDR_PROMOTION;
+    REQUIRE(yaiv_decode_file(jxr.c_str(), &o, &hdr) == YAIV_OK);
+    yaiv_image_get_info(hdr, &info);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    CHECK_EQ(info.flags & YAIV_IMAGE_HDR, 0u);
+    yaiv_image_release(hdr);
+
+    CHECK(yaiv_image_retain(nullptr) == nullptr);
+    CHECK_EQ(yaiv_image_convert_to_bgra8(nullptr, &sdr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_image_convert_to_bgra8(nullptr, nullptr), YAIV_E_INVALID_ARG);
+}
+
+TEST_CASE("abi v3: ICO sub-images — probe, default, buffer size, decode a size") {
+    yaiv::test::ScopedTempDir dir("abi-v3-ico");
+    const std::string icoPath = dir.Touch("app.ico");
+    WriteBytes(icoPath, MakeIco({{16u, static_cast<std::uint16_t>(32)},
+                                 {48u, static_cast<std::uint16_t>(32)},
+                                 {32u, static_cast<std::uint16_t>(8)},
+                                 {48u, static_cast<std::uint16_t>(8)}}));
+    const std::string single = dir.Touch("one.ico");
+    WriteBytes(single, MakeIco({{32u, static_cast<std::uint16_t>(32)}}));
+
+    int32_t count = -1;
+    int32_t def = -2;
+    yaiv_sub_image items[8]{};
+    CHECK_EQ(yaiv_probe_sub_images(icoPath.c_str(), items, 8, &count, &def), YAIV_OK);
+    CHECK_EQ(count, 4);
+    CHECK_EQ(def, 1);  // 48x48 at 32 bpp beats 48x48 at 8 bpp
+    CHECK_EQ(items[0].width, 16u);
+    CHECK_EQ(items[2].bits_per_pixel, 8u);
+    CHECK_EQ(items[3].index, 3u);
+
+    yaiv_sub_image two[2]{};
+    CHECK_EQ(yaiv_probe_sub_images(icoPath.c_str(), two, 2, &count, nullptr), YAIV_E_BUFFER_TOO_SMALL);
+    CHECK_EQ(count, 4);
+    CHECK_EQ(two[1].width, 48u);
+    CHECK_EQ(yaiv_probe_sub_images(icoPath.c_str(), nullptr, 0, &count, nullptr), YAIV_E_BUFFER_TOO_SMALL);
+    CHECK_EQ(yaiv_probe_sub_images(single.c_str(), items, 8, &count, &def), YAIV_OK);
+    CHECK_EQ(count, 0);
+    CHECK_EQ(def, -1);
+    const std::string jpg = dir.Touch("photo.jpg");
+    CHECK_EQ(yaiv_probe_sub_images(jpg.c_str(), items, 8, &count, nullptr), YAIV_OK);
+    CHECK_EQ(count, 0);
+    CHECK_EQ(yaiv_probe_sub_images(nullptr, items, 8, &count, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_probe_sub_images(icoPath.c_str(), nullptr, 3, &count, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_probe_sub_images(icoPath.c_str(), items, -1, &count, nullptr), YAIV_E_INVALID_ARG);
+
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_decode_file(icoPath.c_str(), nullptr, &image) == YAIV_OK);  // default: largest
+    yaiv_image_info info{};
+    yaiv_image_get_info(image, &info);
+    CHECK_EQ(info.width, 48u);
+    CHECK((info.flags & YAIV_IMAGE_MULTI_SIZE) != 0u);
+    yaiv_image_release(image);
+    yaiv_decode_options o{};
+    o.struct_size = sizeof(o);
+    o.pixel_format = YAIV_PIXEL_BGRA8_PREMULTIPLIED;
+    o.sub_image_index = 0;
+    REQUIRE(yaiv_decode_file(icoPath.c_str(), &o, &image) == YAIV_OK);
+    yaiv_image_get_info(image, &info);
+    CHECK_EQ(info.width, 16u);
+    yaiv_image_release(image);
+}
+
+TEST_CASE("abi v3: animation — open, info, tick, step, seek, render, finish") {
+    yaiv::test::ScopedTempDir dir("abi-v3-anim");
+    const std::string gif = dir.Touch("spin.gif");
+    yaiv_anim* anim = nullptr;
+    REQUIRE(yaiv_anim_open(gif.c_str(), 0, nullptr, &anim) == YAIV_OK);
+    REQUIRE(anim != nullptr);
+
+    yaiv_anim_info info{};
+    CHECK_EQ(yaiv_anim_get_info(anim, &info), YAIV_E_INVALID_ARG);  // struct_size not set
+    info.struct_size = sizeof(info);
+    REQUIRE(yaiv_anim_get_info(anim, &info) == YAIV_OK);
+    CHECK_EQ(info.canvas_width, 8u);
+    CHECK_EQ(info.canvas_height, 6u);
+    CHECK_EQ(info.frame_count, 3u);
+    CHECK_EQ(info.total_plays, 2u);
+    CHECK_EQ(info.total_duration_ms, 180u);  // 0 ms frame plays as 100 ms
+    CHECK((info.flags & YAIV_IMAGE_ANIMATED) != 0u);
+    CHECK(info.raw_bytes >= 8u * 6u * 4u);
+
+    yaiv_anim_state st{};
+    st.struct_size = sizeof(st);
+    REQUIRE(yaiv_anim_get_state(anim, &st) == YAIV_OK);
+    CHECK_EQ(st.frame_index, 0);
+    CHECK_EQ(st.playing, 1);
+    CHECK_EQ(st.frame_delay_ms, 100u);
+
+    int32_t changed = -1;
+    CHECK_EQ(yaiv_anim_tick(anim, 99.0, &changed), YAIV_OK);
+    CHECK_EQ(changed, 0);
+    CHECK_EQ(yaiv_anim_tick(anim, 2.0, &changed), YAIV_OK);
+    CHECK_EQ(changed, 1);
+    yaiv_image* frame = nullptr;
+    REQUIRE(yaiv_anim_render_frame(anim, &frame) == YAIV_OK);
+    yaiv_image_info fi{};
+    yaiv_image_get_info(frame, &fi);
+    CHECK_EQ(fi.width, 8u);
+    CHECK_EQ(fi.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    CHECK((fi.flags & YAIV_IMAGE_ANIMATED) != 0u);
+    CHECK_EQ(PixelAt(frame, 1, 1), 0xFF00FF00u);  // green over red
+    CHECK_EQ(PixelAt(frame, 0, 0), 0xFFFF0000u);
+    yaiv_image_release(frame);
+
+    CHECK_EQ(yaiv_anim_tick(anim, 50.0, &changed), YAIV_OK);  // -> frame 2 (green disposed)
+    REQUIRE(yaiv_anim_render_frame(anim, &frame) == YAIV_OK);
+    CHECK_EQ(PixelAt(frame, 1, 1), 0u);
+    CHECK_EQ(PixelAt(frame, 7, 5), 0xFF0000FFu);
+    yaiv_image_release(frame);
+
+    CHECK_EQ(yaiv_anim_step(anim, -1), YAIV_OK);  // back to frame 1, paused
+    REQUIRE(yaiv_anim_get_state(anim, &st) == YAIV_OK);
+    CHECK_EQ(st.frame_index, 1);
+    CHECK_EQ(st.playing, 0);
+    REQUIRE(yaiv_anim_render_frame(anim, &frame) == YAIV_OK);
+    CHECK_EQ(PixelAt(frame, 1, 1), 0xFF00FF00u);  // recomposed correctly going backwards
+    CHECK_EQ(PixelAt(frame, 7, 5), 0xFFFF0000u);
+    yaiv_image_release(frame);
+    CHECK_EQ(yaiv_anim_tick(anim, 1000.0, &changed), YAIV_OK);  // paused: no change
+    CHECK_EQ(changed, 0);
+    CHECK_EQ(yaiv_anim_step(anim, 2), YAIV_OK);  // 1 + 2 wraps to 0
+    yaiv_anim_get_state(anim, &st);
+    CHECK_EQ(st.frame_index, 0);
+    CHECK_EQ(yaiv_anim_step(anim, -4), YAIV_OK);  // 0 - 4 wraps to 2
+    yaiv_anim_get_state(anim, &st);
+    CHECK_EQ(st.frame_index, 2);
+    CHECK_EQ(yaiv_anim_seek(anim, 0), YAIV_OK);
+    CHECK_EQ(yaiv_anim_seek(anim, 3), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_anim_seek(anim, -1), YAIV_E_INVALID_ARG);
+
+    CHECK_EQ(yaiv_anim_set_playing(anim, 1), YAIV_OK);
+    for (int i = 0; i < 20; ++i) {
+        yaiv_anim_tick(anim, 50.0, nullptr);  // 1000 ms > 2 plays of 180 ms
+    }
+    yaiv_anim_get_state(anim, &st);
+    CHECK_EQ(st.finished, 1);
+    CHECK_EQ(st.playing, 0);
+    CHECK_EQ(st.frame_index, 2);
+    CHECK_EQ(st.completed_plays, 2u);
+    CHECK_EQ(yaiv_anim_toggle_playing(anim), YAIV_OK);  // restart
+    yaiv_anim_get_state(anim, &st);
+    CHECK_EQ(st.playing, 1);
+    CHECK_EQ(st.frame_index, 0);
+    yaiv_anim_destroy(anim);
+
+    const std::string still = dir.Touch("still.gif");
+    CHECK_EQ(yaiv_anim_open(still.c_str(), 0, nullptr, &anim), YAIV_E_UNSUPPORTED);
+    CHECK(anim == nullptr);
+    const std::string jpg = dir.Touch("photo.jpg");
+    CHECK_EQ(yaiv_anim_open(jpg.c_str(), 0, nullptr, &anim), YAIV_E_UNSUPPORTED);
+    CHECK_EQ(yaiv_anim_open((dir.Utf8() + "/missing.gif").c_str(), 0, nullptr, &anim), YAIV_E_NOT_FOUND);
+    int32_t cancel = 1;
+    CHECK_EQ(yaiv_anim_open(gif.c_str(), 0, &cancel, &anim), YAIV_E_CANCELLED);
+    CHECK_EQ(yaiv_anim_open(gif.c_str(), 64, nullptr, &anim), YAIV_E_OUT_OF_MEMORY);
+    CHECK_EQ(yaiv_anim_open(nullptr, 0, nullptr, &anim), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_anim_open(gif.c_str(), 0, nullptr, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_anim_tick(nullptr, 1.0, &changed), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_anim_step(nullptr, 1), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_anim_render_frame(nullptr, &frame), YAIV_E_INVALID_ARG);
+    yaiv_anim_destroy(nullptr);
+}
+
+TEST_CASE("abi v3: renderer contract (fake GPU backend)") {
+    using yaiv::native::render::Log;
+    yaiv_renderer* r = nullptr;
+    CHECK_EQ(yaiv_renderer_create(nullptr, nullptr), YAIV_E_INVALID_ARG);
+    yaiv_renderer_config cfg{};
+    cfg.struct_size = 4;
+    CHECK_EQ(yaiv_renderer_create(&cfg, &r), YAIV_E_INVALID_ARG);
+    Log().returnNull = true;
+    CHECK_EQ(yaiv_renderer_create(nullptr, &r), YAIV_E_UNSUPPORTED);
+    Log().returnNull = false;
+    Log().failInitialize = true;
+    CHECK_EQ(yaiv_renderer_create(nullptr, &r), YAIV_E_FAILED);
+    Log().failInitialize = false;
+    cfg.struct_size = sizeof(cfg);
+    cfg.force_warp = 1;
+    REQUIRE(yaiv_renderer_create(&cfg, &r) == YAIV_OK);
+
+    yaiv_renderer_info ri{};
+    ri.struct_size = sizeof(ri);
+    REQUIRE(yaiv_renderer_get_info(r, &ri) == YAIV_OK);
+    CHECK_EQ(ri.is_warp, 1);
+    CHECK_EQ(ri.feature_level, 0xb000u);
+    CHECK_EQ(ri.panel_attached, 0);
+
+    int dummyPanel = 0;
+    CHECK_EQ(yaiv_renderer_attach_panel(r, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_renderer_attach_panel(r, &dummyPanel), YAIV_OK);
+    CHECK(Log().lastPanel == &dummyPanel);
+    yaiv_renderer_get_info(r, &ri);
+    CHECK_EQ(ri.panel_attached, 1);
+    CHECK_EQ(yaiv_renderer_resize(r, 800, 600, 0.0f, 1.0f), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_renderer_resize(r, 800, 600, std::nanf(""), 1.0f), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_renderer_resize(r, 0, 600, 1.5f, 1.5f), YAIV_OK);
+    CHECK_EQ(Log().width, 1u);  // clamped to a valid swap chain size
+    CHECK_EQ(yaiv_renderer_resize(r, 800, 600, 1.5f, 1.5f), YAIV_OK);
+    CHECK_NEAR(Log().scaleX, 1.5, 1e-6);
+
+    yaiv::test::ScopedTempDir dir("abi-v3-render");
+    const std::string jpg = dir.Touch("photo.jpg");
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_decode_file(jpg.c_str(), nullptr, &image) == YAIV_OK);
+    yaiv_texture* tex = nullptr;
+    CHECK_EQ(yaiv_renderer_create_texture(r, nullptr, &tex), YAIV_E_INVALID_ARG);
+    REQUIRE(yaiv_renderer_create_texture(r, image, &tex) == YAIV_OK);
+    yaiv_image_release(image);  // the texture keeps the pixels for device-lost re-uploads
+
+    CHECK_EQ(yaiv_renderer_set_layer(r, 2, tex, nullptr, 0), YAIV_E_INVALID_ARG);
+    yaiv_rect_f bad{0.0f, 0.0f, 0.0f, 10.0f};
+    CHECK_EQ(yaiv_renderer_set_layer(r, YAIV_LAYER_DETAIL, tex, &bad, 0), YAIV_E_INVALID_ARG);
+    REQUIRE(yaiv_renderer_set_layer(r, YAIV_LAYER_BASE, tex, nullptr, 0) == YAIV_OK);
+
+    yaiv_render_params p = Params(1.0, 400.0, 300.0);
+    p.offset_x = 200.0;
+    p.offset_y = 150.0;
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK(Log().layer0 != nullptr);
+    CHECK(Log().layer1 == nullptr);
+    const auto& c = Log().constants;
+    CHECK_NEAR(c.view[1], 200.0, 0);
+    CHECK_NEAR(c.layerParams[0][0], 1.0, 0);
+    CHECK_NEAR(c.layerParams[0][1], 0.0, 0);   // 100 %: filtered
+    CHECK_NEAR(c.layerRect[0][2], 1.0 / 400.0, 1e-9);  // whole picture
+    CHECK_NEAR(c.target[0], 800.0, 0);
+    CHECK_NEAR(c.tone[0], 0.0, 0);             // SDR content
+    CHECK_NEAR(c.tone[2], 1.0, 0);             // display unknown: SDR
+
+    p.scale = 2.0;  // 200 %: sharp pixel blocks
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK_NEAR(Log().constants.layerParams[0][1], 1.0, 0);
+
+    // Detail layer with a sub-rect; vector art never uses nearest.
+    yaiv_rect_f region{100.0f, 50.0f, 50.0f, 25.0f};
+    REQUIRE(yaiv_renderer_set_layer(r, YAIV_LAYER_DETAIL, tex, &region, 1) == YAIV_OK);
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK(Log().layer1 != nullptr);
+    CHECK_NEAR(Log().constants.layerRect[1][0], 100.0, 0);
+    CHECK_NEAR(Log().constants.layerParams[1][1], 0.0, 0);
+    CHECK_EQ(yaiv_renderer_set_layer_visible(r, YAIV_LAYER_DETAIL, 0), YAIV_OK);
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK_NEAR(Log().constants.layerParams[1][0], 0.0, 0);
+    CHECK_EQ(yaiv_renderer_set_layer(r, YAIV_LAYER_DETAIL, nullptr, nullptr, 0), YAIV_OK);
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK(Log().layer1 == nullptr);
+
+    // HDR display + HDR texture: the content flag and peak come from the texture.
+    Log().display.state.hdrEnabled = true;
+    Log().display.state.maxLuminanceNits = 800.0f;
+    Log().display.state.sdrWhiteNits = 240.0f;
+    Log().display.colorSpace = 12;
+    yaiv_display_info di{};
+    di.struct_size = sizeof(di);
+    int32_t changed = 0;
+    REQUIRE(yaiv_renderer_update_display(r, nullptr, &di, &changed) == YAIV_OK);
+    CHECK_EQ(changed, 1);
+    CHECK_EQ(di.hdr_enabled, 1);
+    CHECK_NEAR(di.sdr_white_nits, 240.0, 1e-6);
+    CHECK_EQ(di.color_space, 12);
+    REQUIRE(yaiv_renderer_update_display(r, nullptr, &di, &changed) == YAIV_OK);
+    CHECK_EQ(changed, 0);
+
+    const std::string jxr = dir.Touch("hdr.jxr");
+    REQUIRE(yaiv_decode_file(jxr.c_str(), nullptr, &image) == YAIV_OK);
+    yaiv_texture* hdrTex = nullptr;
+    REQUIRE(yaiv_renderer_create_texture(r, image, &hdrTex) == YAIV_OK);
+    yaiv_image_release(image);
+    REQUIRE(yaiv_renderer_set_layer(r, YAIV_LAYER_BASE, hdrTex, nullptr, 0) == YAIV_OK);
+    p = Params(1.0, 4.0, 2.0);
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK_NEAR(Log().constants.tone[0], 1.0, 0);          // HDR output
+    CHECK_NEAR(Log().constants.tone[2], 3.0, 1e-6);       // 240 nit SDR white
+    CHECK_NEAR(Log().constants.peaks[0], 1000.0 / 203.0, 1e-4);
+    CHECK_NEAR(Log().constants.layerParams[0][2], 1.0, 0);  // linear half encoding
+    p.hdr_output = 0;  // one-click SDR comparison
+    REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
+    CHECK_NEAR(Log().constants.tone[0], 2.0, 0);
+    p.background = 9;
+    CHECK_EQ(yaiv_renderer_render(r, &p), YAIV_E_INVALID_ARG);
+    p = Params(0.0, 4.0, 2.0);
+    CHECK_EQ(yaiv_renderer_render(r, &p), YAIV_E_INVALID_ARG);
+    p = Params(1.0, 4.0, 2.0);
+    p.struct_size = 16;
+    CHECK_EQ(yaiv_renderer_render(r, &p), YAIV_E_INVALID_ARG);
+
+    char text[8];
+    int32_t required = 0;
+    CHECK_EQ(yaiv_renderer_get_last_error(r, text, sizeof(text), &required), YAIV_OK);  // empty
+    CHECK_EQ(required, 1);
+    CHECK_EQ(yaiv_renderer_trim(r), YAIV_OK);
+    CHECK_EQ(Log().trims, 1);
+    CHECK_EQ(yaiv_renderer_detach_panel(r), YAIV_OK);
+
+    // Textures outlive the renderer's layers; release order does not matter.
+    yaiv_renderer_destroy(r);
+    yaiv_texture_release(tex);
+    yaiv_texture_release(hdrTex);
+    yaiv_texture_release(nullptr);
+    yaiv_renderer_destroy(nullptr);
 }
 
 YAIV_TEST_MAIN()

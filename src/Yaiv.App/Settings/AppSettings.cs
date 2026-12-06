@@ -14,6 +14,9 @@ internal sealed class AppSettings
 {
     public CacheSettings Cache { get; set; } = new();
 
+    /// <summary>Phase 3A viewer preferences (transparency background, HDR / SDR toggle).</summary>
+    public ViewerSettings Viewer { get; set; } = new();
+
     public static string FilePath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "YetAnotherImageViewer",
@@ -31,6 +34,8 @@ internal sealed class AppSettings
                 {
                     loaded.Cache ??= new CacheSettings();
                     loaded.Cache.Normalize();
+                    loaded.Viewer ??= new ViewerSettings();
+                    loaded.Viewer.Normalize();
                     return loaded;
                 }
             }
@@ -49,6 +54,8 @@ internal sealed class AppSettings
         try
         {
             Cache.Normalize();
+            Viewer ??= new ViewerSettings();
+            Viewer.Normalize();
             string? directory = Path.GetDirectoryName(FilePath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -121,6 +128,25 @@ internal sealed class CacheSettings
 
     private static double Sanitize(double value, double fallback, double min, double max) =>
         double.IsFinite(value) ? Math.Clamp(value, min, max) : fallback;
+}
+
+/// <summary>
+/// Viewer preferences (decision Q15 / Q2): background behind transparent pixels
+/// (soft checkerboard by default) and the HDR / SDR comparison toggle.
+/// </summary>
+internal sealed class ViewerSettings
+{
+    public BackgroundMode TransparencyBackground { get; set; } = BackgroundMode.Checkerboard;
+
+    public bool HdrOutput { get; set; } = true;
+
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(TransparencyBackground))
+        {
+            TransparencyBackground = BackgroundMode.Checkerboard;
+        }
+    }
 }
 
 [JsonSourceGenerationOptions(WriteIndented = true, UseStringEnumConverter = true)]

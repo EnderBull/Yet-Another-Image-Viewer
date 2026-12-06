@@ -2,6 +2,7 @@
 #include "yaiv/core/decoder_registry.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace yaiv::core {
 
@@ -43,6 +44,35 @@ DecodeResult DecoderRegistry::Decode(std::string_view utf8Path, const DecodeRequ
             return cancelled;
         }
         DecodeResult r = decoder->Decode(utf8Path, request);
+        if (r.status != DecodeStatus::Unsupported) {
+            return r;
+        }
+        last = std::move(r);
+    }
+    return last;
+}
+
+std::vector<SubImageInfo> DecoderRegistry::ListSubImages(std::string_view utf8Path) const {
+    for (IImageDecoder* decoder : CandidatesFor(utf8Path)) {
+        std::vector<SubImageInfo> list = decoder->ListSubImages(utf8Path);
+        if (!list.empty()) {
+            return list;
+        }
+    }
+    return {};
+}
+
+AnimationDecodeResult DecoderRegistry::DecodeAnimation(std::string_view utf8Path, const AnimationRequest& request) const {
+    AnimationDecodeResult last;
+    last.status = DecodeStatus::Unsupported;
+    last.message = "no decoder can animate this file type";
+    for (IImageDecoder* decoder : CandidatesFor(utf8Path)) {
+        if (request.cancel.IsCancelled()) {
+            AnimationDecodeResult cancelled;
+            cancelled.status = DecodeStatus::Cancelled;
+            return cancelled;
+        }
+        AnimationDecodeResult r = decoder->DecodeAnimation(utf8Path, request);
         if (r.status != DecodeStatus::Unsupported) {
             return r;
         }

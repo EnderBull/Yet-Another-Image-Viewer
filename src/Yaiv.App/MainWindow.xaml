@@ -279,6 +279,97 @@
                             Orientation="Horizontal"
                             VerticalAlignment="Center"
                             Spacing="4">
+                    <!-- Phase 3A: conditional micro controls, shown only when the picture needs them -->
+                    <StackPanel x:Name="ImageToolsPanel"
+                                Orientation="Horizontal"
+                                VerticalAlignment="Center"
+                                Spacing="4"
+                                Visibility="Collapsed">
+
+                        <!-- Multi-size ICO: embedded size picker -->
+                        <DropDownButton x:Name="IcoSizeButton"
+                                        Height="30"
+                                        Padding="8,0"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        CornerRadius="4"
+                                        Visibility="Collapsed"
+                                        ToolTipService.ToolTip="图标内嵌尺寸"
+                                        AutomationProperties.Name="图标内嵌尺寸">
+                            <TextBlock x:Name="IcoSizeText"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Text="256 × 256" />
+                            <DropDownButton.Flyout>
+                                <MenuFlyout x:Name="IcoSizeFlyout" Placement="Top" />
+                            </DropDownButton.Flyout>
+                        </DropDownButton>
+
+                        <!-- Animated GIF / WebP: previous frame, play / pause, next frame, frame counter -->
+                        <StackPanel x:Name="AnimationControls"
+                                    Orientation="Horizontal"
+                                    VerticalAlignment="Center"
+                                    Spacing="2"
+                                    Visibility="Collapsed">
+                            <Button x:Name="AnimPrevButton"
+                                    Click="AnimPrevButton_Click"
+                                    Style="{StaticResource StatusBarButtonStyle}"
+                                    ToolTipService.ToolTip="上一帧 (,)"
+                                    AutomationProperties.Name="上一帧">
+                                <FontIcon FontSize="12" Glyph="&#xE892;" />
+                            </Button>
+                            <Button x:Name="AnimPlayButton"
+                                    Click="AnimPlayButton_Click"
+                                    Style="{StaticResource StatusBarButtonStyle}"
+                                    ToolTipService.ToolTip="播放 / 暂停 (空格)"
+                                    AutomationProperties.Name="播放或暂停">
+                                <FontIcon x:Name="AnimPlayIcon" FontSize="12" Glyph="&#xE769;" />
+                            </Button>
+                            <Button x:Name="AnimNextButton"
+                                    Click="AnimNextButton_Click"
+                                    Style="{StaticResource StatusBarButtonStyle}"
+                                    ToolTipService.ToolTip="下一帧 (.)"
+                                    AutomationProperties.Name="下一帧">
+                                <FontIcon FontSize="12" Glyph="&#xE893;" />
+                            </Button>
+                            <TextBlock x:Name="AnimFrameText"
+                                       MinWidth="68"
+                                       Margin="2,0,0,0"
+                                       VerticalAlignment="Center"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       Text="帧 1 / 1" />
+                        </StackPanel>
+
+                        <!-- HDR picture: one-click HDR / SDR comparison -->
+                        <Button x:Name="HdrButton"
+                                Click="HdrButton_Click"
+                                MinWidth="42"
+                                Height="30"
+                                Padding="7,0"
+                                Style="{StaticResource StatusBarButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="HDR / SDR 对比"
+                                AutomationProperties.Name="HDR 与 SDR 对比">
+                            <TextBlock x:Name="HdrButtonText"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Text="HDR" />
+                        </Button>
+
+                        <!-- Transparent picture: checkerboard / black / white / dark grey background -->
+                        <Button x:Name="BackgroundButton"
+                                Click="BackgroundButton_Click"
+                                Style="{StaticResource StatusBarButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="透明底色：棋盘格"
+                                AutomationProperties.Name="切换透明底色">
+                            <FontIcon x:Name="BackgroundIcon" FontSize="13" Glyph="&#xE81E;" />
+                        </Button>
+
+                        <Rectangle Width="1" Height="14" Margin="5,0" VerticalAlignment="Center"
+                                   Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    </StackPanel>
+
                     <Button x:Name="FitButton"
                             Click="FitButton_Click"
                             MinWidth="34"

@@ -10,7 +10,9 @@
 #include <string_view>
 #include <vector>
 
+#include "yaiv/core/animation.h"
 #include "yaiv/core/frame_buffer.h"
+#include "yaiv/core/image_probe.h"
 
 namespace yaiv::core {
 
@@ -47,6 +49,21 @@ struct DecodeRequest {
     std::uint32_t maxHeight = 0;
     bool applyExifOrientation = true;
     CancellationToken cancel{};
+    // Phase 3A ----------------------------------------------------------
+    // Container sub-image (ICO size, ...): -1 = decoder default (largest icon).
+    std::int32_t subImageIndex = -1;
+    // HDR sources (float JPEG XR, PQ / HLG PNG) are returned as RGBA16F scRGB
+    // even when BGRA8 was requested, so the renderer can show real HDR.
+    bool allowHdrPromotion = true;
+    // Vector formats (SVG): rasterisation scale relative to the intrinsic size
+    // (0 = 1.0). The result is still bounded by maxWidth / maxHeight.
+    double vectorScale = 0.0;
+    // Vector formats: optional region of the image (intrinsic units) to
+    // rasterise; width/height 0 = whole image.
+    float regionX = 0.0f;
+    float regionY = 0.0f;
+    float regionWidth = 0.0f;
+    float regionHeight = 0.0f;
 };
 
 enum class DecodeStatus : std::int32_t {
@@ -68,6 +85,10 @@ enum ImageFlags : std::uint32_t {
     // Frame comes from a JPEG preview embedded in a RAW file (stage one), or a
     // Full request fell back to it because no RAW codec is available.
     kImageFlagEmbeddedPreview = 1u << 4,
+    // Phase 3A
+    kImageFlagVector = 1u << 5,        // resolution independent (SVG): re-rasterise when zooming
+    kImageFlagHighBitDepth = 1u << 6,  // > 8 bits per channel in the source
+    kImageFlagMultiSize = 1u << 7,     // several embedded sizes (ICO): see ListSubImages
 };
 
 struct DecodedImage {
@@ -79,12 +100,26 @@ struct DecodedImage {
     std::uint32_t flags = kImageFlagNone;
     int exifOrientation = 1;
     std::string formatName;  // e.g. "JPEG"
+    float contentPeakNits = 0.0f;  // HDR frames: robust brightest level (nits), 0 = SDR / unknown
 };
 
 struct DecodeResult {
     DecodeStatus status = DecodeStatus::Failed;
     DecodedImage image;
     std::string message;  // diagnostic, UTF-8 (may be empty)
+};
+
+struct AnimationRequest {
+    // Raw (sub-rectangle) frame memory limit; larger animations fail with
+    // OutOfMemory and the viewer keeps showing the still first frame.
+    std::uint64_t maxRawBytes = 1ull << 30;
+    CancellationToken cancel{};
+};
+
+struct AnimationDecodeResult {
+    DecodeStatus status = DecodeStatus::Failed;
+    AnimationData animation;
+    std::string message;
 };
 
 class IImageDecoder {
@@ -98,6 +133,17 @@ public:
     virtual int Priority() const noexcept { return 0; }
     // Must be thread-safe: the registry may call Decode concurrently.
     virtual DecodeResult Decode(std::string_view utf8Path, const DecodeRequest& request) = 0;
+
+    // Phase 3A optional capabilities (thread-safe as well).
+    // Embedded sizes of a multi-size container (ICO); empty = single image.
+    virtual std::vector<SubImageInfo> ListSubImages(std::string_view /*utf8Path*/) { return {}; }
+    // All frames of an animated image; Unsupported when the file is not animated
+    // or the decoder cannot animate it.
+    virtual AnimationDecodeResult DecodeAnimation(std::string_view /*utf8Path*/, const AnimationRequest& /*request*/) {
+        AnimationDecodeResult r;
+        r.status = DecodeStatus::Unsupported;
+        return r;
+    }
 };
 
 }  // namespace yaiv::core

@@ -26,6 +26,8 @@ public:
     static ExtensionFilter Phase1Defaults();
     // Camera RAW formats handled by the RAW decoder (embedded preview first).
     static ExtensionFilter RawDefaults();
+    // Vector formats rasterised by the platform (Direct2D SVG on Windows).
+    static ExtensionFilter VectorDefaults();
 
     // Accepts "jpg", ".jpg" or "JPG".
     void Add(std::string_view extension);

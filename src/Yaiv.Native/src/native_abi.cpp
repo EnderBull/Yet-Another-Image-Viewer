@@ -3,22 +3,34 @@
 // Windows-specific decoders are plugged in through RegisterPlatformDecoders().
 #include "yaiv_native.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <cstring>
 #include <limits>
 #include <mutex>
 #include <new>
 #include <string>
+#include <vector>
 
 #include "abi_types.h"
 #include "platform_decoders.h"
 #include "yaiv/core/directory_scanner.h"
 #include "yaiv/core/memory_budget.h"
 #include "yaiv/core/natural_sort.h"
+#include "yaiv/core/pixel_convert.h"
 #include "yaiv/core/viewport.h"
 
 static_assert(sizeof(yaiv_viewport) == 64, "yaiv_viewport layout is mirrored in C#");
-static_assert(sizeof(yaiv_decode_options) == 32, "yaiv_decode_options layout is mirrored in C#");
+static_assert(sizeof(yaiv_decode_options) == 64, "yaiv_decode_options layout is mirrored in C#");
+static_assert(offsetof(yaiv_decode_options, sub_image_index) == 32, "v2 prefix of yaiv_decode_options is 32 bytes");
+static_assert(offsetof(yaiv_decode_options, region_height) == 56, "yaiv_decode_options layout is mirrored in C#");
 static_assert(sizeof(yaiv_image_info) == 48, "yaiv_image_info layout is mirrored in C#");
+static_assert(offsetof(yaiv_image_info, content_peak_nits) == 36, "yaiv_image_info layout is mirrored in C#");
+static_assert(sizeof(yaiv_sub_image) == 16, "yaiv_sub_image layout is mirrored in C#");
+
+namespace {
+constexpr uint32_t kDecodeOptionsV2Size = 32;
+}
 
 namespace yaiv::native {
 
@@ -152,7 +164,7 @@ uint32_t YAIV_CALL yaiv_native_abi_version(void) {
 }
 
 const char* YAIV_CALL yaiv_native_version_string(void) {
-    return "Yaiv.Native 0.2.0 (Phase 2)";
+    return "Yaiv.Native 0.3.0 (Phase 3A)";
 }
 
 const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
@@ -168,6 +180,7 @@ const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
         case YAIV_E_BUFFER_TOO_SMALL: return "buffer too small";
         case YAIV_E_IO: return "I/O error";
         case YAIV_E_PENDING: return "not decoded yet";
+        case YAIV_E_DEVICE_LOST: return "graphics device lost";
         default: return "failed";
     }
 }
@@ -391,7 +404,7 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
     if (utf8Path == nullptr || *utf8Path == '\0') {
         return YAIV_E_INVALID_ARG;
     }
-    if (options != nullptr && options->struct_size < sizeof(yaiv_decode_options)) {
+    if (options != nullptr && options->struct_size < kDecodeOptionsV2Size) {
         return YAIV_E_INVALID_ARG;
     }
     try {
@@ -408,6 +421,19 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
             request.quality = options->prefer_embedded_preview != 0 ? yaiv::core::QualityTier::Preview
                                                                     : yaiv::core::QualityTier::Full;
             request.cancel = yaiv::core::CancellationToken(options->cancel_flag);
+            if (options->struct_size >= sizeof(yaiv_decode_options)) {
+                request.subImageIndex = options->sub_image_index;
+                request.allowHdrPromotion = (options->decode_flags & YAIV_DECODE_NO_HDR_PROMOTION) == 0;
+                if (!(options->vector_scale >= 0.0f) || !(options->region_width >= 0.0f) ||
+                    !(options->region_height >= 0.0f)) {
+                    return YAIV_E_INVALID_ARG;  // negative or NaN
+                }
+                request.vectorScale = options->vector_scale;
+                request.regionX = options->region_x;
+                request.regionY = options->region_y;
+                request.regionWidth = options->region_width;
+                request.regionHeight = options->region_height;
+            }
         }
 
         yaiv::core::DecodeResult result = yaiv::native::Registry().Decode(utf8Path, request);
@@ -446,6 +472,7 @@ yaiv_status YAIV_CALL yaiv_image_get_info(const yaiv_image* image, yaiv_image_in
     info.frame_count = img.frameCount;
     info.flags = img.flags;
     info.exif_orientation = img.exifOrientation;
+    info.content_peak_nits = img.contentPeakNits;
     info.pixels_size = fb.SizeBytes();
     *outInfo = info;
     return YAIV_OK;
@@ -472,6 +499,86 @@ yaiv_status YAIV_CALL yaiv_image_get_format_name(const yaiv_image* image, char* 
 
 void YAIV_CALL yaiv_image_release(yaiv_image* image) {
     delete image;
+}
+
+yaiv_image* YAIV_CALL yaiv_image_retain(const yaiv_image* image) {
+    if (image == nullptr || !image->image) {
+        return nullptr;
+    }
+    return new (std::nothrow) yaiv_image{image->image};
+}
+
+yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_image** outImage) {
+    if (outImage == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    *outImage = nullptr;
+    if (image == nullptr || !image->image) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        const auto& src = *image->image;
+        if (src.frame.Format() == PixelFormat::Bgra8Premultiplied) {
+            *outImage = new yaiv_image{image->image};
+            return YAIV_OK;
+        }
+        yaiv::core::ToBgra8Options options;
+        options.hdrContent = (src.flags & yaiv::core::kImageFlagHdr) != 0;
+        options.contentPeakNits = src.contentPeakNits;
+        yaiv::core::FrameBuffer converted = yaiv::core::ConvertToBgra8(src.frame, options);
+        if (!converted.Valid()) {
+            return src.frame.Valid() ? YAIV_E_OUT_OF_MEMORY : YAIV_E_INVALID_ARG;
+        }
+        yaiv::core::DecodedImage copy;
+        copy.frame = std::move(converted);
+        copy.sourceWidth = src.sourceWidth;
+        copy.sourceHeight = src.sourceHeight;
+        copy.frameCount = src.frameCount;
+        copy.flags = src.flags & ~static_cast<std::uint32_t>(yaiv::core::kImageFlagHdr);
+        copy.exifOrientation = src.exifOrientation;
+        copy.formatName = src.formatName;
+        *outImage = new yaiv_image{std::make_shared<const yaiv::core::DecodedImage>(std::move(copy))};
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+// ---- sub-images ----------------------------------------------------------------
+
+yaiv_status YAIV_CALL yaiv_probe_sub_images(const char* utf8Path, yaiv_sub_image* items, int32_t capacity,
+                                            int32_t* outCount, int32_t* outDefaultIndex) {
+    if (outCount != nullptr) {
+        *outCount = 0;
+    }
+    if (outDefaultIndex != nullptr) {
+        *outDefaultIndex = -1;
+    }
+    if (utf8Path == nullptr || *utf8Path == '\0' || capacity < 0 || (capacity > 0 && items == nullptr)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        const std::vector<yaiv::core::SubImageInfo> list = yaiv::native::Registry().ListSubImages(utf8Path);
+        const auto total = static_cast<int32_t>(std::min<std::size_t>(list.size(), 4096));
+        if (outCount != nullptr) {
+            *outCount = total;
+        }
+        if (total > 0 && outDefaultIndex != nullptr) {
+            *outDefaultIndex = static_cast<int32_t>(list[yaiv::core::PickLargestSubImage(list)].index);
+        }
+        const int32_t copy = std::min(total, capacity);
+        for (int32_t i = 0; i < copy; ++i) {
+            const auto& e = list[static_cast<std::size_t>(i)];
+            items[i] = yaiv_sub_image{e.index, e.width, e.height, e.bitsPerPixel};
+        }
+        return copy < total ? YAIV_E_BUFFER_TOO_SMALL : YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
 }
 
 // ---- system memory -----------------------------------------------------------
