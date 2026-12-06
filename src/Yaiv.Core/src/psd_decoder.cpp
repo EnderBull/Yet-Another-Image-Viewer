@@ -2,11 +2,14 @@
 #include "yaiv/core/psd_decoder.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <thread>
 
+#include "yaiv/core/frame_buffer.h"
 #include "yaiv/core/jpeg_metadata.h"
 
 namespace yaiv::core {
@@ -15,15 +18,31 @@ namespace {
 
 constexpr std::uint32_t kMaxPsdEdge = 30000;
 constexpr std::uint32_t kMaxPsbEdge = 300000;
+constexpr std::uint64_t kMaxInMemoryResourceBytes = 4ull << 20;
+constexpr std::uint64_t kSparseReadSpanThreshold = 16ull << 20;
+constexpr std::size_t kReadChunkBytes = 16ull << 20;
 
-class Reader {
+std::uint16_t ReadBe16(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint16_t>((static_cast<std::uint16_t>(p[0]) << 8) | p[1]);
+}
+
+std::uint32_t ReadBe32(const std::uint8_t* p) noexcept {
+    return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
+           (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
+}
+
+std::uint64_t ReadBe64(const std::uint8_t* p) noexcept {
+    return (static_cast<std::uint64_t>(ReadBe32(p)) << 32) | ReadBe32(p + 4);
+}
+
+class StreamReader {
 public:
-    explicit Reader(std::span<const std::uint8_t> d) noexcept : d_(d) {}
+    explicit StreamReader(IByteSource& src) noexcept : src_(src), size_(src.Size()) {}
     std::uint64_t Pos() const noexcept { return pos_; }
-    std::uint64_t Size() const noexcept { return d_.size(); }
-    std::uint64_t Remaining() const noexcept { return d_.size() - pos_; }
+    std::uint64_t Size() const noexcept { return size_; }
+    std::uint64_t Remaining() const noexcept { return size_ - pos_; }
     bool Seek(std::uint64_t p) noexcept {
-        if (p > d_.size()) return false;
+        if (p > size_) return false;
         pos_ = p;
         return true;
     }
@@ -32,49 +51,44 @@ public:
         pos_ += n;
         return true;
     }
-    bool U8(std::uint8_t& v) noexcept {
-        if (Remaining() < 1) return false;
-        v = d_[pos_++];
+    bool ReadBytes(void* dst, std::size_t n) {
+        if (n > Remaining()) return false;
+        if (n == 0) return true;
+        if (!src_.Read(pos_, dst, n)) return false;
+        pos_ += n;
         return true;
     }
-    bool U16(std::uint16_t& v) noexcept {
-        if (Remaining() < 2) return false;
-        v = static_cast<std::uint16_t>((d_[pos_] << 8) | d_[pos_ + 1]);
-        pos_ += 2;
+    bool U8(std::uint8_t& v) { return ReadBytes(&v, 1); }
+    bool U16(std::uint16_t& v) {
+        std::uint8_t b[2];
+        if (!ReadBytes(b, 2)) return false;
+        v = ReadBe16(b);
         return true;
     }
-    bool S16(std::int16_t& v) noexcept {
-        std::uint16_t u = 0;
-        if (!U16(u)) return false;
-        v = static_cast<std::int16_t>(u);
+    bool U32(std::uint32_t& v) {
+        std::uint8_t b[4];
+        if (!ReadBytes(b, 4)) return false;
+        v = ReadBe32(b);
         return true;
     }
-    bool U32(std::uint32_t& v) noexcept {
-        if (Remaining() < 4) return false;
-        v = (static_cast<std::uint32_t>(d_[pos_]) << 24) | (static_cast<std::uint32_t>(d_[pos_ + 1]) << 16) |
-            (static_cast<std::uint32_t>(d_[pos_ + 2]) << 8) | static_cast<std::uint32_t>(d_[pos_ + 3]);
-        pos_ += 4;
-        return true;
-    }
-    bool U64(std::uint64_t& v) noexcept {
-        std::uint32_t hi = 0, lo = 0;
-        if (!U32(hi) || !U32(lo)) return false;
-        v = (static_cast<std::uint64_t>(hi) << 32) | lo;
+    bool U64(std::uint64_t& v) {
+        std::uint8_t b[8];
+        if (!ReadBytes(b, 8)) return false;
+        v = ReadBe64(b);
         return true;
     }
     // Section length: 32-bit (PSD) or 64-bit (PSB, `wide`).
-    bool Length(bool wide, std::uint64_t& v) noexcept {
+    bool Length(bool wide, std::uint64_t& v) {
         if (wide) return U64(v);
         std::uint32_t l = 0;
         if (!U32(l)) return false;
         v = l;
         return true;
     }
-    const std::uint8_t* Ptr() const noexcept { return d_.data() + pos_; }
-    const std::uint8_t* At(std::uint64_t p) const noexcept { return d_.data() + p; }
 
 private:
-    std::span<const std::uint8_t> d_;
+    IByteSource& src_;
+    std::uint64_t size_ = 0;
     std::uint64_t pos_ = 0;
 };
 
@@ -109,43 +123,117 @@ bool WideKey(const std::uint8_t* k) noexcept {
 }
 
 // Layer count of a layer-info block (with or without its own length prefix).
-std::optional<std::int16_t> LayerCountOf(const std::uint8_t* p, std::uint64_t len, bool wide) noexcept {
-    auto s16 = [](const std::uint8_t* q) { return static_cast<std::int16_t>(static_cast<std::uint16_t>((q[0] << 8) | q[1])); };
+// `head` holds the first `headLen` bytes of a block whose total size is `fullLen`.
+std::optional<std::int16_t> LayerCountOf(const std::uint8_t* head, std::size_t headLen, std::uint64_t fullLen,
+                                         bool wide) noexcept {
+    auto s16 = [](const std::uint8_t* q) { return static_cast<std::int16_t>(ReadBe16(q)); };
     const std::uint64_t prefix = wide ? 8 : 4;
-    if (len >= prefix + 2) {
+    if (fullLen >= prefix + 2 && headLen >= prefix + 2) {
         std::uint64_t inner = 0;
         for (std::uint64_t i = 0; i < prefix; ++i) {
-            inner = (inner << 8) | p[i];
+            inner = (inner << 8) | head[i];
         }
-        if (inner + prefix <= len && inner + prefix + 4 >= len && inner >= 2) {
-            return s16(p + prefix);
+        if (inner + prefix <= fullLen && inner + prefix + 4 >= fullLen && inner >= 2) {
+            return s16(head + prefix);
         }
     }
-    if (len >= 2) {
-        return s16(p);
+    if (fullLen >= 2 && headLen >= 2) {
+        return s16(head);
     }
     return std::nullopt;
 }
 
-PsdStatus ParseSections(std::span<const std::uint8_t> data, PsdInfo& info, std::uint64_t& imageData,
-                        std::string& message) {
-    Reader r(data);
-    if (data.size() < 26 || std::memcmp(data.data(), "8BPS", 4) != 0) {
+bool IsKnownResourceSig(const std::uint8_t* sig) noexcept {
+    return std::memcmp(sig, "8BIM", 4) == 0 || std::memcmp(sig, "MeSa", 4) == 0 || std::memcmp(sig, "AgHg", 4) == 0 ||
+           std::memcmp(sig, "PHUT", 4) == 0 || std::memcmp(sig, "DCSR", 4) == 0;
+}
+
+void ApplyResource(std::uint16_t id, const std::uint8_t* body, std::uint32_t size, PsdInfo& info) {
+    if (id == 0x040F && size > 0 && info.icc.empty()) {
+        info.icc.assign(body, body + size);
+    } else if (id == 0x0422 && size >= 8 && info.orientation == 0) {
+        info.orientation = ParseTiffOrientation(body, size);
+    } else if (id == 0x0417 && size >= 2) {
+        info.transparentIndex = (body[0] << 8) | body[1];
+    } else if (id == 0x0421 && size >= 5) {
+        info.hasRealMergedData = body[4] != 0;
+    }
+}
+
+void ParseResourcesBuffer(std::span<const std::uint8_t> buf, PsdInfo& info) {
+    std::size_t pos = 0;
+    const std::size_t end = buf.size();
+    for (int guard = 0; guard < 65536 && pos + 12 <= end; ++guard) {
+        if (!IsKnownResourceSig(buf.data() + pos)) {
+            break;
+        }
+        pos += 4;
+        const std::uint16_t id = ReadBe16(buf.data() + pos);
+        pos += 2;
+        const std::uint8_t nameLen = buf[pos++];
+        const std::size_t namePad = (static_cast<std::size_t>(nameLen) + 1) % 2 == 0 ? nameLen : nameLen + 1u;
+        if (namePad + 4 > end - pos) {
+            break;
+        }
+        pos += namePad;
+        const std::uint32_t size = ReadBe32(buf.data() + pos);
+        pos += 4;
+        if (size > end - pos) {
+            break;
+        }
+        ApplyResource(id, buf.data() + pos, size, info);
+        const std::size_t padded = static_cast<std::size_t>(size) + (size & 1u);
+        pos += std::min(padded, end - pos);
+    }
+}
+
+void ParseResourcesStream(StreamReader& r, std::uint64_t resEnd, PsdInfo& info) {
+    std::vector<std::uint8_t> scratch;
+    for (int guard = 0; guard < 65536 && r.Pos() + 12 <= resEnd; ++guard) {
+        std::uint8_t hdr[7];
+        if (!r.ReadBytes(hdr, sizeof(hdr)) || !IsKnownResourceSig(hdr)) {
+            break;
+        }
+        const std::uint16_t id = ReadBe16(hdr + 4);
+        const std::uint8_t nameLen = hdr[6];
+        const std::uint64_t namePad = (static_cast<std::uint64_t>(nameLen) + 1) % 2 == 0 ? nameLen : nameLen + 1u;
+        std::uint32_t size = 0;
+        if (namePad > resEnd - r.Pos() || !r.Skip(namePad) || !r.U32(size) || size > resEnd - r.Pos()) {
+            break;
+        }
+        const bool wanted = (id == 0x040F && size > 0 && info.icc.empty()) ||
+                            (id == 0x0422 && size >= 8 && info.orientation == 0) ||
+                            (id == 0x0417 && size >= 2) || (id == 0x0421 && size >= 5);
+        const std::uint64_t padded = static_cast<std::uint64_t>(size) + (size & 1u);
+        const std::uint64_t nextPos = r.Pos() + std::min<std::uint64_t>(padded, resEnd - r.Pos());
+        if (wanted && size <= (16u << 20)) {
+            scratch.resize(size);
+            if (!r.ReadBytes(scratch.data(), size)) {
+                break;
+            }
+            ApplyResource(id, scratch.data(), size, info);
+        }
+        if (!r.Seek(nextPos)) {
+            break;
+        }
+    }
+}
+
+PsdStatus ParseSections(IByteSource& src, PsdInfo& info, std::uint64_t& imageData, std::string& message) {
+    StreamReader r(src);
+    std::uint8_t hdr[26];
+    if (r.Size() < sizeof(hdr) || !r.ReadBytes(hdr, sizeof(hdr)) || std::memcmp(hdr, "8BPS", 4) != 0) {
         return PsdStatus::NotPsd;
     }
-    r.Skip(4);
-    std::uint16_t version = 0, channels = 0, depth = 0, mode = 0;
-    std::uint32_t height = 0, width = 0;
-    r.U16(version);
+    const std::uint16_t version = ReadBe16(hdr + 4);
     if (version != 1 && version != 2) {
         return PsdStatus::NotPsd;
     }
-    r.Skip(6);
-    r.U16(channels);
-    r.U32(height);
-    r.U32(width);
-    r.U16(depth);
-    r.U16(mode);
+    const std::uint16_t channels = ReadBe16(hdr + 12);
+    const std::uint32_t height = ReadBe32(hdr + 14);
+    const std::uint32_t width = ReadBe32(hdr + 18);
+    const std::uint16_t depth = ReadBe16(hdr + 22);
+    const std::uint16_t mode = ReadBe16(hdr + 24);
     const std::uint32_t maxEdge = version == 1 ? kMaxPsdEdge : kMaxPsbEdge;
     if (channels < 1 || channels > 56 || width == 0 || height == 0 || width > maxEdge || height > maxEdge ||
         (depth != 1 && depth != 8 && depth != 16 && depth != 32) || !KnownMode(mode)) {
@@ -166,10 +254,15 @@ PsdStatus ParseSections(std::span<const std::uint8_t> data, PsdInfo& info, std::
         message = "PSD: truncated colour mode data";
         return PsdStatus::Corrupt;
     }
+    const std::uint64_t colorEnd = r.Pos() + colorLen;
     if (info.colorMode == PsdColorMode::Indexed && colorLen >= 768) {
-        info.palette.assign(r.Ptr(), r.Ptr() + 768);
+        info.palette.resize(768);
+        if (!r.ReadBytes(info.palette.data(), 768)) {
+            message = "PSD: truncated colour mode data";
+            return PsdStatus::Corrupt;
+        }
     }
-    r.Skip(colorLen);
+    r.Seek(colorEnd);
 
     // Section 3: image resources.
     std::uint32_t resLen = 0;
@@ -178,41 +271,22 @@ PsdStatus ParseSections(std::span<const std::uint8_t> data, PsdInfo& info, std::
         return PsdStatus::Corrupt;
     }
     const std::uint64_t resEnd = r.Pos() + resLen;
-    for (int guard = 0; guard < 65536 && r.Pos() + 12 <= resEnd; ++guard) {
-        const std::uint8_t* sig = r.Ptr();
-        if (std::memcmp(sig, "8BIM", 4) != 0 && std::memcmp(sig, "MeSa", 4) != 0 && std::memcmp(sig, "AgHg", 4) != 0 &&
-            std::memcmp(sig, "PHUT", 4) != 0 && std::memcmp(sig, "DCSR", 4) != 0) {
-            break;  // unknown block: ignore the rest of the resources
-        }
-        r.Skip(4);
-        std::uint16_t id = 0;
-        std::uint8_t nameLen = 0;
-        r.U16(id);
-        r.U8(nameLen);
-        // Pascal name, padded so that (length byte + name) is even.
-        const std::uint64_t namePad = (static_cast<std::uint64_t>(nameLen) + 1) % 2 == 0 ? nameLen : nameLen + 1u;
-        std::uint32_t size = 0;
-        if (namePad > resEnd - r.Pos() || !r.Skip(namePad) || !r.U32(size) || size > resEnd - r.Pos()) {
-            break;
-        }
-        const std::uint8_t* body = r.Ptr();
-        if (id == 0x040F && size > 0 && info.icc.empty()) {
-            info.icc.assign(body, body + size);
-        } else if (id == 0x0422 && size >= 8 && info.orientation == 0) {
-            info.orientation = ParseTiffOrientation(body, size);
-        } else if (id == 0x0417 && size >= 2) {
-            info.transparentIndex = (body[0] << 8) | body[1];
-        } else if (id == 0x0421 && size >= 5) {
-            info.hasRealMergedData = body[4] != 0;
-        }
-        const std::uint64_t padded = static_cast<std::uint64_t>(size) + (size & 1u);
-        if (!r.Skip(std::min<std::uint64_t>(padded, resEnd - r.Pos()))) {
-            break;
+    if (resLen > 0) {
+        if (resLen <= kMaxInMemoryResourceBytes) {
+            std::vector<std::uint8_t> resBuf(resLen);
+            if (!r.ReadBytes(resBuf.data(), resLen)) {
+                message = "PSD: truncated image resources";
+                return PsdStatus::Corrupt;
+            }
+            ParseResourcesBuffer(resBuf, info);
+        } else {
+            ParseResourcesStream(r, resEnd, info);
         }
     }
     r.Seek(resEnd);
 
-    // Section 4: layer and mask information (only the layer count sign matters).
+    // Section 4: layer and mask information (skip layer payloads via seek; only
+    // the signed layer count matters for composite transparency).
     std::uint64_t layerMaskLen = 0;
     if (!r.Length(wide, layerMaskLen) || layerMaskLen > r.Remaining()) {
         message = "PSD: truncated layer and mask information";
@@ -224,7 +298,10 @@ PsdStatus ParseSections(std::span<const std::uint8_t> data, PsdInfo& info, std::
         const std::uint64_t layerInfoEnd = r.Pos() + layerInfoLen;
         std::optional<std::int16_t> count;
         if (layerInfoLen >= 2) {
-            count = LayerCountOf(r.Ptr(), 2, false);
+            std::uint8_t cnt[2];
+            if (r.ReadBytes(cnt, 2)) {
+                count = LayerCountOf(cnt, 2, 2, false);
+            }
         }
         r.Seek(layerInfoEnd);
         // Global layer mask info.
@@ -233,21 +310,28 @@ PsdStatus ParseSections(std::span<const std::uint8_t> data, PsdInfo& info, std::
             r.Skip(globalMaskLen);
             // Additional layer information: 16 / 32-bit documents keep their layers in Lr16 / Lr32.
             for (int guard = 0; guard < 4096 && !count && r.Pos() + 12 <= layerMaskEnd; ++guard) {
-                const std::uint8_t* sig = r.Ptr();
-                if (std::memcmp(sig, "8BIM", 4) != 0 && std::memcmp(sig, "8B64", 4) != 0) {
+                std::uint8_t tag[8];
+                if (!r.ReadBytes(tag, sizeof(tag))) {
                     break;
                 }
-                const std::uint8_t* key = sig + 4;
-                r.Skip(8);
+                if (std::memcmp(tag, "8BIM", 4) != 0 && std::memcmp(tag, "8B64", 4) != 0) {
+                    break;
+                }
+                const std::uint8_t* key = tag + 4;
                 std::uint64_t blockLen = 0;
                 if (!r.Length(wide && WideKey(key), blockLen) || blockLen > layerMaskEnd - r.Pos()) {
                     break;
                 }
+                const std::uint64_t nextBlock = r.Pos() + blockLen;
                 if (std::memcmp(key, "Lr16", 4) == 0 || std::memcmp(key, "Lr32", 4) == 0 ||
                     std::memcmp(key, "Layr", 4) == 0) {
-                    count = LayerCountOf(r.Ptr(), blockLen, wide);
+                    const std::size_t headLen = static_cast<std::size_t>(std::min<std::uint64_t>(blockLen, 10u));
+                    std::uint8_t head[10];
+                    if (headLen >= 2 && r.ReadBytes(head, headLen)) {
+                        count = LayerCountOf(head, headLen, blockLen, wide);
+                    }
                 }
-                r.Skip(blockLen);
+                r.Seek(nextBlock);
             }
         }
         if (count && *count < 0) {
@@ -261,9 +345,88 @@ PsdStatus ParseSections(std::span<const std::uint8_t> data, PsdInfo& info, std::
         return PsdStatus::Corrupt;
     }
     std::uint16_t compression = 0;
-    r.U16(compression);
+    if (!r.U16(compression)) {
+        message = "PSD: missing image data";
+        return PsdStatus::Corrupt;
+    }
     info.compression = compression;
     return PsdStatus::Ok;
+}
+
+void ScatterChannelRow(const std::uint8_t* row, std::uint8_t* dst, std::uint32_t outW, std::uint32_t k,
+                       std::uint16_t depth, std::size_t pxBytes) noexcept {
+    if (k == 1) {
+        switch (depth) {
+            case 8:
+                for (std::uint32_t x = 0; x < outW; ++x, dst += pxBytes) {
+                    dst[0] = row[x];
+                }
+                return;
+            case 16:
+                for (std::uint32_t x = 0; x < outW; ++x, dst += pxBytes) {
+                    const std::uint16_t v = ReadBe16(row + static_cast<std::size_t>(x) * 2);
+                    std::memcpy(dst, &v, 2);
+                }
+                return;
+            case 1:
+                for (std::uint32_t x = 0; x < outW; ++x, dst += pxBytes) {
+                    dst[0] = ((row[x >> 3] >> (7 - (x & 7))) & 1u) != 0 ? 0 : 255;
+                }
+                return;
+            case 32:
+            default:
+                for (std::uint32_t x = 0; x < outW; ++x, dst += pxBytes) {
+                    const std::uint32_t bits = ReadBe32(row + static_cast<std::size_t>(x) * 4);
+                    float f;
+                    std::memcpy(&f, &bits, 4);
+                    if (!std::isfinite(f)) {
+                        f = 0.0f;
+                    }
+                    std::memcpy(dst, &f, 4);
+                }
+                return;
+        }
+    }
+    for (std::uint32_t x = 0; x < outW; ++x, dst += pxBytes) {
+        const std::size_t sx = static_cast<std::size_t>(x) * k;
+        switch (depth) {
+            case 1: dst[0] = ((row[sx >> 3] >> (7 - (sx & 7))) & 1u) != 0 ? 0 : 255; break;
+            case 8: dst[0] = row[sx]; break;
+            case 16: {
+                const std::uint16_t v = ReadBe16(row + 2 * sx);
+                std::memcpy(dst, &v, 2);
+                break;
+            }
+            case 32:
+            default: {
+                const std::uint32_t bits = ReadBe32(row + 4 * sx);
+                float f;
+                std::memcpy(&f, &bits, 4);
+                if (!std::isfinite(f)) {
+                    f = 0.0f;
+                }
+                std::memcpy(dst, &f, 4);
+                break;
+            }
+        }
+    }
+}
+
+bool ReadRangeChunked(IByteSource& src, std::uint64_t offset, std::uint8_t* dst, std::size_t n,
+                      CancellationToken cancel, bool& cancelled) {
+    std::size_t done = 0;
+    while (done < n) {
+        if (cancel.IsCancelled()) {
+            cancelled = true;
+            return false;
+        }
+        const std::size_t chunk = std::min(kReadChunkBytes, n - done);
+        if (!src.Read(offset + done, dst + done, chunk)) {
+            return false;
+        }
+        done += chunk;
+    }
+    return true;
 }
 
 bool MulOk(std::uint64_t a, std::uint64_t b, std::uint64_t& out) noexcept {
@@ -326,20 +489,30 @@ std::size_t UnpackBits(std::span<const std::uint8_t> src, std::span<std::uint8_t
     return out;
 }
 
-std::optional<PsdInfo> ParsePsdInfo(std::span<const std::uint8_t> data) {
+std::optional<PsdInfo> ParsePsdInfo(IByteSource& source) {
     PsdInfo info;
     std::uint64_t imageData = 0;
     std::string message;
-    if (ParseSections(data, info, imageData, message) != PsdStatus::Ok) {
+    if (ParseSections(source, info, imageData, message) != PsdStatus::Ok) {
         return std::nullopt;
     }
     return info;
 }
 
+std::optional<PsdInfo> ParsePsdInfo(std::span<const std::uint8_t> data) {
+    MemoryByteSource src(std::as_bytes(data));
+    return ParsePsdInfo(src);
+}
+
 PsdImage DecodePsd(std::span<const std::uint8_t> data, const PsdDecodeOptions& options) {
+    MemoryByteSource src(std::as_bytes(data));
+    return DecodePsd(src, options);
+}
+
+PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
     PsdImage img;
     std::uint64_t imageData = 0;
-    const PsdStatus parsed = ParseSections(data, img.info, imageData, img.message);
+    const PsdStatus parsed = ParseSections(source, img.info, imageData, img.message);
     if (parsed != PsdStatus::Ok) {
         img.status = parsed;
         return img;
@@ -364,7 +537,21 @@ PsdImage DecodePsd(std::span<const std::uint8_t> data, const PsdDecodeOptions& o
     }
     const bool alpha = info.mergedTransparency && info.channels > colorChannels;
     const std::uint32_t readChannels = colorChannels + (alpha ? 1u : 0u);
-    const std::uint32_t k = std::clamp<std::uint32_t>(options.decimation, 1u, 64u);
+    std::uint32_t reqK = options.decimation;
+    if (reqK == 0) {
+        reqK = 1;
+        if (options.targetBoxWidth > 0 && options.targetBoxHeight > 0) {
+            std::uint32_t boxW = options.targetBoxWidth;
+            std::uint32_t boxH = options.targetBoxHeight;
+            if (options.applyExifOrientation && OrientationSwapsAxes(info.orientation)) {
+                std::swap(boxW, boxH);
+            }
+            // Integer floor ensures outW >= boxW and outH >= boxH (full screen
+            // coverage without upscaling) while skipping unused rows on huge docs.
+            reqK = std::max(1u, std::min(info.width / std::max(1u, boxW), info.height / std::max(1u, boxH)));
+        }
+    }
+    const std::uint32_t k = std::clamp<std::uint32_t>(reqK, 1u, 64u);
     const std::uint32_t outW = (info.width + k - 1) / k;
     const std::uint32_t outH = (info.height + k - 1) / k;
     const std::uint32_t sampleBytes = info.depth == 16 ? 2u : info.depth == 32 ? 4u : 1u;
@@ -383,9 +570,11 @@ PsdImage DecodePsd(std::span<const std::uint8_t> data, const PsdDecodeOptions& o
         return Fail(std::move(img), PsdStatus::TooLarge, "PSD: document too large to decode");
     }
 
-    Reader r(data);
-    r.Seek(imageData + 2);
-    // Row sources: per channel, per row (offset, length).
+    const std::uint64_t fileSize = source.Size();
+    const std::uint64_t dataStart = imageData + 2;
+    const std::uint64_t remaining = fileSize > dataStart ? fileSize - dataStart : 0;
+
+    // Row sources: per channel, per row (file offset, byte length).
     std::vector<std::uint64_t> rowOffset;
     std::vector<std::uint32_t> rowLength;
     try {
@@ -397,17 +586,21 @@ PsdImage DecodePsd(std::span<const std::uint8_t> data, const PsdDecodeOptions& o
         return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
     }
 
+    std::uint64_t minOff = fileSize;
+    std::uint64_t maxEnd = 0;
     if (info.compression == 0) {
         std::uint64_t planeBytes = 0;
         std::uint64_t allBytes = 0;
         if (!MulOk(rowBytes, info.height, planeBytes) || !MulOk(planeBytes, readChannels, allBytes) ||
-            allBytes > r.Remaining()) {
+            allBytes > remaining) {
             return Fail(std::move(img), PsdStatus::Corrupt, "PSD: truncated raw image data");
         }
+        minOff = dataStart;
+        maxEnd = dataStart + allBytes;
         for (std::uint32_t c = 0; c < readChannels; ++c) {
             for (std::uint32_t y = 0; y < info.height; ++y) {
                 const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
-                rowOffset[i] = r.Pos() + c * planeBytes + y * rowBytes;
+                rowOffset[i] = dataStart + c * planeBytes + y * rowBytes;
                 rowLength[i] = static_cast<std::uint32_t>(std::min<std::uint64_t>(rowBytes, 0xFFFFFFFFu));
             }
         }
@@ -417,76 +610,170 @@ PsdImage DecodePsd(std::span<const std::uint8_t> data, const PsdDecodeOptions& o
         std::uint64_t tableEntries = 0;
         std::uint64_t tableBytes = 0;
         if (!MulOk(info.channels, info.height, tableEntries) || !MulOk(tableEntries, countBytes, tableBytes) ||
-            tableBytes > r.Remaining()) {
+            tableBytes > remaining || tableBytes > std::numeric_limits<std::size_t>::max()) {
             return Fail(std::move(img), PsdStatus::Corrupt, "PSD: truncated RLE byte counts");
         }
-        const std::uint64_t tableStart = r.Pos();
-        std::uint64_t cursor = tableStart + tableBytes;
+        std::vector<std::uint8_t> tableBuf;
+        try {
+            tableBuf.resize(static_cast<std::size_t>(tableBytes));
+        } catch (const std::bad_alloc&) {
+            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+        }
+        bool cancelled = false;
+        if (!ReadRangeChunked(source, dataStart, tableBuf.data(), tableBuf.size(), options.cancel, cancelled)) {
+            return Fail(std::move(img), cancelled ? PsdStatus::Cancelled : PsdStatus::Corrupt,
+                        cancelled ? "cancelled" : "PSD: truncated RLE byte counts");
+        }
+        std::uint64_t cursor = dataStart + tableBytes;
         const std::uint64_t worst = rowBytes + (rowBytes + 127) / 128 + 16;  // PackBits worst case + slack
         for (std::uint64_t i = 0; i < tableEntries; ++i) {
-            const std::uint8_t* p = r.At(tableStart + i * countBytes);
-            const std::uint64_t len = wide ? ((static_cast<std::uint64_t>(p[0]) << 24) | (static_cast<std::uint64_t>(p[1]) << 16) |
-                                              (static_cast<std::uint64_t>(p[2]) << 8) | p[3])
-                                           : ((static_cast<std::uint64_t>(p[0]) << 8) | p[1]);
-            if (len > data.size() - cursor || len > std::max<std::uint64_t>(worst, 2 * rowBytes + 64)) {
+            const std::uint8_t* p = tableBuf.data() + static_cast<std::size_t>(i * countBytes);
+            const std::uint64_t len = wide ? ReadBe32(p) : ReadBe16(p);
+            if (len > fileSize - cursor || len > std::max<std::uint64_t>(worst, 2 * rowBytes + 64)) {
                 return Fail(std::move(img), PsdStatus::Corrupt, "PSD: RLE row exceeds the file / row size");
             }
             // Rows of channels we do not read are validated too (they must fit in the file).
             if (i < rowOffset.size()) {
                 rowOffset[static_cast<std::size_t>(i)] = cursor;
                 rowLength[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(len);
+                if (len > 0) {
+                    minOff = std::min(minOff, cursor);
+                    maxEnd = std::max(maxEnd, cursor + len);
+                }
             }
             cursor += len;
         }
     }
 
-    std::vector<std::uint8_t> row(static_cast<std::size_t>(rowBytes));
-    const std::size_t pxBytes = static_cast<std::size_t>(readChannels) * sampleBytes;
+    const std::uint64_t neededSpan = maxEnd > minOff ? maxEnd - minOff : 0;
+    std::uint64_t sampledBytes = 0;
     for (std::uint32_t c = 0; c < readChannels; ++c) {
-        for (std::uint32_t y = 0; y < info.height; ++y) {
-            if ((y & 63u) == 0 && options.cancel.IsCancelled()) {
-                return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
-            }
-            if (y % k != 0) {
-                continue;  // RLE rows are independent: skipped rows cost nothing
-            }
-            const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
-            const std::uint8_t* src = r.At(rowOffset[i]);
-            if (info.compression == 0) {
-                std::memcpy(row.data(), src, row.size());
-            } else {
-                const std::size_t got = UnpackBits({src, rowLength[i]}, row);
-                if (got < row.size()) {
-                    std::memset(row.data() + got, 0, row.size() - got);  // tolerate short rows
+        for (std::uint32_t oy = 0; oy < outH; ++oy) {
+            sampledBytes += rowLength[static_cast<std::size_t>(c) * info.height + static_cast<std::size_t>(oy) * k];
+        }
+    }
+
+    const std::size_t pxBytes = static_cast<std::size_t>(readChannels) * sampleBytes;
+    const bool useSparseRead = k >= 2 && neededSpan > kSparseReadSpanThreshold && sampledBytes * 2 < neededSpan;
+
+    if (useSparseRead) {
+        // Huge decimated preview: seek and read only the sampled rows, channel
+        // by channel so disk offsets advance strictly forward.
+        std::vector<std::uint8_t> row;
+        std::vector<std::uint8_t> packed;
+        try {
+            row.resize(static_cast<std::size_t>(rowBytes));
+        } catch (const std::bad_alloc&) {
+            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+        }
+        for (std::uint32_t c = 0; c < readChannels; ++c) {
+            for (std::uint32_t oy = 0; oy < outH; ++oy) {
+                if ((oy & 31u) == 0 && options.cancel.IsCancelled()) {
+                    return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
                 }
-            }
-            std::uint8_t* dst = img.pixels.data() + static_cast<std::size_t>(y / k) * nativeStride + c * sampleBytes;
-            for (std::uint32_t x = 0; x < outW; ++x, dst += pxBytes) {
-                const std::size_t sx = static_cast<std::size_t>(x) * k;
-                switch (info.depth) {
-                    case 1: dst[0] = ((row[sx >> 3] >> (7 - (sx & 7))) & 1u) != 0 ? 0 : 255; break;
-                    case 8: dst[0] = row[sx]; break;
-                    case 16: {
-                        const auto v = static_cast<std::uint16_t>((row[2 * sx] << 8) | row[2 * sx + 1]);
-                        std::memcpy(dst, &v, 2);
-                        break;
+                const std::uint32_t y = oy * k;
+                const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
+                const std::uint32_t len = rowLength[i];
+                if (info.compression == 0) {
+                    if (!source.Read(rowOffset[i], row.data(), row.size())) {
+                        return Fail(std::move(img), PsdStatus::Corrupt, "PSD: read error in raw composite");
                     }
-                    case 32:
-                    default: {
-                        const std::uint32_t bits = (static_cast<std::uint32_t>(row[4 * sx]) << 24) |
-                                                   (static_cast<std::uint32_t>(row[4 * sx + 1]) << 16) |
-                                                   (static_cast<std::uint32_t>(row[4 * sx + 2]) << 8) |
-                                                   static_cast<std::uint32_t>(row[4 * sx + 3]);
-                        float f;
-                        std::memcpy(&f, &bits, 4);
-                        if (!std::isfinite(f)) {
-                            f = 0.0f;
+                } else {
+                    if (packed.size() < len) {
+                        try {
+                            packed.resize(len);
+                        } catch (const std::bad_alloc&) {
+                            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
                         }
-                        std::memcpy(dst, &f, 4);
-                        break;
+                    }
+                    if (len > 0 && !source.Read(rowOffset[i], packed.data(), len)) {
+                        return Fail(std::move(img), PsdStatus::Corrupt, "PSD: read error in RLE composite");
+                    }
+                    const std::size_t got = UnpackBits({packed.data(), len}, row);
+                    if (got < row.size()) {
+                        std::memset(row.data() + got, 0, row.size() - got);
                     }
                 }
+                std::uint8_t* dst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride + c * sampleBytes;
+                ScatterChannelRow(row.data(), dst, outW, k, info.depth, pxBytes);
             }
+        }
+    } else {
+        // Sequential single-buffer read of ONLY the needed channels in Section 5,
+        // then cache-friendly row-outer (multi-threaded for large composites) unpack.
+        std::vector<std::uint8_t> compData;
+        if (neededSpan > 0) {
+            if (neededSpan > std::numeric_limits<std::size_t>::max()) {
+                return Fail(std::move(img), PsdStatus::TooLarge, "PSD: composite image too large");
+            }
+            try {
+                compData.resize(static_cast<std::size_t>(neededSpan));
+            } catch (const std::bad_alloc&) {
+                return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+            }
+            bool cancelled = false;
+            if (!ReadRangeChunked(source, minOff, compData.data(), compData.size(), options.cancel, cancelled)) {
+                return Fail(std::move(img), cancelled ? PsdStatus::Cancelled : PsdStatus::Corrupt,
+                            cancelled ? "cancelled" : "PSD: truncated composite image data");
+            }
+        }
+
+        std::atomic<bool> cancelled{false};
+        std::atomic<bool> oom{false};
+        auto decodeBand = [&](std::uint32_t oyBegin, std::uint32_t oyEnd) {
+            try {
+                std::vector<std::uint8_t> row(static_cast<std::size_t>(rowBytes));
+                for (std::uint32_t oy = oyBegin; oy < oyEnd; ++oy) {
+                    if ((oy & 63u) == 0 && (cancelled.load(std::memory_order_relaxed) || options.cancel.IsCancelled())) {
+                        cancelled.store(true, std::memory_order_relaxed);
+                        return;
+                    }
+                    const std::uint32_t y = oy * k;
+                    std::uint8_t* rowDst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride;
+                    for (std::uint32_t c = 0; c < readChannels; ++c) {
+                        const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
+                        const std::uint32_t len = rowLength[i];
+                        const std::uint8_t* src = len > 0 ? compData.data() + static_cast<std::size_t>(rowOffset[i] - minOff) : nullptr;
+                        if (info.compression == 0) {
+                            ScatterChannelRow(src, rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                        } else {
+                            const std::size_t got = len > 0 ? UnpackBits({src, len}, row) : 0u;
+                            if (got < row.size()) {
+                                std::memset(row.data() + got, 0, row.size() - got);  // tolerate short rows
+                            }
+                            ScatterChannelRow(row.data(), rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                        }
+                    }
+                }
+            } catch (const std::bad_alloc&) {
+                oom.store(true, std::memory_order_relaxed);
+            }
+        };
+
+        const std::uint64_t totalOutPixels = static_cast<std::uint64_t>(outW) * outH;
+        const unsigned hw = std::thread::hardware_concurrency();
+        const unsigned threads = (totalOutPixels >= 2'000'000 && outH >= 128 && hw >= 2) ? std::min<unsigned>(4u, hw) : 1u;
+        if (threads <= 1) {
+            decodeBand(0, outH);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(threads - 1);
+            for (unsigned t = 1; t < threads; ++t) {
+                const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(outH) * t) / threads);
+                const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(outH) * (t + 1)) / threads);
+                workers.emplace_back(decodeBand, b, e);
+            }
+            const std::uint32_t mainEnd = static_cast<std::uint32_t>(static_cast<std::uint64_t>(outH) / threads);
+            decodeBand(0, mainEnd);
+            for (auto& w : workers) {
+                w.join();
+            }
+        }
+        if (oom.load(std::memory_order_relaxed)) {
+            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+        }
+        if (cancelled.load(std::memory_order_relaxed)) {
+            return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
         }
     }
 

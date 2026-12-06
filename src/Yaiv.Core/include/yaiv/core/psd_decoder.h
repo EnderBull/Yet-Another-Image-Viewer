@@ -27,6 +27,7 @@
 
 #include "yaiv/core/image_decoder.h"
 #include "yaiv/core/pixel_pack.h"
+#include "yaiv/core/raw_preview_extractor.h"
 
 namespace yaiv::core {
 
@@ -68,9 +69,14 @@ struct PsdInfo {
 };
 
 struct PsdDecodeOptions {
-    // Keep every n-th row / column (1 = full resolution). Used for fast
-    // screen-sized previews of huge documents; clamped to [1, 64].
+    // Keep every n-th row / column (1 = full resolution). When 0 and
+    // targetBoxWidth/Height are non-zero, chooses the largest decimation whose
+    // decoded size still covers the box (fast preview without re-parsing the
+    // header). Clamped to [1, 64].
     std::uint32_t decimation = 1;
+    std::uint32_t targetBoxWidth = 0;
+    std::uint32_t targetBoxHeight = 0;
+    bool applyExifOrientation = true;
     // Upper bound of the interleaved output buffer.
     std::uint64_t maxOutputBytes = 4ull << 30;
     CancellationToken cancel{};
@@ -95,9 +101,12 @@ struct PsdImage {
     PixelView View() const noexcept;
 };
 
-// Header + resources + layer-count probe without touching pixel data.
+// Header + resources + layer-count probe without touching pixel data or
+// reading the layer section from disk.
+std::optional<PsdInfo> ParsePsdInfo(IByteSource& source);
 std::optional<PsdInfo> ParsePsdInfo(std::span<const std::uint8_t> data);
 
+PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options = {});
 PsdImage DecodePsd(std::span<const std::uint8_t> data, const PsdDecodeOptions& options = {});
 
 // PackBits (Apple / TIFF / PSD RLE). Decodes `src` into exactly dst.size()

@@ -32,7 +32,7 @@ endforeach()
 
 # Phase 3B: shared pixel packing + container sniffing, PSD / PSB composite reader,
 # JPEG metadata + Ultra HDR gain maps, FITS Auto-STF / debayer math.
-foreach(name pixel_pack psd gainmap fits_stretch)
+foreach(name pixel_pack psd gainmap fits_stretch raw_tone_match)
     add_executable(yaiv_${name}_tests ${name}_tests.cpp)
     target_link_libraries(yaiv_${name}_tests PRIVATE Yaiv::Core)
     target_include_directories(yaiv_${name}_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

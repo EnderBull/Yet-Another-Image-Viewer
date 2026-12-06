@@ -24,32 +24,27 @@ DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::Dec
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return Fail(file.status, "PSD: cannot read file");
+    core::FileByteSource source(utf8Path);
+    if (!source.IsOpen()) {
+        return Fail(source.Exists() ? DecodeStatus::Failed : DecodeStatus::NotFound, "PSD: cannot read file");
     }
-    const core::ImageContainer container = core::SniffImageContainer(file.bytes.data(), file.bytes.size());
+    std::uint8_t magic[6];
+    if (source.Size() < sizeof(magic) || !source.Read(0, magic, sizeof(magic))) {
+        return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
+    }
+    const core::ImageContainer container = core::SniffImageContainer(magic, sizeof(magic));
     if (container != core::ImageContainer::Psd && container != core::ImageContainer::Psb) {
         return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
     }
-    const std::optional<core::PsdInfo> info = core::ParsePsdInfo(file.bytes);
-    if (!info) {
-        return Fail(DecodeStatus::Corrupt, "PSD: invalid header");
-    }
     core::PsdDecodeOptions options;
     options.cancel = request.cancel;
+    options.applyExifOrientation = request.applyExifOrientation;
     if (request.quality == core::QualityTier::Preview && request.maxWidth > 0 && request.maxHeight > 0) {
-        std::uint32_t boxW = request.maxWidth;
-        std::uint32_t boxH = request.maxHeight;
-        if (request.applyExifOrientation && core::OrientationSwapsAxes(info->orientation)) {
-            std::swap(boxW, boxH);
-        }
-        // Keep at least 2x the box so the final area downscale still averages.
-        const std::uint32_t k = std::min(info->width / std::max(1u, 2 * boxW), info->height / std::max(1u, 2 * boxH));
-        options.decimation = std::max(1u, k);
+        options.decimation = 0;  // auto-select from header + target box in one pass
+        options.targetBoxWidth = request.maxWidth;
+        options.targetBoxHeight = request.maxHeight;
     }
-    core::PsdImage psd = core::DecodePsd(file.bytes, options);
-    file.bytes = {};
+    core::PsdImage psd = core::DecodePsd(source, options);
     switch (psd.status) {
         case core::PsdStatus::Ok: break;
         case core::PsdStatus::Cancelled: return Fail(DecodeStatus::Cancelled, "cancelled");

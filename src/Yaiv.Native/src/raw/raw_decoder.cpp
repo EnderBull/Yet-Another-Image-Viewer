@@ -3,6 +3,7 @@
 
 #include <memory>
 #include <new>
+#include <span>
 #include <string>
 #include <utility>
 
@@ -12,6 +13,7 @@
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/frame_buffer.h"
 #include "yaiv/core/raw_preview_extractor.h"
+#include "yaiv/core/raw_tone_match.h"
 
 #if defined(YAIV_HAVE_TURBOJPEG)
 #include "codecs/jpeg_decoder.h"
@@ -125,9 +127,10 @@ struct ProcessedImage {
     }
 };
 
-// Stage two with LibRaw: camera white balance, 16-bit linear sRGB-primaries
-// output, flip applied by dcraw_make_mem_image. Unsupported on any failure so
-// the WIC / embedded-preview fallbacks run.
+// Stage two with LibRaw: camera white balance, un-stretched 16-bit linear
+// sRGB-primaries output, smoothly tone-matched to the RAW's own embedded
+// camera preview so Stage-2 sharpening does not jump to lifted shadows or
+// compressed highlights.
 DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& request) {
     // Read through std::filesystem (UTF-16 on Windows): LibRaw never sees the UTF-8 path.
     codecs::FileBytes file = codecs::ReadAll(utf8Path, 2ull << 30);
@@ -135,16 +138,58 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         return Make(file.status == DecodeStatus::NotFound ? DecodeStatus::NotFound : DecodeStatus::Unsupported,
                     "LibRaw: cannot read file");
     }
+    if (request.cancel.IsCancelled()) {
+        return Make(DecodeStatus::Cancelled, "cancelled");
+    }
+
+    // Decode a tiny (~256 px) copy of the embedded camera preview straight from
+    // `file.bytes` (zero extra disk I/O) as the tonal reference for Stage-2 RAW.
+    core::FrameBuffer refPreview;
+    {
+        core::MemoryByteSource memSrc(std::as_bytes(std::span<const std::uint8_t>(file.bytes)));
+        core::RawPreview preview = core::ExtractRawPreview(memSrc, core::ExtractExtension(utf8Path), 256, 256);
+        if (preview.status == RawPreviewStatus::Ok && !preview.jpeg.empty() && !request.cancel.IsCancelled()) {
+            core::DecodeRequest refReq;
+            refReq.quality = core::QualityTier::Preview;
+            refReq.format = core::PixelFormat::Bgra8Premultiplied;
+            refReq.maxWidth = 256;
+            refReq.maxHeight = 256;
+            refReq.applyExifOrientation = request.applyExifOrientation;
+            refReq.allowHdrPromotion = false;
+            refReq.cancel = request.cancel;
+            const int orientation = request.applyExifOrientation ? preview.orientation : 1;
+            DecodeResult rr;
+#if defined(YAIV_HAVE_TURBOJPEG)
+            rr = codecs::DecodeJpegMemory(reinterpret_cast<const std::uint8_t*>(preview.jpeg.data()),
+                                          preview.jpeg.size(), refReq, orientation);
+            if (rr.status != DecodeStatus::Ok && rr.status != DecodeStatus::Cancelled)
+#endif
+            {
+                rr = wic::DecodeMemory(preview.jpeg.data(), preview.jpeg.size(), refReq, orientation);
+            }
+            if (rr.status == DecodeStatus::Ok && rr.image.frame.Valid() &&
+                rr.image.frame.Format() == core::PixelFormat::Bgra8Premultiplied) {
+                refPreview = std::move(rr.image.frame);
+            }
+        }
+    }
+    if (request.cancel.IsCancelled()) {
+        return Make(DecodeStatus::Cancelled, "cancelled");
+    }
+
     try {
         auto raw = std::make_unique<LibRaw>(0);
         libraw_output_params_t& p = raw->imgdata.params;
         p.use_camera_wb = 1;
         p.use_auto_wb = 0;
+        p.use_camera_matrix = 1;
         p.output_bps = 16;
-        p.output_color = 1;  // sRGB / BT.709 primaries
-        p.gamm[0] = 1.0;     // linear output
+        p.output_color = 1;   // sRGB / BT.709 primaries
+        p.gamm[0] = 1.0;      // linear sensor output
         p.gamm[1] = 1.0;
-        p.user_flip = -1;    // honour the camera orientation
+        p.no_auto_bright = 1; // keep raw highlight headroom; tone curve fitted cleanly below
+        p.highlight = 0;      // clean clip without magenta highlight artefacts
+        p.user_flip = request.applyExifOrientation ? -1 : 0;
         raw->set_progress_handler(LibRawProgress, const_cast<core::CancellationToken*>(&request.cancel));
         if (raw->open_buffer(file.bytes.data(), file.bytes.size()) != LIBRAW_SUCCESS || raw->unpack() != LIBRAW_SUCCESS) {
             return Make(DecodeStatus::Unsupported, "LibRaw: unsupported or damaged RAW");
@@ -169,23 +214,23 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         raw->recycle();
         file.bytes = {};
 
-        color::ConvertRequest cr;
-        cr.view.data = out.image->data;
-        cr.view.width = out.image->width;
-        cr.view.height = out.image->height;
-        cr.view.stride = static_cast<std::size_t>(out.image->width) * 6;
-        cr.view.type = core::SampleType::U16;
-        cr.view.model = core::ColorModel::Rgb;
-        cr.fallback.transfer = core::TransferFunction::Linear;
-        cr.fallback.primaries = core::ColorPrimaries::Bt709;
-        cr.forceScRgb = request.allowHdrPromotion;  // 16-bit linear: no banding in shadows
-        cr.allowWideGamut = request.allowHdrPromotion;
-        cr.cancel = request.cancel;
-        core::DecodedImage image;
-        const DecodeStatus s = color::ConvertToImage(image, cr);
-        if (s != DecodeStatus::Ok) {
-            return Make(s, "LibRaw: colour conversion failed");
+        const auto* rgb16 = reinterpret_cast<const std::uint16_t*>(out.image->data);
+        const core::RawToneCurve curve = core::FitRawToneCurve(
+            rgb16, out.image->width, out.image->height, refPreview.Valid() ? &refPreview : nullptr);
+        refPreview = {};
+
+        const bool toScRgb = request.allowHdrPromotion || request.format == core::PixelFormat::Rgba16FloatPremultiplied;
+        core::FrameBuffer frame =
+            core::ApplyRawToneCurve(rgb16, out.image->width, out.image->height, curve, toScRgb, request.cancel);
+        if (request.cancel.IsCancelled()) {
+            return Make(DecodeStatus::Cancelled, "cancelled");
         }
+        if (!frame.Valid()) {
+            return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
+        }
+
+        core::DecodedImage image;
+        image.frame = std::move(frame);
         image.formatName = Upper(core::ExtractExtension(utf8Path));
         image.flags |= core::kImageFlagHighBitDepth;
         // dcraw_make_mem_image already applied the flip: the buffer is upright.

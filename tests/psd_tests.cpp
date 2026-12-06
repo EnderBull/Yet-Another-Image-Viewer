@@ -533,4 +533,93 @@ TEST_CASE("PSD: deterministic mutation fuzzing never reads out of bounds") {
     CHECK(ok > 0);
 }
 
+TEST_CASE("PSD: streaming reader skips multi-megabyte layer section and decodes large RLE in parallel") {
+    class CountingByteSource final : public IByteSource {
+    public:
+        explicit CountingByteSource(std::span<const std::uint8_t> d) noexcept : d_(d) {}
+        std::uint64_t Size() const noexcept override { return d_.size(); }
+        bool Read(std::uint64_t offset, void* dst, std::size_t n) override {
+            if (offset > d_.size() || n > d_.size() - offset) {
+                return false;
+            }
+            if (n > 0) {
+                std::memcpy(dst, d_.data() + offset, n);
+            }
+            bytesRead += n;
+            return true;
+        }
+        std::uint64_t bytesRead = 0;
+
+    private:
+        std::span<const std::uint8_t> d_;
+    };
+
+    // Build a valid PSB with a 4 MiB fake Layer & Mask payload (layerCount = -1).
+    Bytes psb = {'8', 'B', 'P', 'S'};
+    Be16(psb, 2);  // PSB version 2
+    psb.insert(psb.end(), 6, 0);
+    Be16(psb, 4);   // RGBA
+    Be32(psb, 2);   // height
+    Be32(psb, 3);   // width
+    Be16(psb, 8);   // depth
+    Be16(psb, 3);   // RGB
+    Be32(psb, 0);   // colour mode
+    Be32(psb, 0);   // resources
+    constexpr std::uint64_t kLayerPayload = 4ull << 20;
+    const std::uint64_t layerInfoLen = 2 + kLayerPayload;
+    const std::uint64_t layerMaskLen = 8 + layerInfoLen + 4;
+    Be64(psb, layerMaskLen);
+    Be64(psb, layerInfoLen);
+    Be16(psb, static_cast<std::uint16_t>(std::int16_t{-1}));
+    psb.insert(psb.end(), static_cast<std::size_t>(kLayerPayload), 0xAB);
+    Be32(psb, 0);   // global layer mask
+    Be16(psb, 0);   // raw composite
+    const Bytes pR = {10, 20, 30, 40, 50, 60};
+    const Bytes pG = {1, 2, 3, 4, 5, 6};
+    const Bytes pB = {100, 110, 120, 130, 140, 150};
+    const Bytes pA = {255, 200, 150, 100, 50, 0};
+    for (const Bytes* p : {&pR, &pG, &pB, &pA}) {
+        psb.insert(psb.end(), p->begin(), p->end());
+    }
+
+    CountingByteSource counting(psb);
+    const PsdImage img = DecodePsd(counting);
+    REQUIRE(img.status == PsdStatus::Ok);
+    CHECK(img.hasAlpha);
+    CHECK_EQ(Px(img, 2, 1)[0], 60);
+    CHECK_EQ(Px(img, 2, 1)[1], 6);
+    CHECK_EQ(Px(img, 2, 1)[2], 150);
+    CHECK_EQ(Px(img, 2, 1)[3], 0);
+    // Must skip virtually the entire 4 MiB layer section (read < 1 KiB total).
+    CHECK(counting.bytesRead < 1024);
+
+    // Parallel multi-threaded RLE composite decode (> 2M pixels).
+    PsdSpec big;
+    big.version = 1;
+    big.width = 2048;
+    big.height = 1024;
+    big.channels = 3;
+    big.compression = 1;
+    big.planes.resize(3);
+    for (int c = 0; c < 3; ++c) {
+        big.planes[static_cast<std::size_t>(c)].resize(static_cast<std::size_t>(big.width) * big.height);
+        for (std::uint32_t y = 0; y < big.height; ++y) {
+            const auto fill = static_cast<std::uint8_t>((y * 3 + static_cast<std::uint32_t>(c) * 41) & 0xFFu);
+            std::memset(big.planes[static_cast<std::size_t>(c)].data() + static_cast<std::size_t>(y) * big.width, fill,
+                        big.width);
+        }
+    }
+    const Bytes bigFile = BuildPsd(big);
+    const PsdImage decoded = DecodePsd(bigFile);
+    REQUIRE(decoded.status == PsdStatus::Ok);
+    CHECK_EQ(decoded.width, 2048u);
+    CHECK_EQ(decoded.height, 1024u);
+    for (std::uint32_t y : {0u, 255u, 256u, 511u, 512u, 768u, 1023u}) {
+        const std::uint8_t* px = Px(decoded, 1337, y);
+        CHECK_EQ(px[0], static_cast<std::uint8_t>((y * 3) & 0xFFu));
+        CHECK_EQ(px[1], static_cast<std::uint8_t>((y * 3 + 41) & 0xFFu));
+        CHECK_EQ(px[2], static_cast<std::uint8_t>((y * 3 + 82) & 0xFFu));
+    }
+}
+
 YAIV_TEST_MAIN()

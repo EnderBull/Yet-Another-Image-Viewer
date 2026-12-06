@@ -31,6 +31,7 @@ add_library(Yaiv.Core STATIC
     src/psd_decoder.cpp
     src/fits_stretch.cpp
     src/icc_profile.cpp
+    src/raw_tone_match.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC
