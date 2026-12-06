@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Lightweight container probes that need no codec: PNG header / cICP (HDR
-// signalling) and the ICO directory (embedded icon sizes).
+// signalling), the ICO directory (embedded icon sizes) and (Phase 3B) magic
+// number sniffing so specialised decoders can hand files whose extension lies
+// back to the registry (Unsupported -> next decoder / WIC).
 #pragma once
 
 #include <cstddef>
@@ -16,6 +18,37 @@ namespace yaiv::core {
 // Reads a whole file (UTF-8 path). nullopt when it does not exist, cannot be
 // read or is larger than maxBytes.
 std::optional<std::vector<std::uint8_t>> ReadFileBytes(std::string_view utf8Path, std::uint64_t maxBytes);
+
+// ---- container sniffing (Phase 3B) ------------------------------------------------
+
+enum class ImageContainer : std::uint8_t {
+    Unknown = 0,
+    Jpeg,
+    Png,
+    Gif,
+    Bmp,
+    Tiff,      // classic or BigTIFF, either byte order (also most TIFF-based RAW)
+    WebP,
+    JpegXl,    // naked codestream (FF 0A) or ISO BMFF container ("JXL ")
+    Avif,      // ISO BMFF ftyp avif / avis
+    Heif,      // ISO BMFF ftyp heic / heix / hevc / mif1 / msf1 / ...
+    Fits,      // "SIMPLE  =" primary header card
+    Psd,       // "8BPS" version 1
+    Psb,       // "8BPS" version 2 (large document)
+    Ico,
+    JpegXr,    // "II\xBC"
+};
+
+// Bytes needed by SniffImageContainer to recognise every container.
+inline constexpr std::size_t kSniffBytes = 64;
+
+// Identifies a container from its first bytes (pass at least kSniffBytes when
+// the file is that large). Never reads beyond `size`.
+ImageContainer SniffImageContainer(const std::uint8_t* data, std::size_t size) noexcept;
+// Reads the first kSniffBytes of a file (UTF-8 path); Unknown when unreadable.
+ImageContainer ProbeImageContainer(std::string_view utf8Path);
+// Short stable name, e.g. "JPEG", "JPEG XL", "FITS" ("" for Unknown).
+const char* ImageContainerName(ImageContainer container) noexcept;
 
 // ---- PNG -----------------------------------------------------------------------
 

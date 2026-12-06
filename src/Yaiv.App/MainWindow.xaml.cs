@@ -93,6 +93,11 @@ public sealed partial class MainWindow : Window
     private IReadOnlyList<NativeSubImage> _icoSizes = Array.Empty<NativeSubImage>();
     private int _vectorRequestId;
     private bool _viewerSettingsApplied;
+    // Phase 3B: FITS stretch mode for this session (false = Auto-STF, decision Q9 default).
+    private bool _fitsLinear;
+    private bool _imageIsFits;
+    private int _fitsRenditionSequence = -1;   // sequence whose pixels came from ApplyFitsRendition
+    private DecodeCancellation? _fitsCancel;
 
     private NativeImageList? _list;
     private bool _nativeVerified;
@@ -765,9 +770,10 @@ public sealed partial class MainWindow : Window
         _awaitFullIndex = -1;
         using (image)
         {
-            if (status != NativeStatus.Ok || image is null || _shownSequence != _sequence || _animation is not null)
+            if (status != NativeStatus.Ok || image is null || _shownSequence != _sequence || _animation is not null ||
+                _fitsRenditionSequence == _sequence)
             {
-                return;
+                return;  // (FITS: an Auto-STF cache frame must not replace the chosen rendition)
             }
             Viewer.SetFull(image);
             if (image.IsEmbeddedPreview && !_rawFallbackHintShown)
@@ -985,9 +991,10 @@ public sealed partial class MainWindow : Window
     {
         using (frame)
         {
-            if (frame.Sequence != _sequence || frame.Sequence != _shownSequence || !frame.Succeeded)
+            if (frame.Sequence != _sequence || frame.Sequence != _shownSequence || !frame.Succeeded ||
+                _fitsRenditionSequence == frame.Sequence)
             {
-                return;
+                return;  // (FITS: the stretch toggle supplies its own full-resolution rendition)
             }
             Viewer.SetFull(frame.Image!);
         }
@@ -1015,6 +1022,20 @@ public sealed partial class MainWindow : Window
 
     private void RequestFullIfNeeded()
     {
+        if (_imageIsFits && _currentPath is not null && _shownSequence == _sequence)
+        {
+            if (_fitsRenditionSequence == _sequence)
+            {
+                return;  // the FITS rendition already carries its full-resolution layer
+            }
+            if (_fitsLinear && !_arrowHeld && !_playing)
+            {
+                // Linear mode: the prefetch cache holds Auto-STF frames, decode both tiers here.
+                _fullRequestedSequence = _sequence;
+                ApplyFitsRendition(_currentPath);
+                return;
+            }
+        }
         if (_currentPath is null || _shownSequence != _sequence || _fullRequestedSequence == _sequence ||
             !Viewer.NeedsFullResolution || _animation is not null)
         {
@@ -1151,6 +1172,16 @@ public sealed partial class MainWindow : Window
     {
         StopAnimationPlayback();
         _icoSizes = Array.Empty<NativeSubImage>();
+        _imageIsFits = image?.IsFits ?? false;
+        if (_fitsRenditionSequence != _shownSequence)
+        {
+            _fitsRenditionSequence = -1;
+            _fitsCancel?.Cancel();
+        }
+        if (_imageIsFits && _fitsLinear && !playback && _fitsRenditionSequence != _shownSequence)
+        {
+            ApplyFitsRendition(path);  // session is in linear mode: replace the Auto-STF cache frame
+        }
         if (image is not null && !playback)
         {
             if (image.IsAnimated)
@@ -1171,11 +1202,21 @@ public sealed partial class MainWindow : Window
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
+        bool fits = _imageIsFits && Viewer.HasImage;
         AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
         HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
+        FitsButton.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
         BackgroundButton.Visibility = alpha ? Visibility.Visible : Visibility.Collapsed;
-        ImageToolsPanel.Visibility = animation || ico || hdr || alpha ? Visibility.Visible : Visibility.Collapsed;
+        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits ? Visibility.Visible : Visibility.Collapsed;
+
+        if (fits)
+        {
+            FitsButtonText.Text = _fitsLinear ? "原亮度" : "自动拉伸";
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(FitsButton, _fitsLinear
+                ? "FITS：原始线性亮度，点击恢复自动拉伸（Auto-STF）"
+                : "FITS：自动拉伸（Auto-STF），点击切换原始线性亮度");
+        }
 
         if (hdr)
         {
@@ -1219,7 +1260,8 @@ public sealed partial class MainWindow : Window
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
-        bool hasTools = anim || ico || hdr || alpha;
+        bool fits = _imageIsFits && Viewer.HasImage;
+        bool hasTools = anim || ico || hdr || alpha || fits;
 
         double formatW = Math.Max(34.0, (FormatText.Text?.Length ?? 3) * 7.2 + 6.0);
         const double resW = 108.0;
@@ -1261,6 +1303,7 @@ public sealed partial class MainWindow : Window
                 if (anim) toolsW += showAnimCounter ? 186.0 : 108.0;
                 if (ico) toolsW += 98.0;
                 if (hdr) toolsW += 50.0;
+                if (fits) toolsW += _fitsLinear ? 58.0 : 70.0; // "原亮度" / "自动拉伸" + padding
                 if (alpha) toolsW += 38.0;
                 toolsW += 16.0; // divider + spacing
             }
@@ -1346,6 +1389,83 @@ public sealed partial class MainWindow : Window
             ? "当前显示器未开启 HDR，始终以 SDR 色调映射显示"
             : (hdrOut ? "HDR 输出" : "SDR 预览（色调映射对比）"));
         UpdateImageTools();
+    }
+
+    // ---- Phase 3B: FITS Auto-STF / linear toggle -------------------------------------
+
+    private void FitsButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentPath is null || !_imageIsFits || _shownSequence != _sequence)
+        {
+            return;
+        }
+        _fitsLinear = !_fitsLinear;
+        ShowHint(_fitsLinear ? "FITS：原始线性亮度" : "FITS：自动拉伸（Auto-STF）");
+        UpdateImageTools();
+        ApplyFitsRendition(_currentPath);
+    }
+
+    /// <summary>
+    /// Re-decodes the FITS on screen with the session stretch mode — screen-sized preview first,
+    /// then full resolution — and swaps the pixels in place, so zoom and pan are kept.
+    /// </summary>
+    private async void ApplyFitsRendition(string path)
+    {
+        int sequence = _shownSequence;
+        bool linear = _fitsLinear;
+        _fitsRenditionSequence = sequence;
+        _fitsCancel?.Cancel();
+        var cancellation = new DecodeCancellation();
+        _fitsCancel = cancellation;
+        NativeDecodeFlags flags = linear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
+        (uint viewW, uint viewH) = Viewer.PhysicalViewSize;
+        uint boxW = Math.Clamp(viewW, 1u, ImageLoader.MaxTextureEdge);
+        uint boxH = Math.Clamp(viewH, 1u, ImageLoader.MaxTextureEdge);
+        bool Stale() => sequence != _shownSequence || linear != _fitsLinear || cancellation.IsCancelled;
+        try
+        {
+            (int status, NativeImage? preview) = await Task.Run(() =>
+            {
+                int s = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, boxW, boxH, cancellation,
+                                           out NativeImage? i, preferEmbeddedPreview: true, decodeFlags: flags);
+                return (s, i);
+            });
+            using (preview)
+            {
+                if (Stale() || status != NativeStatus.Ok || preview is null)
+                {
+                    return;
+                }
+                Viewer.ReplaceRendition(preview);
+                UpdateImageTools();
+            }
+            (status, NativeImage? full) = await Task.Run(() =>
+            {
+                int s = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, ImageLoader.MaxTextureEdge,
+                                           ImageLoader.MaxTextureEdge, cancellation, out NativeImage? i,
+                                           preferEmbeddedPreview: false, decodeFlags: flags);
+                return (s, i);
+            });
+            using (full)
+            {
+                if (!Stale() && status == NativeStatus.Ok && full is not null)
+                {
+                    Viewer.SetFull(full);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // Native library missing: nothing to re-decode.
+        }
+        finally
+        {
+            if (ReferenceEquals(_fitsCancel, cancellation))
+            {
+                _fitsCancel = null;
+            }
+            cancellation.Dispose();  // both native calls have returned
+        }
     }
 
     // ---- animation (GIF / animated WebP) -------------------------------------

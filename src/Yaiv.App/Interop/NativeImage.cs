@@ -38,6 +38,9 @@ internal sealed unsafe class NativeImage : SafeHandle
 
     public bool IsMultiSize => (Info.Flags & NativeImageFlags.MultiSize) != 0;
 
+    /// <summary>Phase 3B: astronomical FITS image (stretch toggle available).</summary>
+    public bool IsFits => (Info.Flags & NativeImageFlags.Fits) != 0;
+
     /// <summary>Raw <c>yaiv_image*</c> for native calls; valid while this handle is alive.</summary>
     internal nint RawHandle => handle;
 
@@ -113,7 +116,8 @@ internal sealed unsafe class NativeImage : SafeHandle
     /// <paramref name="preferEmbeddedPreview"/> selects the fast Preview tier (RAW: embedded JPEG).
     /// </summary>
     public static int Decode(string path, NativePixelFormat format, uint maxWidth, uint maxHeight,
-                             DecodeCancellation? cancellation, out NativeImage? image, bool preferEmbeddedPreview = false)
+                             DecodeCancellation? cancellation, out NativeImage? image, bool preferEmbeddedPreview = false,
+                             NativeDecodeFlags decodeFlags = NativeDecodeFlags.None)
     {
         image = null;
         var options = new NativeDecodeOptions
@@ -126,6 +130,7 @@ internal sealed unsafe class NativeImage : SafeHandle
             PreferEmbeddedPreview = preferEmbeddedPreview ? 1 : 0,
             CancelFlag = cancellation is null ? null : cancellation.FlagPointer,
             SubImageIndex = -1,
+            DecodeFlags = decodeFlags,
         };
         int status = NativeMethods.DecodeFile(path, in options, out nint raw);
         if (status != NativeStatus.Ok || raw == nint.Zero)

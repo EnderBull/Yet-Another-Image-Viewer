@@ -83,6 +83,122 @@ std::optional<std::vector<std::uint8_t>> ReadFileBytes(std::string_view utf8Path
     return bytes;
 }
 
+// ---- container sniffing ------------------------------------------------------------
+
+namespace {
+
+bool BrandIs(const std::uint8_t* p, const char* brand) noexcept {
+    return std::memcmp(p, brand, 4) == 0;
+}
+
+ImageContainer ClassifyIsoBmffBrand(const std::uint8_t* brand) noexcept {
+    if (BrandIs(brand, "avif") || BrandIs(brand, "avis")) {
+        return ImageContainer::Avif;
+    }
+    if (BrandIs(brand, "heic") || BrandIs(brand, "heix") || BrandIs(brand, "hevc") || BrandIs(brand, "hevx") ||
+        BrandIs(brand, "heim") || BrandIs(brand, "heis") || BrandIs(brand, "hevm") || BrandIs(brand, "hevs") ||
+        BrandIs(brand, "mif1") || BrandIs(brand, "msf1") || BrandIs(brand, "mif2") || BrandIs(brand, "jpeg")) {
+        return ImageContainer::Heif;
+    }
+    if (BrandIs(brand, "jxl ")) {
+        return ImageContainer::JpegXl;
+    }
+    return ImageContainer::Unknown;
+}
+
+}  // namespace
+
+ImageContainer SniffImageContainer(const std::uint8_t* d, std::size_t size) noexcept {
+    if (d == nullptr || size < 2) {
+        return ImageContainer::Unknown;
+    }
+    if (d[0] == 0xFF && d[1] == 0x0A) {
+        return ImageContainer::JpegXl;  // naked JPEG XL codestream
+    }
+    if (size >= 3 && d[0] == 0xFF && d[1] == 0xD8 && d[2] == 0xFF) {
+        return ImageContainer::Jpeg;
+    }
+    if (size >= 8 && std::memcmp(d, kPngSignature, 8) == 0) {
+        return ImageContainer::Png;
+    }
+    if (size >= 6 && (std::memcmp(d, "GIF87a", 6) == 0 || std::memcmp(d, "GIF89a", 6) == 0)) {
+        return ImageContainer::Gif;
+    }
+    if (size >= 6 && std::memcmp(d, "8BPS", 4) == 0) {
+        const unsigned version = (static_cast<unsigned>(d[4]) << 8) | d[5];
+        return version == 1 ? ImageContainer::Psd : version == 2 ? ImageContainer::Psb : ImageContainer::Unknown;
+    }
+    if (size >= 9 && std::memcmp(d, "SIMPLE  =", 9) == 0) {
+        return ImageContainer::Fits;
+    }
+    if (size >= 12 && std::memcmp(d, "RIFF", 4) == 0 && std::memcmp(d + 8, "WEBP", 4) == 0) {
+        return ImageContainer::WebP;
+    }
+    if (size >= 4 && d[0] == 'I' && d[1] == 'I' && d[2] == 0xBC) {
+        return ImageContainer::JpegXr;
+    }
+    if (size >= 4 && ((d[0] == 'I' && d[1] == 'I' && (d[2] == 42 || d[2] == 43) && d[3] == 0) ||
+                      (d[0] == 'M' && d[1] == 'M' && d[2] == 0 && (d[3] == 42 || d[3] == 43)))) {
+        return ImageContainer::Tiff;
+    }
+    if (size >= 12 && std::memcmp(d, "\0\0\0\x0CJXL \r\n\x87\n", 12) == 0) {
+        return ImageContainer::JpegXl;  // ISO BMFF signature box
+    }
+    if (size >= 16 && std::memcmp(d + 4, "ftyp", 4) == 0) {
+        // Major brand + compatible brands: AVIF wins over the generic HEIF
+        // structural brands (mif1 / msf1) that AVIF files list as well.
+        const std::uint32_t boxSize = ReadBe32(d);
+        const std::size_t end = std::min<std::size_t>(size, boxSize >= 16 ? boxSize : 16);
+        ImageContainer found = ClassifyIsoBmffBrand(d + 8);
+        for (std::size_t p = 16; p + 4 <= end && found != ImageContainer::Avif; p += 4) {
+            const ImageContainer c = ClassifyIsoBmffBrand(d + p);
+            if (c == ImageContainer::Avif || found == ImageContainer::Unknown) {
+                found = c == ImageContainer::Unknown ? found : c;
+            }
+        }
+        return found;
+    }
+    if (size >= 2 && d[0] == 'B' && d[1] == 'M') {
+        return ImageContainer::Bmp;
+    }
+    if (size >= 4 && d[0] == 0 && d[1] == 0 && (d[2] == 1 || d[2] == 2) && d[3] == 0) {
+        return ImageContainer::Ico;
+    }
+    return ImageContainer::Unknown;
+}
+
+ImageContainer ProbeImageContainer(std::string_view utf8Path) {
+    std::ifstream file(PathFromUtf8(utf8Path), std::ios::binary);
+    if (!file) {
+        return ImageContainer::Unknown;
+    }
+    std::uint8_t head[kSniffBytes] = {};
+    file.read(reinterpret_cast<char*>(head), sizeof(head));
+    const std::streamsize got = file.gcount();
+    return got > 0 ? SniffImageContainer(head, static_cast<std::size_t>(got)) : ImageContainer::Unknown;
+}
+
+const char* ImageContainerName(ImageContainer c) noexcept {
+    switch (c) {
+        case ImageContainer::Jpeg: return "JPEG";
+        case ImageContainer::Png: return "PNG";
+        case ImageContainer::Gif: return "GIF";
+        case ImageContainer::Bmp: return "BMP";
+        case ImageContainer::Tiff: return "TIFF";
+        case ImageContainer::WebP: return "WebP";
+        case ImageContainer::JpegXl: return "JPEG XL";
+        case ImageContainer::Avif: return "AVIF";
+        case ImageContainer::Heif: return "HEIF";
+        case ImageContainer::Fits: return "FITS";
+        case ImageContainer::Psd: return "PSD";
+        case ImageContainer::Psb: return "PSB";
+        case ImageContainer::Ico: return "ICO";
+        case ImageContainer::JpegXr: return "JPEG XR";
+        case ImageContainer::Unknown:
+        default: return "";
+    }
+}
+
 // ---- PNG ------------------------------------------------------------------------
 
 std::optional<PngInfo> ParsePngHeader(const std::uint8_t* data, std::size_t size) noexcept {

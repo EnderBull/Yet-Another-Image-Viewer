@@ -307,6 +307,29 @@ public sealed partial class ImageViewer : UserControl
         RequestRender();
     }
 
+    /// <summary>
+    /// Phase 3B: replaces the pixels of the current picture (same source size) while keeping
+    /// zoom and pan — the FITS Auto-STF / linear toggle. The detail layer of the previous
+    /// rendition is dropped first (and in-flight uploads of it are discarded) so it can never
+    /// cover the new base; the caller hands the full-resolution rendition over through
+    /// <see cref="SetFull"/> afterwards.
+    /// </summary>
+    internal void ReplaceRendition(NativeImage preview)
+    {
+        if (!_hasImage)
+        {
+            return;
+        }
+        _imageGeneration++;
+        _fullWantedRaised = false;
+        _fullLoaded = false;
+        _pendingFull?.Dispose();
+        _pendingFull = null;
+        _fullBitmap = null;
+        ClearDetailLayer();
+        SetPreview(preview);
+    }
+
     /// <summary>Next composited animation frame (replaces the base layer, keeps the view).</summary>
     internal void SetAnimationFrame(NativeImage frame)
     {

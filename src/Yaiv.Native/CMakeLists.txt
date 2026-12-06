@@ -25,6 +25,30 @@ add_library(Yaiv.Native SHARED
     src/render/d3d11_shaders.h
     src/render/d3d11_backend.cpp
     src/Yaiv.Native.rc
+    # Phase 3B: ICC colour management + vcpkg static codecs (each file compiles
+    # to nothing unless its YAIV_HAVE_* macro is defined below) + PSD / PSB.
+    src/color/icc_transform.h
+    src/color/icc_transform.cpp
+    src/codecs/codec_common.h
+    src/codecs/codec_common.cpp
+    src/codecs/jpeg_decoder.h
+    src/codecs/jpeg_decoder.cpp
+    src/codecs/png_decoder.h
+    src/codecs/png_decoder.cpp
+    src/codecs/tiff_decoder.h
+    src/codecs/tiff_decoder.cpp
+    src/codecs/webp_decoder.h
+    src/codecs/webp_decoder.cpp
+    src/codecs/jxl_decoder.h
+    src/codecs/jxl_decoder.cpp
+    src/codecs/avif_decoder.h
+    src/codecs/avif_decoder.cpp
+    src/codecs/heif_decoder.h
+    src/codecs/heif_decoder.cpp
+    src/codecs/fits_decoder.h
+    src/codecs/fits_decoder.cpp
+    src/codecs/psd_native_decoder.h
+    src/codecs/psd_native_decoder.cpp
 )
 
 target_include_directories(Yaiv.Native

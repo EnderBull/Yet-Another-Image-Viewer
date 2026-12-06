@@ -28,7 +28,9 @@
  * player (yaiv_anim_*), ICO sub-images, SVG rasterisation options, HDR
  * promotion, yaiv_image_info.content_peak_nits, yaiv_image_retain and
  * yaiv_image_convert_to_bgra8. yaiv_decode_options grew to 64 bytes (the
- * 32-byte v2 layout is still accepted). */
+ * 32-byte v2 layout is still accepted).
+ * Phase 3B (still v3, binary compatible: no struct changes): YAIV_IMAGE_FITS
+ * and YAIV_DECODE_FITS_LINEAR. */
 #define YAIV_NATIVE_ABI_VERSION 3u
 
 #if defined(YAIV_NATIVE_STATIC)
@@ -168,14 +170,19 @@ enum {
     /* v3 */
     YAIV_IMAGE_VECTOR = 1u << 5,         /* SVG: re-rasterise (vector_scale / region) when zooming */
     YAIV_IMAGE_HIGH_BIT_DEPTH = 1u << 6, /* > 8 bits per channel in the source */
-    YAIV_IMAGE_MULTI_SIZE = 1u << 7      /* several embedded sizes (ICO): yaiv_probe_sub_images */
+    YAIV_IMAGE_MULTI_SIZE = 1u << 7,     /* several embedded sizes (ICO): yaiv_probe_sub_images */
+    /* Phase 3B */
+    YAIV_IMAGE_FITS = 1u << 8            /* astronomical FITS: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
 };
 
 /* yaiv_decode_options.decode_flags (v3) */
 enum {
     /* Keep BGRA8 even for HDR sources (default: HDR sources are returned as
      * RGBA16F linear scRGB with YAIV_IMAGE_HDR so they can be shown in HDR). */
-    YAIV_DECODE_NO_HDR_PROMOTION = 1u << 0
+    YAIV_DECODE_NO_HDR_PROMOTION = 1u << 0,
+    /* Phase 3B: FITS original linear brightness instead of the default
+     * Auto-STF stretch (valid min..max, or 0..1 for normalised float data). */
+    YAIV_DECODE_FITS_LINEAR = 1u << 1
 };
 
 typedef struct yaiv_decode_options {

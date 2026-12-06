@@ -807,14 +807,12 @@ std::optional<std::vector<std::uint8_t>> InlineSvgCssStylesBytes(const std::vect
     if (!rewritten) {
         return std::nullopt;
     }
-    std::vector<std::uint8_t> out;
-    out.reserve(bomLen + rewritten->size());
-    if (bomLen == 3) {
-        out.push_back(0xEF);
-        out.push_back(0xBB);
-        out.push_back(0xBF);
-    }
-    out.insert(out.end(), rewritten->begin(), rewritten->end());
+    // Sized once and filled in place (same bytes as before; avoids a GCC 14
+    // -Wfree-nonheap-object false positive on reserve + push_back + insert).
+    static constexpr std::uint8_t kBom[3] = {0xEF, 0xBB, 0xBF};
+    std::vector<std::uint8_t> out(bomLen + rewritten->size());
+    std::copy(kBom, kBom + bomLen, out.begin());
+    std::copy(rewritten->begin(), rewritten->end(), out.begin() + static_cast<std::ptrdiff_t>(bomLen));
     return out;
 }
 

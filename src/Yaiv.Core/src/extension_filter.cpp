@@ -59,6 +59,22 @@ ExtensionFilter ExtensionFilter::VectorDefaults() {
     return ExtensionFilter{"svg"};
 }
 
+ExtensionFilter ExtensionFilter::ModernDefaults() {
+    return ExtensionFilter{
+        "jxl",                  // JPEG XL
+        "avif",                 // AV1 Image File Format
+        "heic", "heif", "hif",  // HEIF (HEVC / AV1 / JPEG coded); .hif = Fujifilm / Canon HEIF
+    };
+}
+
+ExtensionFilter ExtensionFilter::FitsDefaults() {
+    return ExtensionFilter{"fit", "fits", "fts"};
+}
+
+ExtensionFilter ExtensionFilter::PhotoshopDefaults() {
+    return ExtensionFilter{"psd", "psb"};
+}
+
 void ExtensionFilter::Add(std::string_view extension) {
     if (!extension.empty() && extension.front() == '.') {
         extension.remove_prefix(1);
