@@ -2026,7 +2026,8 @@ public sealed partial class MainWindow : Window
         }
         if (_viewerMode && Viewer.IsGpuRendering)
         {
-            Viewer.SetFrostedStyle(AppConfig.Browse.ToFrostedStyle(), renderImmediately);
+            float modalDim = (_settingsOpen || _deleteDialogOpen) ? 0.54f : 0.0f;
+            Viewer.SetFrostedStyle(AppConfig.Browse.ToFrostedStyle(modalDim), renderImmediately);
         }
     }
 
@@ -2085,10 +2086,13 @@ public sealed partial class MainWindow : Window
         _settingsOpen = true;
         HideFilmstrip();
         UpdateGlassSuppression();
+        ApplyFrostedStyle(renderImmediately: true);
         try
         {
             ReleaseHeldKey();
-            SettingsResult? updated = await SettingsDialog.ShowAsync(root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue);
+            bool gpuCanvas = _viewerMode && Viewer.IsGpuRendering;
+            SettingsResult? updated = await SettingsDialog.ShowAsync(
+                root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue, suppressSmokeLayer: gpuCanvas);
             if (updated is null)
             {
                 return;
@@ -2116,6 +2120,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
+            ApplyFrostedStyle(renderImmediately: true);
             UpdateGlassSuppression();
             if (_viewerMode)
             {
@@ -2708,6 +2713,7 @@ public sealed partial class MainWindow : Window
         _deleteDialogOpen = true;
         HideFilmstrip();
         UpdateGlassSuppression();
+        ApplyFrostedStyle(renderImmediately: true);
         bool confirmed = false;
         try
         {
@@ -2721,6 +2727,10 @@ public sealed partial class MainWindow : Window
                 CloseButtonText = "取消",
                 DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Primary,
             };
+            if (_viewerMode && Viewer.IsGpuRendering)
+            {
+                SettingsDialog.SuppressSmokeLayer(dialog);
+            }
             bool deleteKey = false;
             void ConfirmViaDelete()
             {
@@ -2753,6 +2763,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _deleteDialogOpen = false;
+            ApplyFrostedStyle(renderImmediately: true);
             UpdateGlassSuppression();
         }
         if (confirmed && string.Equals(path, _currentPath, StringComparison.Ordinal) && index == _currentIndex)

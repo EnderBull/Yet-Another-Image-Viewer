@@ -89,6 +89,7 @@ struct FrostedStyle {
     float panelBlur = 1.0f;          // 0..2 blur strength for Dock + Left/Right panels
     float buttonBrightness = 1.0f;   // 0..2 perceptual brightness for the 4 circular buttons
     float panelBrightness = 1.0f;    // 0..2 perceptual brightness for Dock + Left/Right panels
+    float modalDim = 0.0f;           // 0..1 GPU-baked modal backdrop dim (avoids MPO/DWM smoke gamma jump)
 };
 
 struct RenderInput {
@@ -131,7 +132,7 @@ struct alignas(16) RenderConstants {
     float frostedPanelsRect[kMaxFrostedPanels][4];  // cx, cy, halfW, halfH (swap chain pixels)
     float frostedPanelsParam[kMaxFrostedPanels][4]; // cornerRadius, opacity, 0, 0
     float frostedStyle[4];                          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
-    float frostedBrightness[4];                     // buttonBrightness, panelBrightness, 0, 0
+    float frostedBrightness[4];                     // buttonBrightness, panelBrightness, modalDim, 0
 };
 static_assert(sizeof(RenderConstants) == 25 * 16, "RenderConstants is mirrored in HLSL");
 

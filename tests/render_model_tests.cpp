@@ -304,7 +304,7 @@ TEST_CASE("render model: frosted glass panels and separate style packing") {
     in.frostedPanels[0] = {10.0f, 20.0f, 270.0f, 520.0f, 12.0f, 0.9f};
     in.frostedPanels[1] = {50.0f, 50.0f, 92.0f, 92.0f, 40.0f, 1.0f};  // radius clamped to half-edge 21
     in.frostedPanels[2] = {0.0f, 0.0f, 100.0f, 100.0f, 10.0f, 0.0f}; // inactive
-    in.frostedStyle = {0.42f, 1.35f, 0.65f, 2.5f, 0.75f, 2.4f};  // blur & brightness clamped to 2.0
+    in.frostedStyle = {0.42f, 1.35f, 0.65f, 2.5f, 0.75f, 2.4f, 0.52f};  // blur & brightness clamped to 2.0
     const RenderConstants c = BuildRenderConstants(in);
     CHECK_NEAR(c.frostedPanelsRect[0][0], 140.0, 1e-5);
     CHECK_NEAR(c.frostedPanelsRect[0][1], 270.0, 1e-5);
@@ -320,6 +320,7 @@ TEST_CASE("render model: frosted glass panels and separate style packing") {
     CHECK_NEAR(c.frostedStyle[3], 2.0, 1e-5);
     CHECK_NEAR(c.frostedBrightness[0], 0.75, 1e-5);
     CHECK_NEAR(c.frostedBrightness[1], 2.0, 1e-5);
+    CHECK_NEAR(c.frostedBrightness[2], 0.52, 1e-5);
 }
 
 YAIV_TEST_MAIN()

@@ -21,7 +21,7 @@ static_assert(sizeof(yaiv_display_info) == 32, "yaiv_display_info layout is mirr
 static_assert(sizeof(yaiv_rect_f) == 16, "yaiv_rect_f layout is mirrored in C#");
 static_assert(sizeof(yaiv_frosted_circle) == 32, "yaiv_frosted_circle layout is mirrored in C#");
 static_assert(sizeof(yaiv_frosted_panel) == 32, "yaiv_frosted_panel layout is mirrored in C#");
-static_assert(sizeof(yaiv_frosted_style) == 24, "yaiv_frosted_style layout is mirrored in C#");
+static_assert(sizeof(yaiv_frosted_style) == 32, "yaiv_frosted_style layout is mirrored in C#");
 static_assert(sizeof(yaiv_render_params) == 80, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, scale) == 8, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, dark_theme) == 48, "yaiv_render_params layout is mirrored in C#");
@@ -439,7 +439,8 @@ yaiv_status YAIV_CALL yaiv_renderer_set_frosted_style(yaiv_renderer* renderer, c
     }
     if (!std::isfinite(style->button_opacity) || !std::isfinite(style->button_blur) ||
         !std::isfinite(style->panel_opacity) || !std::isfinite(style->panel_blur) ||
-        !std::isfinite(style->button_brightness) || !std::isfinite(style->panel_brightness)) {
+        !std::isfinite(style->button_brightness) || !std::isfinite(style->panel_brightness) ||
+        !std::isfinite(style->modal_dim)) {
         return YAIV_E_INVALID_ARG;
     }
     std::lock_guard lock(renderer->mutex);
@@ -450,6 +451,7 @@ yaiv_status YAIV_CALL yaiv_renderer_set_frosted_style(yaiv_renderer* renderer, c
         std::clamp(style->panel_blur, 0.0f, 2.0f),
         std::clamp(style->button_brightness, 0.0f, 2.0f),
         std::clamp(style->panel_brightness, 0.0f, 2.0f),
+        std::clamp(style->modal_dim, 0.0f, 1.0f),
     };
     return YAIV_OK;
 }

@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
+using Microsoft.UI;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Shapes;
 using Yaiv.App.Interop;
 using Yaiv.App.Settings;
 
@@ -23,7 +26,8 @@ internal sealed record SettingsResult(CacheSettings Cache, BrowseSettings Browse
 internal static partial class SettingsDialog
 {
     public static async Task<SettingsResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, AppSettings current,
-                                                        NativeFrameCache? cache, DispatcherQueue dispatcher)
+                                                        NativeFrameCache? cache, DispatcherQueue dispatcher,
+                                                        bool suppressSmokeLayer = false)
     {
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
@@ -131,6 +135,10 @@ internal static partial class SettingsDialog
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
+        if (suppressSmokeLayer)
+        {
+            SuppressSmokeLayer(dialog);
+        }
 
         cacheSection.Start(dispatcher);
         ContentDialogResult result;
@@ -166,6 +174,46 @@ internal static partial class SettingsDialog
         browse.Normalize();
         var background = (BackgroundMode)Math.Clamp(backgroundBox.SelectedIndex, 0, 3);
         return new SettingsResult(cacheSection.Commit(), browse, background);
+    }
+
+    /// <summary>
+    /// Replaces a ContentDialog's translucent XAML SmokeLayerBackground with a transparent
+    /// hit-blocking brush when our D3D11 FP16 scRGB SwapChainPanel is active behind it,
+    /// avoiding Windows 11's MPO-to-DWM idle gamma shift (3-5s double-dimming bug).
+    /// </summary>
+    internal static void SuppressSmokeLayer(ContentDialog dialog)
+    {
+        var clear = new SolidColorBrush(Colors.Transparent);
+        dialog.Resources["ContentDialogSmokeFill"] = clear;
+        foreach (string key in new[] { "Default", "Dark", "Light" })
+        {
+            if (dialog.Resources.ThemeDictionaries.TryGetValue(key, out object? existing) && existing is ResourceDictionary rd)
+            {
+                rd["ContentDialogSmokeFill"] = clear;
+            }
+            else
+            {
+                var dict = new ResourceDictionary();
+                dict["ContentDialogSmokeFill"] = clear;
+                dialog.Resources.ThemeDictionaries[key] = dict;
+            }
+        }
+        dialog.Opened += (sender, _) => ClearSmokeRectangle(sender);
+    }
+
+    private static void ClearSmokeRectangle(DependencyObject root)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is Rectangle rect && string.Equals(rect.Name, "SmokeLayerBackground", StringComparison.Ordinal))
+            {
+                rect.Fill = new SolidColorBrush(Colors.Transparent);
+                return;
+            }
+            ClearSmokeRectangle(child);
+        }
     }
 
     private static TextBlock SectionHeader(string text, bool first = false)

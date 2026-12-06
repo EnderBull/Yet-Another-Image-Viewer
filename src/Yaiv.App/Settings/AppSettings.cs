@@ -222,7 +222,7 @@ internal sealed class BrowseSettings
 
     public BrowseSettings Clone() => (BrowseSettings)MemberwiseClone();
 
-    public NativeFrostedStyle ToFrostedStyle() => new()
+    public NativeFrostedStyle ToFrostedStyle(float modalDim = 0.0f) => new()
     {
         ButtonOpacity = (float)ButtonGlassOpacity,
         ButtonBlur = (float)ButtonGlassBlur,
@@ -230,6 +230,7 @@ internal sealed class BrowseSettings
         PanelBlur = (float)PanelGlassBlur,
         ButtonBrightness = (float)ButtonGlassBrightness,
         PanelBrightness = (float)PanelGlassBrightness,
+        ModalDim = Math.Clamp(modalDim, 0.0f, 1.0f),
     };
 
     public void Normalize()

@@ -358,7 +358,8 @@ public:
                 const bool dark = constants.peaks[3] > 0.5f;
                 const float srgbLevel = dark ? (0x1C / 255.0f) : (0xF3 / 255.0f);
                 const float bgScale = constants.peaks[2] > 0.0f ? constants.peaks[2] : constants.tone[2];
-                const float linear = core::SrgbToLinear(srgbLevel) * bgScale;
+                const float modalGain = 1.0f - std::clamp(constants.frostedBrightness[2], 0.0f, 1.0f);
+                const float linear = core::SrgbToLinear(srgbLevel) * bgScale * modalGain;
                 clear[0] = linear;
                 clear[1] = linear;
                 clear[2] = linear;

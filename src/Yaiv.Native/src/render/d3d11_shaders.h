@@ -29,7 +29,7 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedPanelsRect[3];  // cx, cy, halfW, halfH (swap chain pixels)
     float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
-    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, 0, 0
+    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, modalDim, 0
 };
 
 cbuffer BlurConstants : register(b1)
@@ -375,13 +375,14 @@ float4 PSMain(VSOut input) : SV_Target
 
     bool insideImage = false;
     float3 baseCol = SampleScene(p, 1.0, true, insideImage);
+    float modalGain = 1.0 - saturate(FrostedBrightness.z);
 
     // Fast path: untouched crisp image or transparent/matte discard.
     [branch] if (panelMask <= 0.001 && btnMask <= 0.001)
     {
         if (!insideImage)
             discard;
-        return float4(baseCol, 1.0);
+        return float4(baseCol * modalGain, 1.0);
     }
 
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
@@ -412,7 +413,7 @@ float4 PSMain(VSOut input) : SV_Target
         col = lerp(col, frosted, panelMask);
     }
 
-    return float4(col, 1.0);
+    return float4(col * modalGain, 1.0);
 }
 )hlsl";
 
