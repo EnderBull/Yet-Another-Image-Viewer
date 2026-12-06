@@ -28,7 +28,7 @@
             <!-- True semi-transparent tint so underlying SwapChainPanel photo colors shine through
                  (WinUI 3 AcrylicBrush cannot sample pixels behind a Direct3D SwapChainPanel). -->
             <Border.Background>
-                <SolidColorBrush Color="#47181A20" />
+                <SolidColorBrush Color="#80181A20" />
             </Border.Background>
 
             <Grid>
