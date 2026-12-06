@@ -24,6 +24,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
@@ -78,7 +79,76 @@ public:
     ComPtr<ID3D11Texture2D> upload;          // one mip, initial data (any thread)
     ComPtr<ID3D11ShaderResourceView> srv;    // final view (mip chain when available)
     std::uint64_t generation = 0;            // device generation it was created on
+    std::uint64_t textureId = 0;             // monotonic unique id for blur cache keying
 };
+
+std::atomic<std::uint64_t> gNextTextureId{1};
+
+struct BlurTarget {
+    ComPtr<ID3D11Texture2D> texture;
+    ComPtr<ID3D11RenderTargetView> rtv;
+    ComPtr<ID3D11ShaderResourceView> srv;
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+
+    void Reset() noexcept {
+        srv.Reset();
+        rtv.Reset();
+        texture.Reset();
+        width = 0;
+        height = 0;
+    }
+};
+
+struct BlurConstantsData {
+    float srcInvW = 0.0f;
+    float srcInvH = 0.0f;
+    float dstInvW = 0.0f;
+    float dstInvH = 0.0f;
+};
+
+struct BlurSceneKey {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    std::uint64_t generation = 0;
+    std::uint64_t layer0Id = 0;
+    std::uint64_t layer1Id = 0;
+    float view[4]{};
+    float image[4]{};
+    float layerRect[2][4]{};
+    float layerParams[2][4]{};
+    float tone[4]{};
+    float peaks[4]{};
+    float bgColorA[4]{};
+    float bgColorB[4]{};
+    float bgParams[4]{};
+    float target[4]{};
+
+    bool operator==(const BlurSceneKey& other) const noexcept {
+        return std::memcmp(this, &other, sizeof(BlurSceneKey)) == 0;
+    }
+};
+
+bool NeedsFrostedBlur(const core::RenderConstants& c) noexcept {
+    const float btnBlur = c.frostedStyle[1];
+    const float panelBlur = c.frostedStyle[3];
+    if (btnBlur > 0.005f) {
+        for (int i = 0; i < 4; ++i) {
+            if (c.frostedCircles[i][2] > 0.5f && c.frostedCircles[i][3] > 0.002f) {
+                return true;
+            }
+        }
+    }
+    if (panelBlur > 0.005f) {
+        for (int i = 0; i < 3; ++i) {
+            if (c.frostedPanelsRect[i][2] > 0.5f && c.frostedPanelsRect[i][3] > 0.5f &&
+                c.frostedPanelsParam[i][1] > 0.002f) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
 
 float SdrWhiteNitsFor(HMONITOR monitor) {
     MONITORINFOEXW info{};
@@ -205,6 +275,7 @@ public:
             return YAIV_OK;  // created on attach with this size
         }
         if (sizeChanged) {
+            ReleaseBlurPyramid();
             rtv_.Reset();
             context_->OMSetRenderTargets(0, nullptr, nullptr);
             context_->Flush();
@@ -246,6 +317,7 @@ public:
             return status;
         }
         gpu->generation = generation;
+        gpu->textureId = gNextTextureId.fetch_add(1, std::memory_order_relaxed);
         texture.gpu = std::move(gpu);
         return YAIV_OK;
     }
@@ -257,6 +329,11 @@ public:
                 return YAIV_OK;  // not attached / sized yet: nothing to present
             }
             ID3D11ShaderResourceView* views[2] = {Prepare(layer0, error), Prepare(layer1, error)};
+            const std::uint64_t layer0Id =
+                (layer0 && layer0->gpu) ? static_cast<const D3D11Texture*>(layer0->gpu.get())->textureId : 0;
+            const std::uint64_t layer1Id =
+                (layer1 && layer1->gpu) ? static_cast<const D3D11Texture*>(layer1->gpu.get())->textureId : 0;
+
             D3D11_MAPPED_SUBRESOURCE mapped{};
             HRESULT hr = context_->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
             if (FAILED(hr)) {
@@ -268,6 +345,8 @@ public:
             }
             std::memcpy(mapped.pData, &constants, sizeof(constants));
             context_->Unmap(constants_.Get(), 0);
+
+            const bool useBlur = NeedsFrostedBlur(constants) && EnsureBlurPyramid(constants, views, layer0Id, layer1Id);
 
             ID3D11RenderTargetView* rtv = rtv_.Get();
             const D3D11_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
@@ -285,8 +364,15 @@ public:
                 clear[2] = linear;
                 clear[3] = 1.0f;
             }
-            ID3D11SamplerState* samplers[2] = {linear_.Get(), point_.Get()};
+            ID3D11SamplerState* samplers[3] = {linear_.Get(), point_.Get(), bilinear_.Get()};
             ID3D11Buffer* cb = constants_.Get();
+            ID3D11ShaderResourceView* mainViews[5] = {
+                views[0],
+                views[1],
+                useBlur ? blurSceneHalf_.srv.Get() : nullptr,
+                useBlur ? blurMid_.srv.Get() : nullptr,
+                useBlur ? blurHigh_.srv.Get() : nullptr,
+            };
             context_->OMSetRenderTargets(1, &rtv, nullptr);
             context_->RSSetViewports(1, &viewport);
             context_->RSSetState(raster_.Get());
@@ -296,12 +382,12 @@ public:
             context_->VSSetShader(vs_.Get(), nullptr, 0);
             context_->PSSetShader(ps_.Get(), nullptr, 0);
             context_->PSSetConstantBuffers(0, 1, &cb);
-            context_->PSSetSamplers(0, 2, samplers);
-            context_->PSSetShaderResources(0, 2, views);
+            context_->PSSetSamplers(0, 3, samplers);
+            context_->PSSetShaderResources(0, 5, mainViews);
             context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
             context_->Draw(3, 0);
-            ID3D11ShaderResourceView* none[2] = {nullptr, nullptr};
-            context_->PSSetShaderResources(0, 2, none);
+            ID3D11ShaderResourceView* none[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
+            context_->PSSetShaderResources(0, 5, none);
 
             // Sync interval 0: the compositor picks the newest frame at the next
             // vblank; the UI thread is never blocked on vsync.
@@ -348,6 +434,7 @@ public:
     }
 
     void Trim() override {
+        ReleaseBlurPyramid();
         if (!context_) {
             return;
         }
@@ -380,7 +467,10 @@ private:
             }
             return true;
         };
-        return compile("VSMain", "vs_4_0", vsBlob_) && compile("PSMain", "ps_4_0", psBlob_);
+        return compile("VSMain", "vs_4_0", vsBlob_) && compile("PSMain", "ps_4_0", psBlob_) &&
+               compile("PSSceneHalf", "ps_4_0", psSceneHalfBlob_) &&
+               compile("PSBlurDown", "ps_4_0", psBlurDownBlob_) &&
+               compile("PSBlurUp", "ps_4_0", psBlurUpBlob_);
     }
 
     bool CreateDeviceObjects(std::string& error) {
@@ -419,9 +509,24 @@ private:
 
         ComPtr<ID3D11VertexShader> vs;
         ComPtr<ID3D11PixelShader> ps;
+        ComPtr<ID3D11PixelShader> psSceneHalf;
+        ComPtr<ID3D11PixelShader> psBlurDown;
+        ComPtr<ID3D11PixelShader> psBlurUp;
         hr = device->CreateVertexShader(vsBlob_->GetBufferPointer(), vsBlob_->GetBufferSize(), nullptr, &vs);
         if (SUCCEEDED(hr)) {
             hr = device->CreatePixelShader(psBlob_->GetBufferPointer(), psBlob_->GetBufferSize(), nullptr, &ps);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = device->CreatePixelShader(psSceneHalfBlob_->GetBufferPointer(), psSceneHalfBlob_->GetBufferSize(), nullptr,
+                                           &psSceneHalf);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = device->CreatePixelShader(psBlurDownBlob_->GetBufferPointer(), psBlurDownBlob_->GetBufferSize(), nullptr,
+                                           &psBlurDown);
+        }
+        if (SUCCEEDED(hr)) {
+            hr = device->CreatePixelShader(psBlurUpBlob_->GetBufferPointer(), psBlurUpBlob_->GetBufferSize(), nullptr,
+                                           &psBlurUp);
         }
         if (FAILED(hr)) {
             error = HrMessage("Create*Shader", hr);
@@ -435,6 +540,11 @@ private:
         cbDesc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         ComPtr<ID3D11Buffer> cb;
         hr = device->CreateBuffer(&cbDesc, nullptr, &cb);
+        ComPtr<ID3D11Buffer> blurCb;
+        if (SUCCEEDED(hr)) {
+            cbDesc.ByteWidth = sizeof(BlurConstantsData);
+            hr = device->CreateBuffer(&cbDesc, nullptr, &blurCb);
+        }
         if (FAILED(hr)) {
             error = HrMessage("CreateBuffer(constants)", hr);
             return false;
@@ -449,11 +559,17 @@ private:
         sd.MaxLOD = D3D11_FLOAT32_MAX;
         ComPtr<ID3D11SamplerState> linear;
         ComPtr<ID3D11SamplerState> point;
+        ComPtr<ID3D11SamplerState> bilinear;
         hr = device->CreateSamplerState(&sd, &linear);
         if (FAILED(hr)) {
             sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
             sd.MaxAnisotropy = 1;
             hr = device->CreateSamplerState(&sd, &linear);
+        }
+        if (SUCCEEDED(hr)) {
+            sd.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+            sd.MaxAnisotropy = 1;
+            hr = device->CreateSamplerState(&sd, &bilinear);
         }
         if (SUCCEEDED(hr)) {
             sd.Filter = D3D11_FILTER_MIN_MAG_MIP_POINT;
@@ -488,8 +604,13 @@ private:
         warp_ = warp;
         vs_ = vs;
         ps_ = ps;
+        psSceneHalf_ = psSceneHalf;
+        psBlurDown_ = psBlurDown;
+        psBlurUp_ = psBlurUp;
         constants_ = cb;
+        blurConstants_ = blurCb;
         linear_ = linear;
+        bilinear_ = bilinear;
         point_ = point;
         raster_ = raster;
         return true;
@@ -646,6 +767,7 @@ private:
                 return nullptr;
             }
             fresh->generation = generation_;
+            fresh->textureId = gNextTextureId.fetch_add(1, std::memory_order_relaxed);
             texture->gpu = fresh;
             gpu = fresh.get();
         }
@@ -682,9 +804,157 @@ private:
         return gpu->srv.Get();
     }
 
+    bool CreateBlurTarget(BlurTarget& target, std::uint32_t w, std::uint32_t h) {
+        w = std::max<std::uint32_t>(w, 1u);
+        h = std::max<std::uint32_t>(h, 1u);
+        if (target.texture && target.width == w && target.height == h) {
+            return true;
+        }
+        target.Reset();
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = w;
+        desc.Height = h;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = kSwapChainFormat;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        if (FAILED(device_->CreateTexture2D(&desc, nullptr, &target.texture)) ||
+            FAILED(device_->CreateRenderTargetView(target.texture.Get(), nullptr, &target.rtv)) ||
+            FAILED(device_->CreateShaderResourceView(target.texture.Get(), nullptr, &target.srv))) {
+            target.Reset();
+            return false;
+        }
+        target.width = w;
+        target.height = h;
+        return true;
+    }
+
+    void ReleaseBlurPyramid() noexcept {
+        blurSceneHalf_.Reset();
+        blurDown1_.Reset();
+        blurDown2_.Reset();
+        blurDown3_.Reset();
+        blurDown4_.Reset();
+        blurMid_.Reset();
+        blurUp3_.Reset();
+        blurUp2_.Reset();
+        blurHigh_.Reset();
+        blurCacheValid_ = false;
+    }
+
+    void RunBlurPass(ID3D11PixelShader* shader, ID3D11ShaderResourceView* const* srvs, UINT srvCount,
+                     std::uint32_t srcW, std::uint32_t srcH, BlurTarget& dst) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        if (SUCCEEDED(context_->Map(blurConstants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+            BlurConstantsData data{};
+            data.srcInvW = 1.0f / static_cast<float>(std::max<std::uint32_t>(srcW, 1u));
+            data.srcInvH = 1.0f / static_cast<float>(std::max<std::uint32_t>(srcH, 1u));
+            data.dstInvW = 1.0f / static_cast<float>(std::max<std::uint32_t>(dst.width, 1u));
+            data.dstInvH = 1.0f / static_cast<float>(std::max<std::uint32_t>(dst.height, 1u));
+            std::memcpy(mapped.pData, &data, sizeof(data));
+            context_->Unmap(blurConstants_.Get(), 0);
+        }
+        ID3D11RenderTargetView* rtv = dst.rtv.Get();
+        const D3D11_VIEWPORT vp{0.0f, 0.0f, static_cast<float>(dst.width), static_cast<float>(dst.height), 0.0f, 1.0f};
+        context_->OMSetRenderTargets(1, &rtv, nullptr);
+        context_->RSSetViewports(1, &vp);
+        context_->PSSetShader(shader, nullptr, 0);
+        context_->PSSetShaderResources(0, srvCount, srvs);
+        context_->Draw(3, 0);
+        ID3D11ShaderResourceView* clearSrvs[3] = {nullptr, nullptr, nullptr};
+        context_->PSSetShaderResources(0, srvCount, clearSrvs);
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+    }
+
+    bool EnsureBlurPyramid(const core::RenderConstants& constants, ID3D11ShaderResourceView* views[2],
+                           std::uint64_t layer0Id, std::uint64_t layer1Id) {
+        if (!psSceneHalf_ || !psBlurDown_ || !psBlurUp_ || !blurConstants_ || !bilinear_ || width_ < 2 || height_ < 2) {
+            return false;
+        }
+        const std::uint32_t w2 = std::max<std::uint32_t>(width_ / 2, 1u);
+        const std::uint32_t h2 = std::max<std::uint32_t>(height_ / 2, 1u);
+        const std::uint32_t w4 = std::max<std::uint32_t>(w2 / 2, 1u);
+        const std::uint32_t h4 = std::max<std::uint32_t>(h2 / 2, 1u);
+        const std::uint32_t w8 = std::max<std::uint32_t>(w4 / 2, 1u);
+        const std::uint32_t h8 = std::max<std::uint32_t>(h4 / 2, 1u);
+        const std::uint32_t w16 = std::max<std::uint32_t>(w8 / 2, 1u);
+        const std::uint32_t h16 = std::max<std::uint32_t>(h8 / 2, 1u);
+        const std::uint32_t w32 = std::max<std::uint32_t>(w16 / 2, 1u);
+        const std::uint32_t h32 = std::max<std::uint32_t>(h16 / 2, 1u);
+
+        if (!CreateBlurTarget(blurSceneHalf_, w2, h2) || !CreateBlurTarget(blurDown1_, w4, h4) ||
+            !CreateBlurTarget(blurDown2_, w8, h8) || !CreateBlurTarget(blurDown3_, w16, h16) ||
+            !CreateBlurTarget(blurDown4_, w32, h32) || !CreateBlurTarget(blurMid_, w4, h4) ||
+            !CreateBlurTarget(blurUp3_, w16, h16) || !CreateBlurTarget(blurUp2_, w8, h8) ||
+            !CreateBlurTarget(blurHigh_, w4, h4)) {
+            ReleaseBlurPyramid();
+            return false;
+        }
+
+        BlurSceneKey key{};
+        key.width = width_;
+        key.height = height_;
+        key.generation = generation_;
+        key.layer0Id = layer0Id;
+        key.layer1Id = layer1Id;
+        std::memcpy(key.view, constants.view, sizeof(key.view));
+        std::memcpy(key.image, constants.image, sizeof(key.image));
+        std::memcpy(key.layerRect, constants.layerRect, sizeof(key.layerRect));
+        std::memcpy(key.layerParams, constants.layerParams, sizeof(key.layerParams));
+        std::memcpy(key.tone, constants.tone, sizeof(key.tone));
+        std::memcpy(key.peaks, constants.peaks, sizeof(key.peaks));
+        std::memcpy(key.bgColorA, constants.bgColorA, sizeof(key.bgColorA));
+        std::memcpy(key.bgColorB, constants.bgColorB, sizeof(key.bgColorB));
+        std::memcpy(key.bgParams, constants.bgParams, sizeof(key.bgParams));
+        std::memcpy(key.target, constants.target, sizeof(key.target));
+
+        if (blurCacheValid_ && key == lastBlurKey_) {
+            return true;  // Static scene during panel/dock/button animations: zero blur passes!
+        }
+
+        ID3D11SamplerState* samplers[3] = {linear_.Get(), point_.Get(), bilinear_.Get()};
+        ID3D11Buffer* cbs[2] = {constants_.Get(), blurConstants_.Get()};
+        context_->RSSetState(raster_.Get());
+        context_->IASetInputLayout(nullptr);
+        context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context_->VSSetShader(vs_.Get(), nullptr, 0);
+        context_->PSSetConstantBuffers(0, 2, cbs);
+        context_->PSSetSamplers(0, 3, samplers);
+        context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
+
+        // Pass 0: render pre-filtered 1/2-res scene with HDR soft-cap.
+        ID3D11ShaderResourceView* sceneSrvs[3] = {views[0], views[1], nullptr};
+        RunBlurPass(psSceneHalf_.Get(), sceneSrvs, 3, width_, height_, blurSceneHalf_);
+
+        // Downsample pyramid: 1/2 -> 1/4 -> 1/8 -> 1/16 -> 1/32.
+        auto blurPass = [&](ID3D11PixelShader* ps, BlurTarget& src, BlurTarget& dst) {
+            ID3D11ShaderResourceView* srvs[3] = {nullptr, nullptr, src.srv.Get()};
+            RunBlurPass(ps, srvs, 3, src.width, src.height, dst);
+        };
+        blurPass(psBlurDown_.Get(), blurSceneHalf_, blurDown1_);
+        blurPass(psBlurDown_.Get(), blurDown1_, blurDown2_);
+        blurPass(psBlurDown_.Get(), blurDown2_, blurDown3_);
+        blurPass(psBlurDown_.Get(), blurDown3_, blurDown4_);
+
+        // Mid frosted level (~14px silky blur): 1/8 -> 1/4.
+        blurPass(psBlurUp_.Get(), blurDown2_, blurMid_);
+
+        // Deep frosted level (~38px velvety macOS/Win11 acrylic blur): 1/32 -> 1/16 -> 1/8 -> 1/4.
+        blurPass(psBlurUp_.Get(), blurDown4_, blurUp3_);
+        blurPass(psBlurUp_.Get(), blurUp3_, blurUp2_);
+        blurPass(psBlurUp_.Get(), blurUp2_, blurHigh_);
+
+        lastBlurKey_ = key;
+        blurCacheValid_ = true;
+        return true;
+    }
+
     bool Recover(std::string& error) {
         ++resets_;
         ::OutputDebugStringA("D3D11 renderer: device lost, recreating\n");
+        ReleaseBlurPyramid();
         rtv_.Reset();
         swapChain_.Reset();
         if (context_) {
@@ -693,8 +963,13 @@ private:
         context_.Reset();
         vs_.Reset();
         ps_.Reset();
+        psSceneHalf_.Reset();
+        psBlurDown_.Reset();
+        psBlurUp_.Reset();
         constants_.Reset();
+        blurConstants_.Reset();
         linear_.Reset();
+        bilinear_.Reset();
         point_.Reset();
         raster_.Reset();
         {
@@ -753,12 +1028,33 @@ private:
     std::uint32_t resets_ = 0;
     ComPtr<ID3DBlob> vsBlob_;
     ComPtr<ID3DBlob> psBlob_;
+    ComPtr<ID3DBlob> psSceneHalfBlob_;
+    ComPtr<ID3DBlob> psBlurDownBlob_;
+    ComPtr<ID3DBlob> psBlurUpBlob_;
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;
+    ComPtr<ID3D11PixelShader> psSceneHalf_;
+    ComPtr<ID3D11PixelShader> psBlurDown_;
+    ComPtr<ID3D11PixelShader> psBlurUp_;
     ComPtr<ID3D11Buffer> constants_;
+    ComPtr<ID3D11Buffer> blurConstants_;
     ComPtr<ID3D11SamplerState> linear_;
+    ComPtr<ID3D11SamplerState> bilinear_;
     ComPtr<ID3D11SamplerState> point_;
     ComPtr<ID3D11RasterizerState> raster_;
+
+    // Dual Kawase frosted-glass blur pyramid + static-scene cache (UI thread).
+    BlurTarget blurSceneHalf_;
+    BlurTarget blurDown1_;
+    BlurTarget blurDown2_;
+    BlurTarget blurDown3_;
+    BlurTarget blurDown4_;
+    BlurTarget blurMid_;
+    BlurTarget blurUp3_;
+    BlurTarget blurUp2_;
+    BlurTarget blurHigh_;
+    BlurSceneKey lastBlurKey_{};
+    bool blurCacheValid_ = false;
 
     // Swap chain / panel (UI thread).
     ComPtr<ISwapChainPanelNativeWinUI3> panelNative_;

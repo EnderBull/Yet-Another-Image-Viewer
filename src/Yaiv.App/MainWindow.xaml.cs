@@ -129,6 +129,7 @@ public sealed partial class MainWindow : Window
     private string? _shownMetadataPath;
     private NativeImage? _infoImage;          // retained picture for the histogram (drawer open only)
     private int _infoImageSequence = -1;
+    private int _infoRenderedSequence = -1;
     private int _infoRequest;
     private bool _shownIsEmbeddedPreview;
 
@@ -164,6 +165,8 @@ public sealed partial class MainWindow : Window
 
         RootGrid.PreviewKeyDown += OnPreviewKeyDown;
         RootGrid.PreviewKeyUp += OnPreviewKeyUp;
+        RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnRootPointerPressed), handledEventsToo: true);
+        RootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnRootPointerWheelChanged), handledEventsToo: true);
         RootGrid.DragOver += OnDragOver;
         RootGrid.DragLeave += (_, _) => DropOverlay.Opacity = 0;
         RootGrid.Drop += OnDrop;
@@ -204,6 +207,7 @@ public sealed partial class MainWindow : Window
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
                 ReleaseHeldKey();  // a key-up may never arrive while another window has focus
+                _tree?.StopAutoScroll();
             }
         };
 
@@ -1112,6 +1116,12 @@ public sealed partial class MainWindow : Window
                 return;  // (FITS: the stretch toggle supplies its own full-resolution rendition)
             }
             Viewer.SetFull(frame.Image!);
+            _infoRenderedSequence = -1;
+            if (_infoOpen)
+            {
+                KeepInfoImage(frame.Image);
+                RefreshInfoDrawer();
+            }
         }
     }
 
@@ -1214,6 +1224,12 @@ public sealed partial class MainWindow : Window
                 UndoDelete();
                 e.Handled = true;
             }
+            return;
+        }
+        if (_tree?.IsAutoScrollLatched == true)
+        {
+            _tree.StopAutoScroll();
+            e.Handled = true;
             return;
         }
         if (e.Key == VirtualKey.Escape && (_infoOpen || _treeOpen))
@@ -1332,6 +1348,7 @@ public sealed partial class MainWindow : Window
         _icoSizes = Array.Empty<NativeSubImage>();
         _imageIsFits = image?.IsFits ?? false;
         _shownIsEmbeddedPreview = image?.IsEmbeddedPreview ?? false;
+        _infoRenderedSequence = -1;
         if (!playback)
         {
             KeepInfoImage(image);
@@ -1901,6 +1918,24 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        if (_tree?.IsAutoScrollLatched == true)
+        {
+            _tree.StopAutoScroll();
+            e.Handled = true;
+        }
+    }
+
+    private void OnRootPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if (_tree?.IsAutoScrollLatched == true)
+        {
+            _tree.StopAutoScroll();
+            e.Handled = true;
+        }
+    }
+
     // ================================================================== floating liquid glass proximity
 
     private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e)
@@ -2326,7 +2361,10 @@ public sealed partial class MainWindow : Window
         _info?.SetOpen(open);
         if (open)
         {
-            RefreshInfoDrawer();
+            if (!_viewerMode || _currentPath is null || _infoRenderedSequence != _shownSequence)
+            {
+                RefreshInfoDrawer();
+            }
         }
         else
         {
@@ -2364,9 +2402,11 @@ public sealed partial class MainWindow : Window
             return;
         }
         int request = ++_infoRequest;
+        int targetSequence = _shownSequence;
         string? path = _currentPath;
         if (!_viewerMode || path is null || !Viewer.HasImage)
         {
+            _infoRenderedSequence = -1;
             _info.ShowEmpty("尚未打开图片");
             return;
         }
@@ -2435,6 +2475,10 @@ public sealed partial class MainWindow : Window
         }
         _info.ShowModel(model);
         _info.SetHistogram(histogram, histogram is null ? "无法计算直方图" : null);
+        if (targetSequence == _shownSequence)
+        {
+            _infoRenderedSequence = targetSequence;
+        }
     }
 
     // ================================================================== Phase 4: filmstrip
@@ -2783,6 +2827,7 @@ public sealed partial class MainWindow : Window
         _currentIndex = -1;
         _shownIndex = -1;
         _currentPath = null;
+        _infoRenderedSequence = -1;
         _sequence++;
         _viewerMode = false;
         Viewer.Clear();

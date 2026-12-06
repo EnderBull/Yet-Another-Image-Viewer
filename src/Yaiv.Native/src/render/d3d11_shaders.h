@@ -31,10 +31,19 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
 };
 
+cbuffer BlurConstants : register(b1)
+{
+    float4 BlurTexel; // srcInvW, srcInvH, dstInvW, dstInvH
+};
+
 Texture2D<float4> Layer0 : register(t0);
 Texture2D<float4> Layer1 : register(t1);
+Texture2D<float4> BlurLow : register(t2);  // Kawase source during blur passes; 1/2-res soft scene in PSMain
+Texture2D<float4> BlurMid : register(t3);  // 1/4-res Dual Kawase mid blur (~14px)
+Texture2D<float4> BlurHigh : register(t4); // 1/4-res Dual Kawase deep blur (~38px, silky frosted glass)
 SamplerState LinearClamp : register(s0);
 SamplerState PointClamp : register(s1);
+SamplerState BilinearClamp : register(s2);
 
 struct VSOut
 {
@@ -111,7 +120,7 @@ float3 CanvasClearColor(float bgScale)
     return SrgbToLinear(float3(srgb, srgb, srgb)) * bgScale;
 }
 
-float3 SampleScene(float2 p, float mipBoost, bool allowNearest, out bool insideImage)
+float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAniso, out bool insideImage)
 {
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
     if (View.w == 0.0 || !(View.x > 0.0))
@@ -139,16 +148,24 @@ float3 SampleScene(float2 p, float mipBoost, bool allowNearest, out bool insideI
     {
         float2 dx = float2(LayerRect[1].z * invScale, 0.0);
         float2 dy = float2(0.0, LayerRect[1].w * invScale);
-        s = (allowNearest && LayerParams[1].y != 0.0) ? Layer1.SampleGrad(PointClamp, uv1, dx, dy)
-                                                      : Layer1.SampleGrad(LinearClamp, uv1, dx, dy);
+        if (allowNearest && LayerParams[1].y != 0.0)
+            s = Layer1.SampleGrad(PointClamp, uv1, dx, dy);
+        else if (useAniso)
+            s = Layer1.SampleGrad(LinearClamp, uv1, dx, dy);
+        else
+            s = Layer1.SampleGrad(BilinearClamp, uv1, dx, dy);
         encoding = LayerParams[1].z;
     }
     else if (in0)
     {
         float2 dx = float2(LayerRect[0].z * invScale, 0.0);
         float2 dy = float2(0.0, LayerRect[0].w * invScale);
-        s = (allowNearest && LayerParams[0].y != 0.0) ? Layer0.SampleGrad(PointClamp, uv0, dx, dy)
-                                                      : Layer0.SampleGrad(LinearClamp, uv0, dx, dy);
+        if (allowNearest && LayerParams[0].y != 0.0)
+            s = Layer0.SampleGrad(PointClamp, uv0, dx, dy);
+        else if (useAniso)
+            s = Layer0.SampleGrad(LinearClamp, uv0, dx, dy);
+        else
+            s = Layer0.SampleGrad(BilinearClamp, uv0, dx, dy);
         encoding = LayerParams[0].z;
     }
 
@@ -180,36 +197,9 @@ float3 SampleScene(float2 p, float mipBoost, bool allowNearest, out bool insideI
     return outc + bg * bgScale * (1.0 - a);
 }
 
-// 17-tap dual-ring Gaussian disk blur + GPU mip pre-filtering for silky frosted glass.
-float3 BlurBackdrop(float2 p, float blurRadiusPx, float blurStrength)
+float3 SampleScene(float2 p, float mipBoost, bool allowNearest, out bool insideImage)
 {
-    bool dummy = false;
-    float mipInner = lerp(1.0, 5.0, saturate(blurStrength));
-    float mipOuter = lerp(1.0, 6.2, saturate(blurStrength));
-    float3 acc = SampleScene(p, mipInner, false, dummy) * 0.14;
-    float wSum = 0.14;
-
-    // Inner ring (6 taps at 0.48 * R)
-    const float r1 = blurRadiusPx * 0.48;
-    [unroll] for (int i = 0; i < 6; ++i)
-    {
-        float ang = (float)i * 1.04719755; // pi / 3
-        float2 ofs = float2(cos(ang), sin(ang)) * r1;
-        acc += SampleScene(p + ofs, mipInner, false, dummy) * 0.085;
-        wSum += 0.085;
-    }
-
-    // Outer ring (10 taps at 1.0 * R, half-step phase shifted)
-    const float r2 = blurRadiusPx;
-    [unroll] for (int j = 0; j < 10; ++j)
-    {
-        float ang = ((float)j + 0.5) * 0.62831853; // pi / 5
-        float2 ofs = float2(cos(ang), sin(ang)) * r2;
-        acc += SampleScene(p + ofs, mipOuter, false, dummy) * 0.035;
-        wSum += 0.035;
-    }
-
-    return acc / wSum;
+    return SampleSceneImpl(p, mipBoost, allowNearest, true, insideImage);
 }
 
 float SdRoundedBox(float2 p, float2 halfSize, float radius)
@@ -221,7 +211,7 @@ float SdRoundedBox(float2 p, float2 halfSize, float radius)
 float3 SoftCapHdrFrost(float3 col, float bgScale)
 {
     float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
-    float softCap = 1.5 * bgScale;
+    float softCap = 1.45 * bgScale;
     if (lum > softCap && lum > 0.0)
     {
         float excess = (lum - softCap) / max(bgScale, 0.001);
@@ -229,6 +219,93 @@ float3 SoftCapHdrFrost(float3 col, float bgScale)
         col *= compressed / lum;
     }
     return col;
+}
+
+// Pass 0 of the frosted-glass pyramid: render 1/2-res pre-filtered scene with HDR soft-cap.
+float4 PSSceneHalf(VSOut input) : SV_Target
+{
+    float2 uv = input.pos.xy * BlurTexel.zw;
+    float2 p = uv * Target.xy;
+    bool dummy = false;
+    float3 c0 = SampleSceneImpl(p + float2(-0.5, -0.5), 1.8, false, false, dummy);
+    float3 c1 = SampleSceneImpl(p + float2( 0.5, -0.5), 1.8, false, false, dummy);
+    float3 c2 = SampleSceneImpl(p + float2(-0.5,  0.5), 1.8, false, false, dummy);
+    float3 c3 = SampleSceneImpl(p + float2( 0.5,  0.5), 1.8, false, false, dummy);
+    float3 avg = (c0 + c1 + c2 + c3) * 0.25;
+    float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
+    return float4(SoftCapHdrFrost(avg, bgScale), 1.0);
+}
+
+// Dual Kawase 5-tap isotropic downsample tent filter.
+float4 PSBlurDown(VSOut input) : SV_Target
+{
+    float2 uv = input.pos.xy * BlurTexel.zw;
+    float2 hp = BlurTexel.xy * 0.5;
+    float3 sum = BlurLow.SampleLevel(BilinearClamp, uv, 0).rgb * 4.0;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv - hp, 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + hp, 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2(hp.x, -hp.y), 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2(-hp.x, hp.y), 0).rgb;
+    return float4(sum * 0.125, 1.0);
+}
+
+// Dual Kawase 8-tap isotropic upsample tent filter (silky, zero blockiness/ghosting).
+float4 PSBlurUp(VSOut input) : SV_Target
+{
+    float2 uv = input.pos.xy * BlurTexel.zw;
+    float2 hp = BlurTexel.xy * 0.5;
+    float3 sum = float3(0.0, 0.0, 0.0);
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2(-hp.x * 2.0, 0.0), 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2(-hp.x,  hp.y), 0).rgb * 2.0;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2( 0.0,  hp.y * 2.0), 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2( hp.x,  hp.y), 0).rgb * 2.0;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2( hp.x * 2.0, 0.0), 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2( hp.x, -hp.y), 0).rgb * 2.0;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2( 0.0, -hp.y * 2.0), 0).rgb;
+    sum += BlurLow.SampleLevel(BilinearClamp, uv + float2(-hp.x, -hp.y), 0).rgb * 2.0;
+    return float4(sum / 12.0, 1.0);
+}
+
+// Continuous O(1) backdrop lookup across 0%..200% blur strength using the Dual Kawase pyramid.
+float3 SampleFrostedBackdrop(float2 p, float3 baseCol, float strength, float bgScale)
+{
+    if (strength <= 0.005)
+        return SoftCapHdrFrost(baseCol, bgScale);
+
+    float2 uv = p * Target.zw;
+    if (strength <= 0.25)
+    {
+        float3 low = BlurLow.SampleLevel(BilinearClamp, uv, 0).rgb;
+        return lerp(SoftCapHdrFrost(baseCol, bgScale), low, saturate(strength / 0.25));
+    }
+    if (strength <= 0.60)
+    {
+        float3 low = BlurLow.SampleLevel(BilinearClamp, uv, 0).rgb;
+        float3 mid = BlurMid.SampleLevel(BilinearClamp, uv, 0).rgb;
+        return lerp(low, mid, saturate((strength - 0.25) / 0.35));
+    }
+    if (strength <= 1.00)
+    {
+        float3 mid = BlurMid.SampleLevel(BilinearClamp, uv, 0).rgb;
+        float3 high = BlurHigh.SampleLevel(BilinearClamp, uv, 0).rgb;
+        return lerp(mid, high, saturate((strength - 0.60) / 0.40));
+    }
+    // 100%..200%: ultra-creamy widen on already band-limited BlurHigh (zero block artifacts).
+    float extra = saturate(strength - 1.0);
+    float2 stepUv = Target.zw * (extra * 16.0);
+    float3 acc = BlurHigh.SampleLevel(BilinearClamp, uv, 0).rgb * 0.28;
+    acc += BlurHigh.SampleLevel(BilinearClamp, uv + float2( stepUv.x,  stepUv.y), 0).rgb * 0.18;
+    acc += BlurHigh.SampleLevel(BilinearClamp, uv + float2(-stepUv.x,  stepUv.y), 0).rgb * 0.18;
+    acc += BlurHigh.SampleLevel(BilinearClamp, uv + float2( stepUv.x, -stepUv.y), 0).rgb * 0.18;
+    acc += BlurHigh.SampleLevel(BilinearClamp, uv + float2(-stepUv.x, -stepUv.y), 0).rgb * 0.18;
+    return acc;
+}
+
+// Subtle acrylic micro-grain prevents 8-bit banding on smooth dark glass gradients.
+float FrostedGrain(float2 p)
+{
+    float n = frac(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453);
+    return (n - 0.5) * 0.0045;
 }
 
 float4 PSMain(VSOut input) : SV_Target
@@ -257,7 +334,6 @@ float4 PSMain(VSOut input) : SV_Target
     // 2. Check the 4 floating frosted-glass circular buttons.
     float btnMask = 0.0;
     float btnHover = 0.0;
-    float btnRadius = 0.0;
     float hoverArr[4] = { FrostedHover.x, FrostedHover.y, FrostedHover.z, FrostedHover.w };
     [unroll] for (int k = 0; k < 4; ++k)
     {
@@ -270,7 +346,6 @@ float4 PSMain(VSOut input) : SV_Target
             {
                 btnMask = m;
                 btnHover = hoverArr[k];
-                btnRadius = fc.z;
             }
         }
     }
@@ -292,10 +367,7 @@ float4 PSMain(VSOut input) : SV_Target
     // Layer A: floating buttons (shared buttonOpacity & buttonBlur)
     [branch] if (btnMask > 0.001 && panelMask < 0.999)
     {
-        float bStr = FrostedStyle.y;
-        float blurR = clamp(btnRadius * 0.62, 12.0, 28.0) * bStr;
-        float3 blurred = blurR >= 0.5 ? BlurBackdrop(p, blurR, bStr) : baseCol;
-        blurred = SoftCapHdrFrost(blurred, bgScale);
+        float3 blurred = SampleFrostedBackdrop(p, baseCol, FrostedStyle.y, bgScale);
         float3 tint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale; // #181A20
         float3 frosted = lerp(blurred, tint, FrostedStyle.x);
         frosted += SrgbToLinear(float3(0.16, 0.16, 0.16)) * bgScale * (0.28 * btnHover);
@@ -305,14 +377,12 @@ float4 PSMain(VSOut input) : SV_Target
     // Layer B: Dock & Left/Right panels (shared panelOpacity & panelBlur, theme-aware tint)
     [branch] if (panelMask > 0.001)
     {
-        float pStr = FrostedStyle.w;
-        float blurR = 24.0 * pStr;
-        float3 blurred = blurR >= 0.5 ? BlurBackdrop(p, blurR, pStr) : col;
-        blurred = SoftCapHdrFrost(blurred, bgScale);
+        float3 blurred = SampleFrostedBackdrop(p, col, FrostedStyle.w, bgScale);
         float3 darkTint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale;  // #181A20
         float3 lightTint = SrgbToLinear(float3(0.957, 0.961, 0.973)) * bgScale; // #F4F5F8
         float3 tint = Peaks.w > 0.5 ? darkTint : lightTint;
         float3 frosted = lerp(blurred, tint, FrostedStyle.z);
+        frosted = max(frosted + FrostedGrain(p) * bgScale, 0.0);
         // Crisp 1 px hairline rim matching Win11 frosted acrylic surfaces.
         float3 rim = Peaks.w > 0.5 ? SrgbToLinear(float3(0.32, 0.34, 0.38)) * bgScale
                                    : SrgbToLinear(float3(0.75, 0.77, 0.80)) * bgScale;

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Windows.Foundation;
 using Yaiv.App.Interop;
@@ -9,8 +12,9 @@ namespace Yaiv.App.Controls;
 
 /// <summary>
 /// Drives a silky, nonlinear 60/120 fps morph between a 42×42 circular floating icon button
-/// and a full side drawer panel (left folder tree or right info drawer), keeping the XAML
-/// clip / content bloom and the D3D11 GPU frosted rounded-rectangle 1:1 frame-locked.
+/// and a full side drawer panel (left folder tree or right info drawer), keeping the GPU
+/// Composition rounded-rect clip / content bloom and the D3D11 GPU frosted rounded-rectangle
+/// 1:1 frame-locked with zero per-frame XAML layout passes.
 /// </summary>
 internal sealed class PanelMorphController
 {
@@ -18,16 +22,18 @@ internal sealed class PanelMorphController
     private const double ButtonMarginX = 16.0;
     private const double ButtonMarginY = 12.0;
     private const double PanelCornerRadius = 10.0;
-    private const double OpenDurationSec = 0.30;
-    private const double CloseDurationSec = 0.24;
+    private const double OpenDurationSec = 0.28;
+    private const double CloseDurationSec = 0.22;
 
     private readonly FrameworkElement _host;
     private readonly Border _backdrop;
     private readonly UIElement _content;
     private readonly bool _anchorRight;
     private readonly Action _onVisualChanged;
-    private readonly RectangleGeometry _clip = new();
-    private readonly ScaleTransform _contentScale = new();
+
+    private readonly Visual _hostVisual;
+    private readonly Visual _contentVisual;
+    private readonly CompositionRoundedRectangleGeometry _clipGeometry;
 
     private bool _targetOpen;
     private double _rawT;          // linear 0..1 clock
@@ -54,9 +60,20 @@ internal sealed class PanelMorphController
         _anchorRight = anchorRight;
         _onVisualChanged = onVisualChanged;
 
-        _content.Clip = _clip;
-        _content.RenderTransform = _contentScale;
-        _content.Opacity = 0;
+        _hostVisual = ElementCompositionPreview.GetElementVisual(_host);
+        _contentVisual = ElementCompositionPreview.GetElementVisual(_content);
+        Compositor compositor = _hostVisual.Compositor;
+        _clipGeometry = compositor.CreateRoundedRectangleGeometry();
+        _hostVisual.Clip = compositor.CreateGeometricClip(_clipGeometry);
+        _hostVisual.Opacity = 0f;
+        _contentVisual.Opacity = 0f;
+
+        // Stretch backdrop once so fallback mode never mutates Width/Height/Margin per frame.
+        _backdrop.HorizontalAlignment = HorizontalAlignment.Stretch;
+        _backdrop.VerticalAlignment = VerticalAlignment.Stretch;
+        _backdrop.Width = double.NaN;
+        _backdrop.Height = double.NaN;
+        _backdrop.Margin = new Thickness(0);
 
         _host.SizeChanged += (_, _) => ApplyGeometry();
         _host.ActualThemeChanged += (_, _) => UpdateBackdropBrush();
@@ -121,14 +138,17 @@ internal sealed class PanelMorphController
         try
         {
             GeneralTransform xf = _host.TransformToVisual(target);
-            Point tl = xf.TransformPoint(new Point(_curLeft, _curTop));
-            Point br = xf.TransformPoint(new Point(_curRight, _curBottom));
+            Point origin = xf.TransformPoint(new Point(0, 0));
+            double tlX = origin.X + _curLeft;
+            double tlY = origin.Y + _curTop;
+            double brX = origin.X + _curRight;
+            double brY = origin.Y + _curBottom;
             panel = new NativeFrostedPanel
             {
-                Left = (float)(tl.X * scaleX),
-                Top = (float)(tl.Y * scaleY),
-                Right = (float)(br.X * scaleX),
-                Bottom = (float)(br.Y * scaleY),
+                Left = (float)(tlX * scaleX),
+                Top = (float)(tlY * scaleY),
+                Right = (float)(brX * scaleX),
+                Bottom = (float)(brY * scaleY),
                 CornerRadius = (float)(_curRadius * scaleX),
                 Opacity = (float)_curAlpha,
             };
@@ -162,10 +182,17 @@ internal sealed class PanelMorphController
 
     private void OnRendering(object? sender, object e)
     {
+        // Wait for initial layout before consuming animation time (prevents first-open jump).
+        if (_host.ActualWidth <= 0 || _host.ActualHeight <= 0)
+        {
+            _lastTick = TimeSpan.Zero;
+            return;
+        }
+
         TimeSpan now = e is RenderingEventArgs args ? args.RenderingTime : TimeSpan.Zero;
-        double dt = _lastTick == TimeSpan.Zero ? 1.0 / 60.0 : (now - _lastTick).TotalSeconds;
+        double dt = _lastTick == TimeSpan.Zero ? 1.0 / 120.0 : (now - _lastTick).TotalSeconds;
         _lastTick = now;
-        dt = Math.Clamp(dt, 0.001, 0.05);
+        dt = Math.Clamp(dt, 0.001, 0.034);
 
         if (_targetOpen)
         {
@@ -199,8 +226,8 @@ internal sealed class PanelMorphController
         if (hostW <= 0 || hostH <= 0)
         {
             _curAlpha = 0;
-            _backdrop.Opacity = 0;
-            _content.Opacity = 0;
+            _hostVisual.Opacity = 0f;
+            _contentVisual.Opacity = 0f;
             return;
         }
 
@@ -217,40 +244,38 @@ internal sealed class PanelMorphController
         _curRadius = Lerp(ButtonSize * 0.5, PanelCornerRadius, t);
         _curAlpha = SmoothStep(0.0, 0.14, _rawT);
 
-        double curW = Math.Max(1.0, _curRight - _curLeft);
-        double curH = Math.Max(1.0, _curBottom - _curTop);
+        float curW = (float)Math.Max(1.0, _curRight - _curLeft);
+        float curH = (float)Math.Max(1.0, _curBottom - _curTop);
+        float radius = (float)_curRadius;
 
-        _backdrop.Width = curW;
-        _backdrop.Height = curH;
-        _backdrop.Margin = new Thickness(_curLeft, _curTop, 0, 0);
-        _backdrop.CornerRadius = new CornerRadius(_curRadius);
-        _backdrop.Opacity = _curAlpha;
-
-        _clip.Rect = new Rect(_curLeft, _curTop, curW, curH);
+        // Pure GPU Composition clip & opacity: zero XAML Measure/Arrange invalidation!
+        _clipGeometry.Offset = new Vector2((float)_curLeft, (float)_curTop);
+        _clipGeometry.Size = new Vector2(curW, curH);
+        _clipGeometry.CornerRadius = new Vector2(radius, radius);
+        _hostVisual.Opacity = (float)_curAlpha;
 
         // Bloom content in once the circle opens; fade it out cleanly first while collapsing.
         double contentAlpha = _targetOpen
-            ? SmoothStep(0.18, 0.72, t)
-            : SmoothStep(0.35, 0.88, t);
-        _content.Opacity = contentAlpha;
+            ? SmoothStep(0.16, 0.68, t)
+            : SmoothStep(0.32, 0.86, t);
+        _contentVisual.Opacity = (float)contentAlpha;
 
-        double scale = 0.92 + 0.08 * t;
-        _contentScale.CenterX = (btnLeft + btnRight) * 0.5;
-        _contentScale.CenterY = (btnTop + btnBottom) * 0.5;
-        _contentScale.ScaleX = scale;
-        _contentScale.ScaleY = scale;
+        float scale = (float)(0.93 + 0.07 * t);
+        _contentVisual.CenterPoint = new Vector3((float)((btnLeft + btnRight) * 0.5),
+                                                 (float)((btnTop + btnBottom) * 0.5), 0f);
+        _contentVisual.Scale = new Vector3(scale, scale, 1f);
     }
 
     private void UpdateBackdropBrush()
     {
         if (_useGpuBackdrop)
         {
-            _backdrop.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            _backdrop.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
-            _backdrop.BorderThickness = new Thickness(0);
+            // Completely collapsed when D3D11 GPU frosted glass draws behind: zero XAML overdraw/layout.
+            _backdrop.Visibility = Visibility.Collapsed;
         }
         else
         {
+            _backdrop.Visibility = Visibility.Visible;
             byte a = (byte)Math.Round(_fallbackOpacity * 255.0);
             bool dark = _host.ActualTheme == ElementTheme.Dark;
             Windows.UI.Color tint = dark
@@ -259,6 +284,7 @@ internal sealed class PanelMorphController
             _backdrop.Background = new SolidColorBrush(tint);
             _backdrop.BorderBrush = ThemeBrushes.Get(_host, "YaivDrawerBorderBrush");
             _backdrop.BorderThickness = new Thickness(1);
+            _backdrop.CornerRadius = new CornerRadius(PanelCornerRadius);
         }
     }
 

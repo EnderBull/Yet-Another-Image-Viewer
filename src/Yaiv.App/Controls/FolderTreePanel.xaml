@@ -11,10 +11,8 @@
     IsTabStop="False">
 
     <Grid x:Name="PanelRoot" Width="260" Background="Transparent">
-        <!-- Morphing fallback / border surface (transparent when D3D11 GPU frost draws behind). -->
+        <!-- Fallback surface when GPU backdrop is off (clipped by GPU Composition rounded rect). -->
         <Border x:Name="MorphBackdrop"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Top"
                 IsHitTestVisible="False" />
 
         <Grid x:Name="ContentSurface">

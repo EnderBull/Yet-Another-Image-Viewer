@@ -3,6 +3,7 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Numerics;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -97,9 +98,30 @@ public sealed partial class FolderRow : INotifyPropertyChanged
 public sealed partial class FolderTreePanel : UserControl
 {
     private static readonly TimeSpan AutoCollapseDelay = TimeSpan.FromSeconds(3);
-    private const double AutoScrollDeadzone = 12.0;
+    private const double AutoScrollDeadzone = 10.0;
     private const double AutoScrollDragThreshold = 6.0;
-    private const double AutoScrollHoldMs = 240.0;
+    private const double AutoScrollHoldMs = 260.0;
+    private const int VkLButton = 0x01;
+    private const int VkRButton = 0x02;
+    private const int VkMButton = 0x04;
+    private const int VkXButton1 = 0x05;
+    private const int VkXButton2 = 0x06;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativePoint
+    {
+        public int X;
+        public int Y;
+    }
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out NativePoint lpPoint);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    private static bool IsMouseButtonDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
     private readonly ObservableCollection<FolderRow> _rows = new();
     private readonly PanelMorphController _morph;
@@ -110,14 +132,15 @@ public sealed partial class FolderTreePanel : UserControl
     private bool _pointerInside;
     private bool _sortFlyoutOpen;
 
-    // Browser-style middle-mouse autoscroll state.
+    // Browser-style middle-mouse autoscroll state (supports both click-toggle and hold-drag).
     private ScrollViewer? _scrollViewer;
     private bool _autoScrollActive;
     private bool _autoScrollMiddleHeld;
     private bool _autoScrollDragged;
     private DateTime _autoScrollStartedUtc;
-    private Point _autoScrollAnchor;
-    private double _autoScrollPointerY;
+    private NativePoint _autoScrollAnchorScreen;
+    private double _autoScrollRasterScale = 1.0;
+    private double _autoScrollTargetOffset;
     private bool _autoScrollLoopHooked;
     private TimeSpan _autoScrollLastTick;
 
@@ -170,11 +193,19 @@ public sealed partial class FolderTreePanel : UserControl
         };
 
         // Middle-mouse autoscroll: intercept middle press even over ListViewItems.
+        // Do NOT stop on PointerCaptureLost: WinUI fires PointerCaptureLost automatically when
+        // the middle button is released, which would otherwise cancel click-toggle mode.
         FolderList.AddHandler(PointerPressedEvent, new PointerEventHandler(OnListPointerPressed), handledEventsToo: true);
         AutoScrollLayer.PointerPressed += OnAutoScrollOverlayPressed;
-        AutoScrollLayer.PointerMoved += OnAutoScrollOverlayMoved;
         AutoScrollLayer.PointerReleased += OnAutoScrollOverlayReleased;
-        AutoScrollLayer.PointerCaptureLost += (_, _) => StopAutoScroll();
+        AutoScrollLayer.PointerWheelChanged += (_, e) =>
+        {
+            if (_autoScrollActive && !_autoScrollMiddleHeld)
+            {
+                StopAutoScroll();
+                e.Handled = true;
+            }
+        };
         PreviewKeyDown += OnPanelPreviewKeyDown;
 
         Unloaded += (_, _) =>
@@ -199,6 +230,8 @@ public sealed partial class FolderTreePanel : UserControl
     internal bool IsVisuallyActive => _morph.IsVisuallyActive;
 
     internal bool IsAutoScrolling => _autoScrollActive;
+
+    internal bool IsAutoScrollLatched => _autoScrollActive && !_autoScrollMiddleHeld;
 
     internal bool UseGpuBackdrop
     {
@@ -363,8 +396,16 @@ public sealed partial class FolderTreePanel : UserControl
         _autoScrollMiddleHeld = true;
         _autoScrollDragged = false;
         _autoScrollStartedUtc = DateTime.UtcNow;
-        _autoScrollAnchor = anchor;
-        _autoScrollPointerY = anchor.Y;
+        _autoScrollRasterScale = Math.Max(0.5, XamlRoot?.RasterizationScale ?? 1.0);
+        if (!GetCursorPos(out _autoScrollAnchorScreen))
+        {
+            _autoScrollAnchorScreen = new NativePoint
+            {
+                X = (int)Math.Round(anchor.X * _autoScrollRasterScale),
+                Y = (int)Math.Round(anchor.Y * _autoScrollRasterScale),
+            };
+        }
+        _autoScrollTargetOffset = _scrollViewer?.VerticalOffset ?? 0.0;
         _autoHideTimer.Stop();
 
         Canvas.SetLeft(AutoScrollBadge, Math.Clamp(anchor.X - 14.0, 4.0, Math.Max(4.0, ContentSurface.ActualWidth - 32.0)));
@@ -380,7 +421,7 @@ public sealed partial class FolderTreePanel : UserControl
         }
     }
 
-    private void StopAutoScroll()
+    internal void StopAutoScroll()
     {
         if (!_autoScrollActive && !_autoScrollLoopHooked)
         {
@@ -402,6 +443,22 @@ public sealed partial class FolderTreePanel : UserControl
         }
     }
 
+    private void HandleMiddleButtonReleased()
+    {
+        if (!_autoScrollActive || !_autoScrollMiddleHeld)
+        {
+            return;
+        }
+        _autoScrollMiddleHeld = false;
+        AutoScrollLayer.ReleasePointerCaptures();
+        double heldMs = (DateTime.UtcNow - _autoScrollStartedUtc).TotalMilliseconds;
+        // Hold-and-drag mode: stop on release. Quick middle-click: stay latched until next click / Esc.
+        if (_autoScrollDragged || heldMs >= AutoScrollHoldMs)
+        {
+            StopAutoScroll();
+        }
+    }
+
     private void OnAutoScrollOverlayPressed(object sender, PointerRoutedEventArgs e)
     {
         // In click-toggle mode, any mouse click cleanly exits autoscroll.
@@ -410,21 +467,6 @@ public sealed partial class FolderTreePanel : UserControl
             StopAutoScroll();
             e.Handled = true;
         }
-    }
-
-    private void OnAutoScrollOverlayMoved(object sender, PointerRoutedEventArgs e)
-    {
-        if (!_autoScrollActive)
-        {
-            return;
-        }
-        Point pos = e.GetCurrentPoint(ContentSurface).Position;
-        _autoScrollPointerY = pos.Y;
-        if (_autoScrollMiddleHeld && Math.Abs(pos.Y - _autoScrollAnchor.Y) > AutoScrollDragThreshold)
-        {
-            _autoScrollDragged = true;
-        }
-        e.Handled = true;
     }
 
     private void OnAutoScrollOverlayReleased(object sender, PointerRoutedEventArgs e)
@@ -436,13 +478,7 @@ public sealed partial class FolderTreePanel : UserControl
         PointerPointProperties props = e.GetCurrentPoint(ContentSurface).Properties;
         if (props.PointerUpdateKind == PointerUpdateKind.MiddleButtonReleased || !props.IsMiddleButtonPressed)
         {
-            _autoScrollMiddleHeld = false;
-            double heldMs = (DateTime.UtcNow - _autoScrollStartedUtc).TotalMilliseconds;
-            // Hold-and-drag mode: stop on release. Quick middle-click: stay latched until next click / Esc.
-            if (_autoScrollDragged || heldMs >= AutoScrollHoldMs)
-            {
-                StopAutoScroll();
-            }
+            HandleMiddleButtonReleased();
             e.Handled = true;
         }
     }
@@ -454,23 +490,61 @@ public sealed partial class FolderTreePanel : UserControl
             StopAutoScroll();
             return;
         }
+
         TimeSpan now = e is RenderingEventArgs args ? args.RenderingTime : TimeSpan.Zero;
         double dt = _autoScrollLastTick == TimeSpan.Zero ? 1.0 / 60.0 : (now - _autoScrollLastTick).TotalSeconds;
         _autoScrollLastTick = now;
         dt = Math.Clamp(dt, 0.001, 0.05);
 
-        double dy = _autoScrollPointerY - _autoScrollAnchor.Y;
+        if (!GetCursorPos(out NativePoint cursor))
+        {
+            return;
+        }
+        double dy = (cursor.Y - _autoScrollAnchorScreen.Y) / _autoScrollRasterScale;
+
+        if (_autoScrollMiddleHeld)
+        {
+            if (Math.Abs(dy) > AutoScrollDragThreshold)
+            {
+                _autoScrollDragged = true;
+            }
+            // Fallback in case middle button was released outside the window without delivering PointerReleased.
+            if (!IsMouseButtonDown(VkMButton))
+            {
+                HandleMiddleButtonReleased();
+                if (!_autoScrollActive)
+                {
+                    return;
+                }
+            }
+        }
+        else
+        {
+            // Click-toggle (latched) mode: pressing any mouse button anywhere immediately exits autoscroll.
+            if (IsMouseButtonDown(VkLButton) || IsMouseButtonDown(VkRButton) || IsMouseButtonDown(VkMButton) ||
+                IsMouseButtonDown(VkXButton1) || IsMouseButtonDown(VkXButton2))
+            {
+                StopAutoScroll();
+                return;
+            }
+        }
+
         double absDy = Math.Abs(dy);
         if (absDy <= AutoScrollDeadzone)
         {
             return;
         }
         double effective = absDy - AutoScrollDeadzone;
-        // Nonlinear browser-like acceleration: gentle near anchor, super-fast further away.
-        double speedPxPerSec = Math.Min(3600.0, Math.Pow(effective, 1.42) * 3.8);
+        // Responsive browser-like quadratic curve: fine control near anchor, flies through huge trees far away.
+        double speedPxPerSec = Math.Min(28000.0, effective * 7.5 + effective * effective * 0.085);
         double delta = Math.Sign(dy) * speedPxPerSec * dt;
-        double target = Math.Clamp(_scrollViewer.VerticalOffset + delta, 0.0, _scrollViewer.ScrollableHeight);
-        _scrollViewer.ChangeView(null, target, null, disableAnimation: true);
+        double maxOffset = _scrollViewer.ScrollableHeight;
+        double next = Math.Clamp(_autoScrollTargetOffset + delta, 0.0, maxOffset);
+        if (Math.Abs(next - _autoScrollTargetOffset) > 0.01)
+        {
+            _autoScrollTargetOffset = next;
+            _scrollViewer.ChangeView(null, _autoScrollTargetOffset, null, disableAnimation: true);
+        }
     }
 
     private static ScrollViewer? FindScrollViewer(DependencyObject root)
