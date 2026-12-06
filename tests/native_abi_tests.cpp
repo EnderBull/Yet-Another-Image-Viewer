@@ -246,6 +246,10 @@ void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
 
 namespace render {
 
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4324)  // intentional alignment padding from core::RenderConstants
+#endif
 struct FakeBackendLog {
     bool returnNull = false;
     bool failInitialize = false;
@@ -262,6 +266,9 @@ struct FakeBackendLog {
     const Texture* layer1 = nullptr;
     DisplayQuery display{};
 };
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 
 FakeBackendLog& Log() {
     static FakeBackendLog log;
@@ -900,9 +907,12 @@ TEST_CASE("abi v3: HDR promotion, content peak, retain, convert to BGRA8") {
 TEST_CASE("abi v3: ICO sub-images — probe, default, buffer size, decode a size") {
     yaiv::test::ScopedTempDir dir("abi-v3-ico");
     const std::string icoPath = dir.Touch("app.ico");
-    WriteBytes(icoPath, MakeIco({{16, 32}, {48, 32}, {32, 8}, {48, 8}}));
+    WriteBytes(icoPath, MakeIco({{16u, static_cast<std::uint16_t>(32)},
+                                 {48u, static_cast<std::uint16_t>(32)},
+                                 {32u, static_cast<std::uint16_t>(8)},
+                                 {48u, static_cast<std::uint16_t>(8)}}));
     const std::string single = dir.Touch("one.ico");
-    WriteBytes(single, MakeIco({{32, 32}}));
+    WriteBytes(single, MakeIco({{32u, static_cast<std::uint16_t>(32)}}));
 
     int32_t count = -1;
     int32_t def = -2;

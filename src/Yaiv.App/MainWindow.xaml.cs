@@ -1126,7 +1126,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _viewerSettingsApplied = true;
-        Viewer.Background = AppConfig.Viewer.TransparencyBackground;
+        Viewer.CanvasBackground = AppConfig.Viewer.TransparencyBackground;
         Viewer.HdrOutputEnabled = AppConfig.Viewer.HdrOutput;
     }
 
@@ -1179,7 +1179,7 @@ public sealed partial class MainWindow : Window
         }
         if (alpha)
         {
-            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(BackgroundButton, $"透明底色：{BackgroundName(Viewer.Background)}（点击切换）");
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(BackgroundButton, $"透明底色：{BackgroundName(Viewer.CanvasBackground)}（点击切换）");
         }
         if (animation)
         {
@@ -1197,8 +1197,8 @@ public sealed partial class MainWindow : Window
 
     private void BackgroundButton_Click(object sender, RoutedEventArgs e)
     {
-        BackgroundMode next = (BackgroundMode)(((int)Viewer.Background + 1) % 4);
-        Viewer.Background = next;
+        BackgroundMode next = (BackgroundMode)(((int)Viewer.CanvasBackground + 1) % 4);
+        Viewer.CanvasBackground = next;
         AppConfig.Viewer.TransparencyBackground = next;
         AppConfig.TrySave(out _);
         ShowHint($"透明底色：{BackgroundName(next)}");

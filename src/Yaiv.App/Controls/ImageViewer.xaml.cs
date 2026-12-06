@@ -197,7 +197,7 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>True when the GPU renderer is active (false: software fallback / starting).</summary>
     public bool IsGpuRendering => _renderer is not null && !_useFallback;
 
-    internal BackgroundMode Background
+    internal BackgroundMode CanvasBackground
     {
         get => _background;
         set
