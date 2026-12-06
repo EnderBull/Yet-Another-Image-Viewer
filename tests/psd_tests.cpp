@@ -242,7 +242,7 @@ TEST_CASE("PSB: version 2 with 64-bit section lengths and 32-bit RLE counts") {
     s.width = 300;
     s.height = 2;
     s.compression = 1;
-    s.layerCount = -1;
+    s.layerCount = std::int16_t{-1};
     s.channels = 4;
     s.planes = {Fill(600, 1), Fill(600, 2), Fill(600, 3), Fill(600, 200)};
     const Bytes file = BuildPsd(s);
@@ -261,12 +261,12 @@ TEST_CASE("PSD: extra channels are transparency only with a negative layer count
     PsdSpec s;
     s.channels = 4;
     s.planes = {Fill(4, 10), Fill(4, 20), Fill(4, 30), Fill(4, 0)};
-    s.layerCount = 0;  // flattened document: channel 4 is a saved selection
+    s.layerCount = std::int16_t{0};  // flattened document: channel 4 is a saved selection
     PsdImage img = DecodePsd(BuildPsd(s));
     REQUIRE(img.status == PsdStatus::Ok);
     CHECK(!img.hasAlpha);
     s.layerCount = std::nullopt;
-    s.lr16Count = -2;  // 16-bit style layers block with merged transparency
+    s.lr16Count = std::int16_t{-2};  // 16-bit style layers block with merged transparency
     img = DecodePsd(BuildPsd(s));
     REQUIRE(img.status == PsdStatus::Ok);
     CHECK(img.hasAlpha);
@@ -348,7 +348,7 @@ TEST_CASE("PSD: CMYK is stored inverted, Indexed palette + transparency, Lab") {
     PsdSpec c;
     c.mode = 4;
     c.channels = 5;
-    c.layerCount = -1;
+    c.layerCount = std::int16_t{-1};
     c.width = 1;
     c.height = 1;
     c.planes = {Bytes{255}, Bytes{255}, Bytes{255}, Bytes{0}, Bytes{255}};  // K = 100 % ink
@@ -370,7 +370,7 @@ TEST_CASE("PSD: CMYK is stored inverted, Indexed palette + transparency, Lab") {
     ix.colorData[5] = 250;         // R[5]
     ix.colorData[256 + 5] = 100;   // G[5]
     ix.colorData[512 + 5] = 10;    // B[5]
-    ix.resources.push_back({0x0417, Bytes{0, 7}});
+    ix.resources.push_back({std::uint16_t{0x0417}, Bytes{0, 7}});
     ix.planes = {Bytes{5, 7, 0}};
     img = DecodePsd(BuildPsd(ix));
     REQUIRE(img.status == PsdStatus::Ok);
@@ -405,10 +405,10 @@ TEST_CASE("PSD: CMYK is stored inverted, Indexed palette + transparency, Lab") {
 TEST_CASE("PSD: ICC, EXIF orientation and version info resources") {
     PsdSpec s;
     const Bytes icc = {'f', 'a', 'k', 'e', 'I', 'C', 'C'};
-    s.resources.push_back({0x03ED, Fill(16, 1)});  // resolution info (ignored)
-    s.resources.push_back({0x040F, icc});
-    s.resources.push_back({0x0422, ExifWithOrientation(6)});
-    s.resources.push_back({0x0421, Bytes{0, 0, 0, 1, 0, 0, 0}});  // hasRealMergedData = 0
+    s.resources.push_back({std::uint16_t{0x03ED}, Fill(16, 1)});  // resolution info (ignored)
+    s.resources.push_back({std::uint16_t{0x040F}, icc});
+    s.resources.push_back({std::uint16_t{0x0422}, ExifWithOrientation(6)});
+    s.resources.push_back({std::uint16_t{0x0421}, Bytes{0, 0, 0, 1, 0, 0, 0}});  // hasRealMergedData = 0
     s.planes = {Fill(4, 1), Fill(4, 2), Fill(4, 3)};
     const PsdImage img = DecodePsd(BuildPsd(s));
     REQUIRE(img.status == PsdStatus::Ok);
@@ -495,10 +495,10 @@ TEST_CASE("PSD: deterministic mutation fuzzing never reads out of bounds") {
     s.width = 17;
     s.height = 5;
     s.channels = 4;
-    s.layerCount = -1;
+    s.layerCount = std::int16_t{-1};
     s.compression = 1;
-    s.resources.push_back({0x040F, Fill(40, 3)});
-    s.resources.push_back({0x0422, ExifWithOrientation(3)});
+    s.resources.push_back({std::uint16_t{0x040F}, Fill(40, 3)});
+    s.resources.push_back({std::uint16_t{0x0422}, ExifWithOrientation(3)});
     for (int c = 0; c < 4; ++c) {
         s.planes.push_back(Plane(17, 5, [](std::uint32_t x, std::uint32_t y) {
             return static_cast<std::uint8_t>((x * 7 + y * 3) & 0xF0);
