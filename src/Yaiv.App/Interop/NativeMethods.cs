@@ -97,6 +97,78 @@ internal enum BurstPolicy : int
     Unlimited = 2,
 }
 
+/// <summary>Phase 4 (decision Q11): folder sort key, mirrors <c>yaiv_sort_key</c>.</summary>
+internal enum SortKey : int
+{
+    NaturalName = 0,
+    ModifiedTime = 1,
+    FileSize = 2,
+}
+
+/// <summary>Phase 4: Dock magnification falloff, mirrors <c>yaiv_dock_falloff</c>.</summary>
+internal enum DockFalloff : int
+{
+    Cosine = 0,
+    Gaussian = 1,
+}
+
+/// <summary>Mirror of <c>yaiv_histogram</c> (4112 bytes, Phase 4).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeHistogram
+{
+    public uint StructSize;
+    public uint Step;
+    public ulong SampleCount;
+    public fixed uint Red[256];
+    public fixed uint Green[256];
+    public fixed uint Blue[256];
+    public fixed uint Luma[256];
+}
+
+/// <summary>Mirror of <c>yaiv_dock_params</c> (88 bytes, Phase 4).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeDockParams
+{
+    public uint StructSize;
+    public int Count;
+    public double ItemSize;
+    public double Gap;
+    public double Padding;
+    public double PointerX;
+    public double Engagement;
+    public double MaxScale;
+    public double Radius;
+    public double BoundsMin;
+    public double BoundsMax;
+    public DockFalloff Falloff;
+    public int ClampToBounds;
+}
+
+/// <summary>Mirror of <c>yaiv_dock_item</c> (32 bytes, Phase 4).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeDockItem
+{
+    public double Left;
+    public double Width;
+    public double Center;
+    public double Scale;
+}
+
+/// <summary>Mirror of <c>yaiv_dock_result</c> (56 bytes, Phase 4).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeDockResult
+{
+    public uint StructSize;
+    public int InfluenceFirst;
+    public int InfluenceLast;
+    public int Reserved;
+    public double Shift;
+    public double TotalExtra;
+    public double RestWidth;
+    public double Left;
+    public double Right;
+}
+
 /// <summary>Mirror of <c>yaiv_viewport</c> (64 bytes). All values in physical pixels.</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeViewport
@@ -355,6 +427,19 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_list_get_directory")]
     public static partial int ListGetDirectory(nint list, byte* buffer, int bufferSize, out int requiredSize);
 
+    // ---- list: Phase 4 sort orders / delete ------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_set_sort")]
+    public static partial int ListSetSort(nint list, SortKey key, int descending);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_get_sort")]
+    public static partial int ListGetSort(nint list, out SortKey key, out int descending);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_remove")]
+    public static partial int ListRemove(nint list, int index, out int current);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_index_of", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int ListIndexOf(nint list, string utf8Path);
+
     // ---- viewport ------------------------------------------------------
     [LibraryImport(LibraryName, EntryPoint = "yaiv_viewport_init")]
     public static partial void ViewportInit(ref NativeViewport vp, double imageWidth, double imageHeight, double viewWidth, double viewHeight);
@@ -509,6 +594,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_list")]
     public static partial int CacheSetList(nint cache, nint list);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_sync_list")]
+    public static partial int CacheSyncList(nint cache, nint list);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_viewport")]
     public static partial int CacheSetViewport(nint cache, uint width, uint height);
 
@@ -535,6 +623,17 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_get_stats")]
     public static partial int CacheGetStats(nint cache, ref NativeCacheStats stats);
+
+    // ---- Phase 4: info drawer / filmstrip --------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_read_image_metadata", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int ReadImageMetadata(string utf8Path, byte* buffer, int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_image_compute_histogram")]
+    public static partial int ImageComputeHistogram(nint image, uint maxSamples, NativeHistogram* histogram);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_dock_layout")]
+    public static partial int DockLayout(in NativeDockParams parameters, int first, NativeDockItem* items, int itemCount,
+                                         ref NativeDockResult result);
 
     // ---- helpers -------------------------------------------------------
     public static string StatusMessage(int status) =>

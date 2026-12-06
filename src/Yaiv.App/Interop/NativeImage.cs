@@ -92,6 +92,55 @@ internal sealed unsafe class NativeImage : SafeHandle
         return Adopt(raw, out image);
     }
 
+    /// <summary>
+    /// Phase 4: RGB + luma histogram of these pixels (sampled to at most <paramref name="maxSamples"/>
+    /// pixels). Thread-safe; call it off the UI thread. Returns null on failure.
+    /// </summary>
+    public HistogramData? ComputeHistogram(uint maxSamples = 0)
+    {
+        NativeHistogram h = default;
+        h.StructSize = (uint)sizeof(NativeHistogram);
+        if (NativeMethods.ImageComputeHistogram(handle, maxSamples, &h) != NativeStatus.Ok)
+        {
+            return null;
+        }
+        var data = new HistogramData(h.SampleCount);
+        new ReadOnlySpan<uint>(h.Red, 256).CopyTo(data.Red);
+        new ReadOnlySpan<uint>(h.Green, 256).CopyTo(data.Green);
+        new ReadOnlySpan<uint>(h.Blue, 256).CopyTo(data.Blue);
+        new ReadOnlySpan<uint>(h.Luma, 256).CopyTo(data.Luma);
+        return data;
+    }
+
+    /// <summary>
+    /// Phase 4: EXIF / FITS header / colour facts of a file as "key\tvalue" lines (see
+    /// yaiv_read_image_metadata). A few small reads; still blocking I/O: off the UI thread.
+    /// </summary>
+    public static string? ReadMetadataText(string path)
+    {
+        const int InitialSize = 8192;
+        byte[] buffer = new byte[InitialSize];
+        int status;
+        int required;
+        fixed (byte* p = buffer)
+        {
+            status = NativeMethods.ReadImageMetadata(path, p, buffer.Length, out required);
+        }
+        if (status == NativeStatus.BufferTooSmall && required > buffer.Length)
+        {
+            buffer = new byte[required];
+            fixed (byte* p = buffer)
+            {
+                status = NativeMethods.ReadImageMetadata(path, p, buffer.Length, out required);
+            }
+        }
+        if (status != NativeStatus.Ok || required <= 0)
+        {
+            return null;
+        }
+        return System.Text.Encoding.UTF8.GetString(buffer, 0, required - 1);
+    }
+
     /// <summary>Embedded sizes of a multi-size icon (empty for single images). Off the UI thread.</summary>
     public static IReadOnlyList<NativeSubImage> ProbeSubImages(string path, out int defaultIndex)
     {
@@ -163,6 +212,18 @@ internal sealed unsafe class NativeImage : SafeHandle
         image = result;
         return NativeStatus.Ok;
     }
+}
+
+/// <summary>Phase 4: 256-bucket R / G / B / luma histogram (managed copy).</summary>
+internal sealed class HistogramData
+{
+    public HistogramData(ulong samples) => Samples = samples;
+
+    public ulong Samples { get; }
+    public uint[] Red { get; } = new uint[256];
+    public uint[] Green { get; } = new uint[256];
+    public uint[] Blue { get; } = new uint[256];
+    public uint[] Luma { get; } = new uint[256];
 }
 
 /// <summary>

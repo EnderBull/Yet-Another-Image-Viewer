@@ -41,6 +41,7 @@ public sealed partial class LiquidGlassButton : UserControl
     private bool _pointerPressed;
     private bool _running;
     private bool _useGpuBackdrop;
+    private bool _suppressed;
     private TimeSpan _lastFrameTime;
 
     public LiquidGlassButton()
@@ -78,6 +79,35 @@ public sealed partial class LiquidGlassButton : UserControl
             GlassShell.Background = value ? TransparentHitBrush : FallbackBackdropBrush;
             HoverOverlay.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             VisualChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// Phase 4: hidden because a drawer, the folder tree, the filmstrip or a dialog covers its
+    /// spot. Fades out smoothly (no hit testing meanwhile) and its GPU frosted circle follows
+    /// the fade down to radius / opacity 0, so no blurred disc is left behind the panel.
+    /// </summary>
+    public bool Suppressed
+    {
+        get => _suppressed;
+        set
+        {
+            if (_suppressed == value)
+            {
+                return;
+            }
+            _suppressed = value;
+            if (value)
+            {
+                _pointerOver = false;
+                _pointerPressed = false;
+                _targetOpacity = 0.0;
+                _targetHover = 0.0;
+                _targetScale = 1.0;
+                _magnet.SetTarget(0.0, 0.0, insideZone: false);
+                RootHost.IsHitTestVisible = false;
+            }
+            EnsureRunning();
         }
     }
 
@@ -155,6 +185,10 @@ public sealed partial class LiquidGlassButton : UserControl
         if (Visibility != Visibility.Visible || host.ActualWidth <= 0 || host.ActualHeight <= 0 || ActualWidth <= 0)
         {
             return;
+        }
+        if (_suppressed)
+        {
+            return;  // stays faded out until the covering panel goes away
         }
 
         if (!pointerInsideHost && !_pointerPressed)
@@ -342,7 +376,7 @@ public sealed partial class LiquidGlassButton : UserControl
         }
 
         RootHost.Opacity = _currentOpacity;
-        RootHost.IsHitTestVisible = _currentOpacity > 0.08;
+        RootHost.IsHitTestVisible = !_suppressed && _currentOpacity > 0.08;
         HoverOverlay.Opacity = _currentHover;
 
         double r = XamlRoot?.RasterizationScale ?? 1.0;

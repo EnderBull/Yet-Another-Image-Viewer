@@ -39,6 +39,15 @@ foreach(name pixel_pack psd gainmap fits_stretch raw_tone_match)
     add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
 endforeach()
 
+# Phase 4: folder sort orders + Remove, info drawer metadata (EXIF / FITS header /
+# ICC names / JPEG XL header / container walkers), histogram, Dock filmstrip layout.
+foreach(name browse metadata histogram dock_layout)
+    add_executable(yaiv_${name}_tests ${name}_tests.cpp)
+    target_link_libraries(yaiv_${name}_tests PRIVATE Yaiv::Core)
+    target_include_directories(yaiv_${name}_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
+endforeach()
+
 # The platform-neutral C ABI (the exact surface the C# app P/Invokes, incl. the
 # v2 yaiv_cache_* and the v3 yaiv_anim_* / yaiv_renderer_* / sub-images)
 # compiled statically together with fake decoders and a recording fake GPU

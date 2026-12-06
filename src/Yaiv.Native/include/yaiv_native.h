@@ -30,7 +30,11 @@
  * yaiv_image_convert_to_bgra8. yaiv_decode_options grew to 64 bytes (the
  * 32-byte v2 layout is still accepted).
  * Phase 3B (still v3, binary compatible: no struct changes): YAIV_IMAGE_FITS
- * and YAIV_DECODE_FITS_LINEAR. */
+ * and YAIV_DECODE_FITS_LINEAR.
+ * Phase 4 (still v3, additive only: every existing signature and struct is
+ * unchanged): folder sort orders, yaiv_list_remove / yaiv_list_index_of,
+ * yaiv_cache_sync_list, yaiv_read_image_metadata, yaiv_image_compute_histogram
+ * and yaiv_dock_layout. */
 #define YAIV_NATIVE_ABI_VERSION 3u
 
 #if defined(YAIV_NATIVE_STATIC)
@@ -120,6 +124,23 @@ YAIV_API yaiv_status YAIV_CALL yaiv_list_get_path(const yaiv_list* list, int32_t
                                                   int32_t buffer_size, int32_t* required_size);
 YAIV_API yaiv_status YAIV_CALL yaiv_list_get_directory(const yaiv_list* list, char* buffer, int32_t buffer_size,
                                                        int32_t* required_size);
+
+/* Phase 4 (decision Q11): sort order of the list. The order is kept by the
+ * list object and applied by every later yaiv_list_open. Changing it re-sorts
+ * in place and keeps the current image selected (its index moves); follow with
+ * yaiv_cache_sync_list. Time / size come from the folder scan (no extra I/O).
+ * Ties always fall back to the ascending natural name order. */
+typedef int32_t yaiv_sort_key;
+enum { YAIV_SORT_NATURAL_NAME = 0, YAIV_SORT_MODIFIED_TIME = 1, YAIV_SORT_FILE_SIZE = 2 };
+YAIV_API yaiv_status YAIV_CALL yaiv_list_set_sort(yaiv_list* list, yaiv_sort_key key, int32_t descending);
+YAIV_API yaiv_status YAIV_CALL yaiv_list_get_sort(const yaiv_list* list, yaiv_sort_key* out_key,
+                                                  int32_t* out_descending);
+/* Phase 4 (delete to recycle bin): removes one entry. The selection stays on
+ * the same index (the next image) or moves to the new last one; *out_current
+ * (optional) receives it, -1 when the list became empty. */
+YAIV_API yaiv_status YAIV_CALL yaiv_list_remove(yaiv_list* list, int32_t index, int32_t* out_current);
+/* Index of a path (exact, then case / separator insensitive match), -1 if absent. */
+YAIV_API int32_t YAIV_CALL yaiv_list_index_of(const yaiv_list* list, const char* utf8_path);
 
 /* ---- viewport math (stateless, operates on a caller-owned struct) --- */
 
@@ -364,6 +385,9 @@ YAIV_API void YAIV_CALL yaiv_cache_destroy(yaiv_cache* cache);
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_configure(yaiv_cache* cache, const yaiv_cache_config* config);
 /* Copies the list's paths and current index; drops all cached frames (new folder). */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv_list* list);
+/* Phase 4: same folder re-sorted / with entries removed or restored. Frames
+ * whose path is still listed are kept (re-indexed) instead of decoded again. */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_sync_list(yaiv_cache* cache, const yaiv_list* list);
 /* Preview box in physical pixels (canvas size). */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_viewport(yaiv_cache* cache, uint32_t width, uint32_t height);
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_current(yaiv_cache* cache, int32_t index);
@@ -506,6 +530,80 @@ YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_frosted_circles(yaiv_renderer* 
                                                                  const yaiv_frosted_circle* circles, int32_t count);
 /* Releases driver-internal memory while the window is hidden / minimised. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_trim(yaiv_renderer* renderer);
+
+/* ---- Phase 4: info drawer (decision Q12) ------------------------------- */
+
+/* Reads EXIF / FITS header / colour facts with a few small reads (never the
+ * pixel data; a multi-GB PSB costs a few KiB) and writes them as UTF-8
+ * "key\tvalue\n" lines, e.g. "exif.exposure\t1/250 s". Keys: container, raw,
+ * color.profile, color.icc, color.space, color.transfer, color.bit_depth,
+ * hdr.kind, hdr.intensity_nits, exif.* and fits.* (see Yaiv.Core
+ * image_metadata.h). Blocking I/O: call it off the UI thread. A file without
+ * metadata yields an empty string (YAIV_OK). Buffer protocol as
+ * yaiv_list_get_path. */
+YAIV_API yaiv_status YAIV_CALL yaiv_read_image_metadata(const char* utf8_path, char* buffer, int32_t buffer_size,
+                                                        int32_t* required_size);
+
+typedef struct yaiv_histogram {
+    uint32_t struct_size;   /* in: sizeof(yaiv_histogram) */
+    uint32_t step;          /* sampling grid step actually used */
+    uint64_t sample_count;  /* pixels counted (fully transparent ones are skipped) */
+    uint32_t red[256];      /* sRGB-encoded buckets; HDR > 1.0 lands in 255 */
+    uint32_t green[256];
+    uint32_t blue[256];
+    uint32_t luma[256];     /* BT.709 weights on the encoded values */
+} yaiv_histogram;
+
+/* RGB + luma histogram of a decoded image (BGRA8 or RGBA16F scRGB). Frames
+ * above max_samples pixels are sampled on a uniform grid (0 = 1 Mi samples).
+ * Thread-safe (the image is immutable). */
+YAIV_API yaiv_status YAIV_CALL yaiv_image_compute_histogram(const yaiv_image* image, uint32_t max_samples,
+                                                            yaiv_histogram* out_histogram);
+
+/* ---- Phase 4: Dock-style filmstrip magnification (decision Q4 / Q11) ---- */
+
+typedef int32_t yaiv_dock_falloff;
+enum { YAIV_DOCK_FALLOFF_COSINE = 0, YAIV_DOCK_FALLOFF_GAUSSIAN = 1 };
+
+typedef struct yaiv_dock_params {
+    uint32_t struct_size;   /* sizeof(yaiv_dock_params) */
+    int32_t count;          /* items in the strip */
+    double item_size;       /* rest edge (DIPs) */
+    double gap;
+    double padding;         /* before the first item */
+    double pointer_x;       /* strip content coordinates */
+    double engagement;      /* 0 = rest .. 1 = fully magnified (animated by the caller) */
+    double max_scale;       /* peak magnification, clamped to [1, 4] */
+    double radius;          /* influence radius (DIPs) */
+    double bounds_min;      /* used when clamp_to_bounds != 0 */
+    double bounds_max;
+    yaiv_dock_falloff falloff;
+    int32_t clamp_to_bounds;
+} yaiv_dock_params;
+
+typedef struct yaiv_dock_item {
+    double left;
+    double width;
+    double center;
+    double scale;
+} yaiv_dock_item;
+
+typedef struct yaiv_dock_result {
+    uint32_t struct_size;   /* in: sizeof(yaiv_dock_result) */
+    int32_t influence_first;  /* [first, last): items with scale > 1 */
+    int32_t influence_last;
+    int32_t reserved;
+    double shift;
+    double total_extra;
+    double rest_width;
+    double left;            /* magnified row extent */
+    double right;
+} yaiv_dock_result;
+
+/* Lays out items [first, first + item_count) (clipped to count). Pure math:
+ * any thread. out_result may be NULL; items may be NULL when item_count is 0. */
+YAIV_API yaiv_status YAIV_CALL yaiv_dock_layout(const yaiv_dock_params* params, int32_t first, yaiv_dock_item* items,
+                                                int32_t item_count, yaiv_dock_result* out_result);
 
 #ifdef __cplusplus
 }  /* extern "C" */

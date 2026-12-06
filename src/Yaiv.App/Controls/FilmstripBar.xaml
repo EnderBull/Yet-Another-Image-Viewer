@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Phase 4 (decision Q4 / Q11): bottom floating filmstrip. The control is taller than its
+     card: the transparent band above the card is the overflow room for macOS Dock style
+     magnified thumbnails (nothing clips their top). Only the card, the items and (while
+     magnified) a transparent hover hull are hit-testable, so the band never blocks the
+     picture underneath. -->
+<UserControl
+    x:Class="Yaiv.App.Controls.FilmstripBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False"
+    UseLayoutRounding="False">
+
+    <Grid x:Name="RootPanel">
+        <Border x:Name="Card"
+                Height="72"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Bottom"
+                Background="{ThemeResource YaivFilmstripBackgroundBrush}"
+                BorderBrush="{ThemeResource YaivFilmstripBorderBrush}"
+                BorderThickness="1"
+                CornerRadius="12" />
+        <Canvas x:Name="ItemsCanvas">
+            <Border x:Name="HoverHull"
+                    Background="Transparent"
+                    IsHitTestVisible="False" />
+        </Canvas>
+    </Grid>
+</UserControl>

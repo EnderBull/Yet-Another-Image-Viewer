@@ -167,6 +167,14 @@ public sealed partial class ImageViewer : UserControl
 
     public bool HasImage => _hasImage;
 
+    /// <summary>
+    /// Phase 4 (decision Q10 setting): the wheel switches images instead of zooming;
+    /// Ctrl + wheel still zooms around the pointer.
+    /// </summary>
+    public bool WheelNavigates { get; set; }
+
+    private int _wheelAccumulator;
+
     public double ZoomScale => _hasImage ? _viewport.Scale : 1.0;
 
     /// <summary>Logical (source) size of the picture on screen, 0 when none.</summary>
@@ -1175,6 +1183,21 @@ public sealed partial class ImageViewer : UserControl
         {
             return;
         }
+        bool ctrl = (e.KeyModifiers & Windows.System.VirtualKeyModifiers.Control) != 0;
+        if (WheelNavigates && !ctrl)
+        {
+            // One image per wheel notch (120); precision touchpads send smaller steps.
+            _wheelAccumulator += delta;
+            while (Math.Abs(_wheelAccumulator) >= 120)
+            {
+                int step = _wheelAccumulator > 0 ? -1 : +1;  // wheel up = previous
+                _wheelAccumulator -= Math.Sign(_wheelAccumulator) * 120;
+                NavigateRequested?.Invoke(this, step);
+            }
+            e.Handled = true;
+            return;
+        }
+        _wheelAccumulator = 0;
         double r = RasterScale;
         _transitionActive = false;
         _zoomAnchor = new Point(point.Position.X * r, point.Position.Y * r);

@@ -340,4 +340,131 @@ std::optional<IccMatrixShaper> ExtractIccMatrixShaper(const std::uint8_t* data, 
     return out;
 }
 
+namespace {
+
+std::uint32_t DescBe32(const std::uint8_t* p) noexcept {
+    return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
+           (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
+}
+
+void AppendUtf8(std::string& out, char32_t cp) {
+    if (cp < 0x80) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp < 0x800) {
+        out.push_back(static_cast<char>(0xC0 | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+        out.push_back(static_cast<char>(0xE0 | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    } else {
+        out.push_back(static_cast<char>(0xF0 | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 12) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | ((cp >> 6) & 0x3F)));
+        out.push_back(static_cast<char>(0x80 | (cp & 0x3F)));
+    }
+}
+
+std::string TidyDescription(std::string s) {
+    constexpr std::size_t kMax = 128;
+    std::string out;
+    out.reserve(s.size());
+    for (const char c : s) {
+        const auto u = static_cast<unsigned char>(c);
+        if (u == 0) {
+            break;
+        }
+        out.push_back(u < 0x20 || u == 0x7F ? ' ' : c);
+    }
+    const auto first = out.find_first_not_of(' ');
+    if (first == std::string::npos) {
+        return {};
+    }
+    out = out.substr(first, out.find_last_not_of(' ') - first + 1);
+    if (out.size() > kMax) {
+        std::size_t cut = kMax;
+        while (cut > 0 && (static_cast<unsigned char>(out[cut]) & 0xC0) == 0x80) {
+            --cut;  // never split a UTF-8 sequence
+        }
+        out.resize(cut);
+    }
+    return out;
+}
+
+}  // namespace
+
+std::string IccProfileDescription(const std::uint8_t* data, std::size_t size) {
+    if (data == nullptr || size < 132) {
+        return {};
+    }
+    const std::uint32_t tagCount = DescBe32(data + 128);
+    if (tagCount > 1024 || 132 + static_cast<std::size_t>(tagCount) * 12 > size) {
+        return {};
+    }
+    for (std::uint32_t t = 0; t < tagCount; ++t) {
+        const std::uint8_t* entry = data + 132 + static_cast<std::size_t>(t) * 12;
+        if (std::memcmp(entry, "desc", 4) != 0) {
+            continue;
+        }
+        const std::size_t offset = DescBe32(entry + 4);
+        const std::size_t length = DescBe32(entry + 8);
+        if (offset >= size || length > size - offset || length < 12) {
+            return {};
+        }
+        const std::uint8_t* tag = data + offset;
+        if (std::memcmp(tag, "desc", 4) == 0) {
+            const std::size_t count = DescBe32(tag + 8);
+            if (count == 0 || count > length - 12) {
+                return {};
+            }
+            return TidyDescription(std::string(reinterpret_cast<const char*>(tag + 12), count));
+        }
+        if (std::memcmp(tag, "mluc", 4) == 0 && length >= 16) {
+            const std::uint32_t records = DescBe32(tag + 8);
+            const std::uint32_t recordSize = DescBe32(tag + 12);
+            if (records == 0 || records > 256 || recordSize < 12 ||
+                16 + static_cast<std::size_t>(records) * recordSize > length) {
+                return {};
+            }
+            std::size_t chosen = 0;
+            for (std::uint32_t r = 0; r < records; ++r) {
+                const std::uint8_t* rec = tag + 16 + static_cast<std::size_t>(r) * recordSize;
+                if (rec[0] == 'e' && rec[1] == 'n') {
+                    chosen = r;
+                    break;
+                }
+            }
+            const std::uint8_t* rec = tag + 16 + chosen * recordSize;
+            const std::size_t strLen = DescBe32(rec + 4);
+            const std::size_t strOff = DescBe32(rec + 8);
+            if (strOff > length || strLen > length - strOff || strLen > 4096) {
+                return {};
+            }
+            std::string out;
+            const std::uint8_t* u = tag + strOff;
+            for (std::size_t i = 0; i + 1 < strLen; i += 2) {
+                char32_t cp = static_cast<char32_t>((u[i] << 8) | u[i + 1]);
+                if (cp >= 0xD800 && cp <= 0xDBFF && i + 3 < strLen) {
+                    const char32_t lo = static_cast<char32_t>((u[i + 2] << 8) | u[i + 3]);
+                    if (lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        i += 2;
+                    } else {
+                        cp = 0xFFFD;
+                    }
+                } else if (cp >= 0xD800 && cp <= 0xDFFF) {
+                    cp = 0xFFFD;
+                }
+                if (cp == 0) {
+                    break;
+                }
+                AppendUtf8(out, cp);
+            }
+            return TidyDescription(std::move(out));
+        }
+        return {};
+    }
+    return {};
+}
+
 }  // namespace yaiv::core

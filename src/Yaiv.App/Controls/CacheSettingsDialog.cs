@@ -12,56 +12,63 @@ using NativeMethods = Yaiv.App.Interop.NativeMethods;
 namespace Yaiv.App.Controls;
 
 /// <summary>
-/// Lightweight Win11 ContentDialog for the decode cache (Ctrl+, or the status bar
-/// gear): live usage, normal budget, burst policy, and "release cache now" so the
+/// Decode cache settings section (decision Q8), hosted by the unified
+/// <see cref="SettingsDialog"/> since Phase 4: live usage refreshed every 500 ms, normal
+/// budget, burst policy (Auto = 50 % of RAM, e.g. 64 GB on a 128 GB machine, shown as the
+/// suggested custom value until <c>BurstFixedCustomized</c>), and "release cache now" so the
 /// memory drop can be checked against Task Manager.
 /// </summary>
-internal static class CacheSettingsDialog
+internal sealed class CacheSettingsSection
 {
     private const int AutoItem = 0;
     private const int FixedItem = 1;
     private const int UnlimitedItem = 2;
 
-    /// <summary>Returns the new settings, or null when the dialog was cancelled.</summary>
-    public static async Task<CacheSettings?> ShowAsync(XamlRoot xamlRoot, CacheSettings current, NativeFrameCache? cache,
-                                                       DispatcherQueue dispatcher)
+    private readonly CacheSettings _edited;
+    private readonly NativeFrameCache? _cache;
+    private readonly TextBlock _usageText = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _detailText = new() { TextWrapping = TextWrapping.Wrap };
+    private readonly NumberBox _normalBox;
+    private readonly RadioButtons _burstRadios;
+    private readonly NumberBox _fixedBox;
+    private readonly double _suggestedBurstGiB;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _timer;
+
+    public CacheSettingsSection(CacheSettings current, NativeFrameCache? cache)
     {
-        CacheSettings edited = current.Clone();
-        edited.Normalize();
+        _cache = cache;
+        _edited = current.Clone();
+        _edited.Normalize();
+        CacheSettingsDialog.ApplyTextStyle(_usageText, "BodyStrongTextBlockStyle", null);
+        CacheSettingsDialog.ApplyTextStyle(_detailText, "CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
 
-        var usageText = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        ApplyTextStyle(usageText, "BodyStrongTextBlockStyle", null);
-        var detailText = new TextBlock { TextWrapping = TextWrapping.Wrap };
-        ApplyTextStyle(detailText, "CaptionTextBlockStyle", "TextFillColorSecondaryBrush");
-
-        var normalBox = new NumberBox
+        _normalBox = new NumberBox
         {
             Header = "常规浏览缓存（GB）",
             Minimum = CacheSettings.MinNormalGiB,
             Maximum = CacheSettings.MaxNormalGiB,
             SmallChange = 0.25,
             LargeChange = 1,
-            Value = edited.NormalCacheGiB,
+            Value = _edited.NormalCacheGiB,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-            NumberFormatter = CreateFormatter(),
+            NumberFormatter = CacheSettingsDialog.CreateFormatter(),
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
 
-        var burstRadios = new RadioButtons { Header = "连播突发缓存（按住方向键时）" };
-        burstRadios.Items.Add("自动：本机物理内存的 50%（推荐）");
-        burstRadios.Items.Add("自定义固定大小");
-        burstRadios.Items.Add("动态不限（仅保留可用内存 15% 安全余量）");
-        burstRadios.SelectedIndex = edited.BurstPolicy switch
+        _burstRadios = new RadioButtons { Header = "连播突发缓存（按住方向键时）" };
+        _burstRadios.Items.Add("自动：本机物理内存的 50%（推荐）");
+        _burstRadios.Items.Add("自定义固定大小");
+        _burstRadios.Items.Add("动态不限（仅保留可用内存 15% 安全余量）");
+        _burstRadios.SelectedIndex = _edited.BurstPolicy switch
         {
             BurstPolicy.Fixed => FixedItem,
             BurstPolicy.Unlimited => UnlimitedItem,
             _ => AutoItem,
         };
 
-        double suggestedBurstGiB = ResolveDefaultBurstFixedGiB(cache);
-        double displayedBurstGiB = edited.BurstFixedCustomized ? edited.BurstFixedGiB : suggestedBurstGiB;
-
-        var fixedBox = new NumberBox
+        _suggestedBurstGiB = CacheSettingsDialog.ResolveDefaultBurstFixedGiB(cache);
+        double displayedBurstGiB = _edited.BurstFixedCustomized ? _edited.BurstFixedGiB : _suggestedBurstGiB;
+        _fixedBox = new NumberBox
         {
             Header = "自定义突发上限（GB）",
             Minimum = CacheSettings.MinBurstFixedGiB,
@@ -70,98 +77,91 @@ internal static class CacheSettingsDialog
             LargeChange = 8,
             Value = displayedBurstGiB,
             SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Compact,
-            NumberFormatter = CreateFormatter(),
-            IsEnabled = burstRadios.SelectedIndex == FixedItem,
+            NumberFormatter = CacheSettingsDialog.CreateFormatter(),
+            IsEnabled = _burstRadios.SelectedIndex == FixedItem,
             HorizontalAlignment = HorizontalAlignment.Stretch,
         };
-        burstRadios.SelectionChanged += (_, _) => fixedBox.IsEnabled = burstRadios.SelectedIndex == FixedItem;
+        _burstRadios.SelectionChanged += (_, _) => _fixedBox.IsEnabled = _burstRadios.SelectedIndex == FixedItem;
 
         var releaseButton = new Button
         {
             Content = "立即释放缓存",
             IsEnabled = cache is not null,
+            VerticalAlignment = VerticalAlignment.Center,
         };
         ToolTipService.SetToolTip(releaseButton, "清空全部已解码帧，物理内存立即归还系统（可对照任务管理器）");
+        releaseButton.Click += (_, _) =>
+        {
+            _cache?.Clear();
+            Refresh();
+        };
 
         var note = new TextBlock
         {
             Text = "突发缓存只在按住方向键连播时启用，松开约 0.5 秒后自动归还系统；切换文件夹时整体释放。",
             TextWrapping = TextWrapping.Wrap,
         };
-        ApplyTextStyle(note, "CaptionTextBlockStyle", "TextFillColorTertiaryBrush");
+        CacheSettingsDialog.ApplyTextStyle(note, "CaptionTextBlockStyle", "TextFillColorTertiaryBrush");
 
-        var panel = new StackPanel { Spacing = 14, MinWidth = 380 };
+        var panel = new StackPanel { Spacing = 14 };
         var usagePanel = new StackPanel { Spacing = 2 };
-        usagePanel.Children.Add(usageText);
-        usagePanel.Children.Add(detailText);
+        usagePanel.Children.Add(_usageText);
+        usagePanel.Children.Add(_detailText);
         var usageRow = new Grid { ColumnSpacing = 12 };
         usageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         usageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         usageRow.Children.Add(usagePanel);
-        releaseButton.VerticalAlignment = VerticalAlignment.Center;
         Grid.SetColumn(releaseButton, 1);
         usageRow.Children.Add(releaseButton);
         panel.Children.Add(usageRow);
-        panel.Children.Add(normalBox);
-        panel.Children.Add(burstRadios);
-        panel.Children.Add(fixedBox);
+        panel.Children.Add(_normalBox);
+        panel.Children.Add(_burstRadios);
+        panel.Children.Add(_fixedBox);
         panel.Children.Add(note);
+        Element = panel;
+    }
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = xamlRoot,
-            Title = "缓存设置",
-            Content = new ScrollViewer { Content = panel },
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
+    public UIElement Element { get; }
 
-        void Refresh() => UpdateUsage(usageText, detailText, cache, edited);
-        releaseButton.Click += (_, _) =>
-        {
-            cache?.Clear();
-            Refresh();
-        };
-
-        Microsoft.UI.Dispatching.DispatcherQueueTimer timer = dispatcher.CreateTimer();
-        timer.Interval = TimeSpan.FromMilliseconds(500);
-        timer.IsRepeating = true;
-        timer.Tick += (_, _) => Refresh();
+    /// <summary>Starts the 500 ms live usage refresh (stop it with <see cref="Stop"/>).</summary>
+    public void Start(Microsoft.UI.Dispatching.DispatcherQueue dispatcher)
+    {
+        _timer = dispatcher.CreateTimer();
+        _timer.Interval = TimeSpan.FromMilliseconds(500);
+        _timer.IsRepeating = true;
+        _timer.Tick += (_, _) => Refresh();
         Refresh();
-        timer.Start();
+        _timer.Start();
+    }
 
-        ContentDialogResult result;
-        try
-        {
-            result = await dialog.ShowAsync();
-        }
-        finally
-        {
-            timer.Stop();
-        }
-        if (result != ContentDialogResult.Primary)
-        {
-            return null;
-        }
+    public void Stop() => _timer?.Stop();
 
-        edited.NormalCacheGiB = double.IsFinite(normalBox.Value) ? normalBox.Value : CacheSettings.DefaultNormalGiB;
-        edited.BurstPolicy = burstRadios.SelectedIndex switch
+    /// <summary>The edited settings (validated).</summary>
+    public CacheSettings Commit()
+    {
+        _edited.NormalCacheGiB = double.IsFinite(_normalBox.Value) ? _normalBox.Value : CacheSettings.DefaultNormalGiB;
+        _edited.BurstPolicy = _burstRadios.SelectedIndex switch
         {
             FixedItem => BurstPolicy.Fixed,
             UnlimitedItem => BurstPolicy.Unlimited,
             _ => BurstPolicy.Auto,
         };
-        if (edited.BurstPolicy == BurstPolicy.Fixed)
+        if (_edited.BurstPolicy == BurstPolicy.Fixed)
         {
-            edited.BurstFixedGiB = double.IsFinite(fixedBox.Value) ? fixedBox.Value : suggestedBurstGiB;
-            edited.BurstFixedCustomized = true;
+            _edited.BurstFixedGiB = double.IsFinite(_fixedBox.Value) ? _fixedBox.Value : _suggestedBurstGiB;
+            _edited.BurstFixedCustomized = true;
         }
-        edited.Normalize();
-        return edited;
+        _edited.Normalize();
+        return _edited;
     }
 
-    private static double ResolveDefaultBurstFixedGiB(NativeFrameCache? cache)
+    private void Refresh() => CacheSettingsDialog.UpdateUsage(_usageText, _detailText, _cache, _edited);
+}
+
+/// <summary>Shared helpers of the cache settings section.</summary>
+internal static class CacheSettingsDialog
+{
+    internal static double ResolveDefaultBurstFixedGiB(NativeFrameCache? cache)
     {
         ulong total = 0;
         if (cache is not null)
@@ -188,7 +188,7 @@ internal static class CacheSettingsDialog
         return Math.Clamp(halfGiB, CacheSettings.MinBurstFixedGiB, CacheSettings.MaxBurstFixedGiB);
     }
 
-    private static void UpdateUsage(TextBlock usageText, TextBlock detailText, NativeFrameCache? cache, CacheSettings settings)
+    internal static void UpdateUsage(TextBlock usageText, TextBlock detailText, NativeFrameCache? cache, CacheSettings settings)
     {
         ulong total = 0;
         ulong available = 0;
@@ -222,7 +222,7 @@ internal static class CacheSettingsDialog
             $"{mode} · 已缓存 {stats.FrameCount} 帧 · 连播突发上限 {FormatBytes(stats.BurstBudgetBytes)} · 可用内存 {availableText} · 解码线程 {stats.WorkerThreads}");
     }
 
-    private static void ApplyTextStyle(TextBlock text, string styleKey, string? brushKey)
+    internal static void ApplyTextStyle(TextBlock text, string styleKey, string? brushKey)
     {
         ResourceDictionary resources = Application.Current.Resources;
         if (resources.TryGetValue(styleKey, out object? style) && style is Style s)
@@ -236,7 +236,7 @@ internal static class CacheSettingsDialog
         }
     }
 
-    private static Windows.Globalization.NumberFormatting.DecimalFormatter CreateFormatter()
+    internal static Windows.Globalization.NumberFormatting.DecimalFormatter CreateFormatter()
     {
         var formatter = new Windows.Globalization.NumberFormatting.DecimalFormatter
         {

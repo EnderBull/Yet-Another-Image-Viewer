@@ -11,6 +11,32 @@
                 <XamlControlsResources xmlns="using:Microsoft.UI.Xaml.Controls" />
             </ResourceDictionary.MergedDictionaries>
 
+            <!-- Phase 4: drawer / filmstrip surfaces. Real XAML Acrylic cannot sample the
+                 Direct3D SwapChainPanel underneath (Phase 3A.2), so these are near-opaque
+                 card fills that still let a hint of the picture through. -->
+            <ResourceDictionary.ThemeDictionaries>
+                <ResourceDictionary x:Key="Default">
+                    <SolidColorBrush x:Key="YaivDrawerBackgroundBrush" Color="#EE202124" />
+                    <SolidColorBrush x:Key="YaivDrawerBorderBrush" Color="#33FFFFFF" />
+                    <SolidColorBrush x:Key="YaivFilmstripBackgroundBrush" Color="#D8202124" />
+                    <SolidColorBrush x:Key="YaivFilmstripBorderBrush" Color="#2EFFFFFF" />
+                    <SolidColorBrush x:Key="YaivThumbPlaceholderBrush" Color="#40FFFFFF" />
+                    <SolidColorBrush x:Key="YaivThumbHoverBrush" Color="#B0FFFFFF" />
+                    <SolidColorBrush x:Key="YaivHistogramBackgroundBrush" Color="#26FFFFFF" />
+                    <SolidColorBrush x:Key="YaivHistogramLumaBrush" Color="#E6FFFFFF" />
+                </ResourceDictionary>
+                <ResourceDictionary x:Key="Light">
+                    <SolidColorBrush x:Key="YaivDrawerBackgroundBrush" Color="#F2F7F7F8" />
+                    <SolidColorBrush x:Key="YaivDrawerBorderBrush" Color="#1F000000" />
+                    <SolidColorBrush x:Key="YaivFilmstripBackgroundBrush" Color="#E6F7F7F8" />
+                    <SolidColorBrush x:Key="YaivFilmstripBorderBrush" Color="#1F000000" />
+                    <SolidColorBrush x:Key="YaivThumbPlaceholderBrush" Color="#26000000" />
+                    <SolidColorBrush x:Key="YaivThumbHoverBrush" Color="#99000000" />
+                    <SolidColorBrush x:Key="YaivHistogramBackgroundBrush" Color="#14000000" />
+                    <SolidColorBrush x:Key="YaivHistogramLumaBrush" Color="#CC202020" />
+                </ResourceDictionary>
+            </ResourceDictionary.ThemeDictionaries>
+
             <!-- Compact flat button for the Win11-style fixed bottom status/control bar. -->
             <Style x:Key="StatusBarButtonStyle" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
                 <Setter Property="Background" Value="Transparent" />

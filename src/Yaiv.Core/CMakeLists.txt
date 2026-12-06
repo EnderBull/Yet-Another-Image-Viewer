@@ -32,6 +32,13 @@ add_library(Yaiv.Core STATIC
     src/fits_stretch.cpp
     src/icc_profile.cpp
     src/raw_tone_match.cpp
+    # Phase 4: info drawer metadata (EXIF / FITS header / container colour facts),
+    # RGB + luma histogram, Dock filmstrip magnification layout
+    src/exif_reader.cpp
+    src/fits_metadata.cpp
+    src/image_metadata.cpp
+    src/histogram.cpp
+    src/dock_layout.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC

@@ -17,6 +17,9 @@ internal sealed class AppSettings
     /// <summary>Phase 3A viewer preferences (transparency background, HDR / SDR toggle).</summary>
     public ViewerSettings Viewer { get; set; } = new();
 
+    /// <summary>Phase 4: theme, mouse wheel, RAW refinement, folder sort order, filmstrip.</summary>
+    public BrowseSettings Browse { get; set; } = new();
+
     public static string FilePath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "YetAnotherImageViewer",
@@ -36,6 +39,8 @@ internal sealed class AppSettings
                     loaded.Cache.Normalize();
                     loaded.Viewer ??= new ViewerSettings();
                     loaded.Viewer.Normalize();
+                    loaded.Browse ??= new BrowseSettings();
+                    loaded.Browse.Normalize();
                     return loaded;
                 }
             }
@@ -56,6 +61,8 @@ internal sealed class AppSettings
             Cache.Normalize();
             Viewer ??= new ViewerSettings();
             Viewer.Normalize();
+            Browse ??= new BrowseSettings();
+            Browse.Normalize();
             string? directory = Path.GetDirectoryName(FilePath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -146,6 +153,71 @@ internal sealed class ViewerSettings
         {
             TransparencyBackground = BackgroundMode.Checkerboard;
         }
+    }
+}
+
+/// <summary>Interface theme (decision Q15): follow Windows by default.</summary>
+internal enum AppTheme
+{
+    System = 0,
+    Dark = 1,
+    Light = 2,
+}
+
+/// <summary>Mouse wheel over the picture (decision Q10).</summary>
+internal enum WheelAction
+{
+    /// <summary>Zoom around the pointer (default).</summary>
+    Zoom = 0,
+    /// <summary>Previous / next image; Ctrl + wheel still zooms.</summary>
+    Navigate = 1,
+}
+
+/// <summary>
+/// Phase 4 preferences: appearance (Q15), wheel behaviour and RAW stage-two refinement
+/// (Q3 / Q10), folder sort order (Q11) and the bottom filmstrip's Dock magnification
+/// (Q4 / Q11: on by default, 1.6x, adjustable 1.2x - 2.4x).
+/// </summary>
+internal sealed class BrowseSettings
+{
+    public const double DefaultDockScale = 1.6;
+    public const double MinDockScale = 1.2;
+    public const double MaxDockScale = 2.4;
+
+    public AppTheme Theme { get; set; } = AppTheme.System;
+
+    public WheelAction Wheel { get; set; } = WheelAction.Zoom;
+
+    /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>
+    public bool RawAutoRefine { get; set; } = true;
+
+    public SortKey SortKey { get; set; } = SortKey.NaturalName;
+
+    public bool SortDescending { get; set; }
+
+    public bool DockMagnify { get; set; } = true;
+
+    public double DockScale { get; set; } = DefaultDockScale;
+
+    public BrowseSettings Clone() => (BrowseSettings)MemberwiseClone();
+
+    public void Normalize()
+    {
+        if (!Enum.IsDefined(Theme))
+        {
+            Theme = AppTheme.System;
+        }
+        if (!Enum.IsDefined(Wheel))
+        {
+            Wheel = WheelAction.Zoom;
+        }
+        if (!Enum.IsDefined(SortKey))
+        {
+            SortKey = SortKey.NaturalName;
+        }
+        DockScale = double.IsFinite(DockScale)
+            ? Math.Round(Math.Clamp(DockScale, MinDockScale, MaxDockScale), 1)
+            : DefaultDockScale;
     }
 }
 

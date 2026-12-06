@@ -42,6 +42,26 @@ internal sealed unsafe class NativeImageList : IDisposable
 
     public bool Select(int index) => NativeMethods.ListSelect(Handle, index) == NativeStatus.Ok;
 
+    /// <summary>Phase 4: re-sorts in place; the current image stays selected (its index moves).</summary>
+    public bool SetSort(SortKey key, bool descending) =>
+        NativeMethods.ListSetSort(Handle, key, descending ? 1 : 0) == NativeStatus.Ok;
+
+    public (SortKey Key, bool Descending) GetSort()
+    {
+        NativeMethods.ListGetSort(Handle, out SortKey key, out int descending);
+        return (key, descending != 0);
+    }
+
+    /// <summary>Phase 4: removes one entry (deleted file). Returns the new current index, -1 when empty.</summary>
+    public int Remove(int index)
+    {
+        int status = NativeMethods.ListRemove(Handle, index, out int current);
+        return status == NativeStatus.Ok ? current : CurrentIndex;
+    }
+
+    /// <summary>Index of a path (case / separator insensitive), -1 when not listed.</summary>
+    public int IndexOf(string path) => NativeMethods.ListIndexOf(Handle, path);
+
     public string? GetPath(int index)
     {
         nint h = Handle;

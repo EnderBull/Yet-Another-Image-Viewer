@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "yaiv/core/directory_scanner.h"
 #include "yaiv/core/extension_filter.h"
 
 namespace yaiv::core {
@@ -33,6 +34,26 @@ enum class BoundaryPolicy : std::int32_t {
     Wrap = 1,  // wrap around
 };
 
+// Phase 4 (decision Q11): folder sort orders.
+enum class SortKey : std::int32_t {
+    NaturalName = 0,   // default: Windows Explorer logical order (IMG_2 < IMG_10)
+    ModifiedTime = 1,  // last write time
+    FileSize = 2,      // bytes
+};
+
+struct SortOrder {
+    SortKey key = SortKey::NaturalName;
+    bool descending = false;
+
+    friend bool operator==(const SortOrder&, const SortOrder&) = default;
+};
+
+// Strict weak ordering of two entries under `order`. The primary key follows
+// `descending`; ties (same time / size) always fall back to the ascending
+// natural name order (then the full path), so the result is deterministic.
+bool SortLess(const SortOrder& order, std::string_view pathA, const ImageFileInfo& infoA, std::string_view pathB,
+              const ImageFileInfo& infoB);
+
 // State machine:
 //   Empty  --Assign(non-empty)--> Browsing(current = 0)
 //   Browsing --Navigate--> Browsing (Moved | AtStart | AtEnd)
@@ -42,10 +63,14 @@ public:
     static constexpr std::size_t npos = static_cast<std::size_t>(-1);
 
     // Replaces the content. If `filter` is non-null and non-empty only matching
-    // paths are kept. Paths are ordered by NaturalCompare of their file name
-    // (full path as tie-break) and exact duplicates are removed.
-    // Selects the first image (or none when empty).
+    // paths are kept. Exact duplicates are removed and the paths are ordered by
+    // the current SortOrder (default: NaturalCompare of the file name, full
+    // path as tie-break). Selects the first image (or none when empty).
     void Assign(std::vector<std::string> utf8Paths, const ExtensionFilter* filter = nullptr);
+    // Phase 4: same, with the size / time of every path (parallel vectors;
+    // missing infos count as 0) for the time / size sort orders.
+    void Assign(std::vector<std::string> utf8Paths, std::vector<ImageFileInfo> infos,
+                const ExtensionFilter* filter = nullptr);
     void Clear() noexcept;
 
     std::size_t Size() const noexcept { return paths_.size(); }
@@ -67,8 +92,24 @@ public:
     BoundaryPolicy Policy() const noexcept { return policy_; }
     void SetPolicy(BoundaryPolicy policy) noexcept { policy_ = policy; }
 
+    // Phase 4: re-sorts in place. The current image stays selected (its index
+    // is relocated). Returns true when the order changed.
+    bool SetSortOrder(const SortOrder& order);
+    const SortOrder& GetSortOrder() const noexcept { return sort_; }
+    const std::vector<ImageFileInfo>& Infos() const noexcept { return infos_; }
+
+    // Phase 4 (delete to recycle bin): removes one entry. The selection stays
+    // on the same index (= the next image), or the new last one when the last
+    // was removed; none when the list becomes empty. Returns false for an
+    // invalid index.
+    bool Remove(std::size_t index);
+
 private:
+    void SortEntries();
+
     std::vector<std::string> paths_;
+    std::vector<ImageFileInfo> infos_;  // parallel to paths_
+    SortOrder sort_{};
     std::size_t current_ = npos;
     BoundaryPolicy policy_ = BoundaryPolicy::Stop;
 };

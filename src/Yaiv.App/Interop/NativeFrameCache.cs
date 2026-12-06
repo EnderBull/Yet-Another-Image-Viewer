@@ -33,6 +33,12 @@ internal sealed class NativeFrameCache : IDisposable
     /// <summary>Copies the folder's paths + current index; drops every cached frame (new folder).</summary>
     public void SetList(NativeImageList list) => NativeMethods.CacheSetList(Handle, list.DangerousHandle);
 
+    /// <summary>
+    /// Phase 4: the same folder re-sorted or with entries removed / restored. Frames whose
+    /// path is still listed are kept (re-indexed) instead of being decoded again.
+    /// </summary>
+    public void SyncList(NativeImageList list) => NativeMethods.CacheSyncList(Handle, list.DangerousHandle);
+
     public void SetViewport(uint width, uint height)
     {
         if (width > 0 && height > 0)

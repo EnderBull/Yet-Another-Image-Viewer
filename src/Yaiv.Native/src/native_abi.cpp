@@ -15,6 +15,9 @@
 #include "abi_types.h"
 #include "platform_decoders.h"
 #include "yaiv/core/directory_scanner.h"
+#include "yaiv/core/dock_layout.h"
+#include "yaiv/core/histogram.h"
+#include "yaiv/core/image_metadata.h"
 #include "yaiv/core/memory_budget.h"
 #include "yaiv/core/natural_sort.h"
 #include "yaiv/core/pixel_convert.h"
@@ -27,6 +30,15 @@ static_assert(offsetof(yaiv_decode_options, region_height) == 56, "yaiv_decode_o
 static_assert(sizeof(yaiv_image_info) == 48, "yaiv_image_info layout is mirrored in C#");
 static_assert(offsetof(yaiv_image_info, content_peak_nits) == 36, "yaiv_image_info layout is mirrored in C#");
 static_assert(sizeof(yaiv_sub_image) == 16, "yaiv_sub_image layout is mirrored in C#");
+// Phase 4
+static_assert(sizeof(yaiv_histogram) == 16 + 4 * 256 * 4, "yaiv_histogram layout is mirrored in C#");
+static_assert(offsetof(yaiv_histogram, luma) == 16 + 3 * 256 * 4, "yaiv_histogram layout is mirrored in C#");
+static_assert(sizeof(yaiv_dock_params) == 88, "yaiv_dock_params layout is mirrored in C#");
+static_assert(offsetof(yaiv_dock_params, falloff) == 80, "yaiv_dock_params layout is mirrored in C#");
+static_assert(sizeof(yaiv_dock_item) == 32, "yaiv_dock_item layout is mirrored in C#");
+static_assert(sizeof(yaiv_dock_result) == 56, "yaiv_dock_result layout is mirrored in C#");
+static_assert(static_cast<int>(YAIV_SORT_FILE_SIZE) == static_cast<int>(yaiv::core::SortKey::FileSize),
+              "YAIV_SORT_* mirrors core::SortKey");
 static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_FITS) == static_cast<std::uint32_t>(yaiv::core::kImageFlagFits),
               "YAIV_IMAGE_* mirrors core::ImageFlags");
 static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_MULTI_SIZE) ==
@@ -169,7 +181,7 @@ uint32_t YAIV_CALL yaiv_native_abi_version(void) {
 }
 
 const char* YAIV_CALL yaiv_native_version_string(void) {
-    return "Yaiv.Native 0.3.1 (Phase 3B)";
+    return "Yaiv.Native 0.4.0 (Phase 4)";
 }
 
 const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
@@ -241,7 +253,7 @@ yaiv_status YAIV_CALL yaiv_list_open(yaiv_list* list, const char* utf8Target) {
             list->directory.clear();
             return FromScanStatus(scan.status);
         }
-        list->list.Assign(std::move(scan.files), &filter);
+        list->list.Assign(std::move(scan.files), std::move(scan.infos), &filter);
         list->directory = std::move(scan.directory);
         if (!scan.selectedPath.empty()) {
             list->list.SelectPath(scan.selectedPath);
@@ -337,6 +349,66 @@ yaiv_status YAIV_CALL yaiv_list_get_directory(const yaiv_list* list, char* buffe
         return CopyString(list->directory, buffer, bufferSize, requiredSize);
     } catch (...) {
         return YAIV_E_FAILED;
+    }
+}
+
+// ---- list: Phase 4 sort orders / remove ----------------------------------------
+
+yaiv_status YAIV_CALL yaiv_list_set_sort(yaiv_list* list, yaiv_sort_key key, int32_t descending) {
+    if (list == nullptr || key < YAIV_SORT_NATURAL_NAME || key > YAIV_SORT_FILE_SIZE) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        std::lock_guard lock(list->mutex);
+        list->list.SetSortOrder(yaiv::core::SortOrder{static_cast<yaiv::core::SortKey>(key), descending != 0});
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_list_get_sort(const yaiv_list* list, yaiv_sort_key* outKey, int32_t* outDescending) {
+    if (list == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    std::lock_guard lock(list->mutex);
+    const yaiv::core::SortOrder order = list->list.GetSortOrder();
+    if (outKey != nullptr) {
+        *outKey = static_cast<yaiv_sort_key>(order.key);
+    }
+    if (outDescending != nullptr) {
+        *outDescending = order.descending ? 1 : 0;
+    }
+    return YAIV_OK;
+}
+
+yaiv_status YAIV_CALL yaiv_list_remove(yaiv_list* list, int32_t index, int32_t* outCurrent) {
+    if (list == nullptr || index < 0) {
+        return YAIV_E_INVALID_ARG;
+    }
+    std::lock_guard lock(list->mutex);
+    if (!list->list.Remove(static_cast<std::size_t>(index))) {
+        return YAIV_E_INVALID_ARG;
+    }
+    if (outCurrent != nullptr) {
+        const std::size_t i = list->list.CurrentIndex();
+        *outCurrent = i == yaiv::core::ImageList::npos ? -1 : static_cast<int32_t>(i);
+    }
+    return YAIV_OK;
+}
+
+int32_t YAIV_CALL yaiv_list_index_of(const yaiv_list* list, const char* utf8Path) {
+    if (list == nullptr || utf8Path == nullptr) {
+        return -1;
+    }
+    try {
+        std::lock_guard lock(list->mutex);
+        const auto i = list->list.IndexOf(utf8Path);
+        return i && *i <= static_cast<std::size_t>(std::numeric_limits<int32_t>::max()) ? static_cast<int32_t>(*i) : -1;
+    } catch (...) {
+        return -1;
     }
 }
 
@@ -580,6 +652,109 @@ yaiv_status YAIV_CALL yaiv_probe_sub_images(const char* utf8Path, yaiv_sub_image
             items[i] = yaiv_sub_image{e.index, e.width, e.height, e.bitsPerPixel};
         }
         return copy < total ? YAIV_E_BUFFER_TOO_SMALL : YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+// ---- Phase 4: metadata / histogram / Dock layout ---------------------------------
+
+yaiv_status YAIV_CALL yaiv_read_image_metadata(const char* utf8Path, char* buffer, int32_t bufferSize,
+                                               int32_t* requiredSize) {
+    if (requiredSize != nullptr) {
+        *requiredSize = 0;
+    }
+    if (utf8Path == nullptr || *utf8Path == '\0' || bufferSize < 0) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        yaiv::core::FileByteSource probe(utf8Path);
+        if (!probe.Exists()) {
+            return YAIV_E_NOT_FOUND;
+        }
+        if (!probe.IsOpen()) {
+            return YAIV_E_IO;
+        }
+        const std::string_view name = yaiv::core::FileNamePart(utf8Path);
+        const auto dot = name.rfind('.');
+        const std::string_view ext = dot == std::string_view::npos ? std::string_view{} : name.substr(dot + 1);
+        const yaiv::core::ImageMetadata metadata = yaiv::core::ReadImageMetadata(probe, ext);
+        return CopyString(yaiv::core::SerializeMetadata(metadata), buffer, bufferSize, requiredSize);
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_image_compute_histogram(const yaiv_image* image, uint32_t maxSamples,
+                                                   yaiv_histogram* outHistogram) {
+    if (image == nullptr || !image->image || outHistogram == nullptr ||
+        outHistogram->struct_size < sizeof(yaiv_histogram)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        const yaiv::core::Histogram h = yaiv::core::ComputeHistogram(
+            image->image->frame, maxSamples == 0 ? yaiv::core::kDefaultHistogramSamples : maxSamples);
+        outHistogram->step = h.stepX;
+        outHistogram->sample_count = h.samples;
+        std::copy(h.red.begin(), h.red.end(), outHistogram->red);
+        std::copy(h.green.begin(), h.green.end(), outHistogram->green);
+        std::copy(h.blue.begin(), h.blue.end(), outHistogram->blue);
+        std::copy(h.luma.begin(), h.luma.end(), outHistogram->luma);
+        return h.samples > 0 || image->image->frame.Valid() ? YAIV_OK : YAIV_E_INVALID_ARG;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_dock_layout(const yaiv_dock_params* params, int32_t first, yaiv_dock_item* items,
+                                       int32_t itemCount, yaiv_dock_result* outResult) {
+    if (params == nullptr || params->struct_size < sizeof(yaiv_dock_params) || params->count < 0 || first < 0 ||
+        itemCount < 0 || (itemCount > 0 && items == nullptr) ||
+        (outResult != nullptr && outResult->struct_size < sizeof(yaiv_dock_result))) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        yaiv::core::DockParams p;
+        p.count = static_cast<std::size_t>(params->count);
+        p.itemSize = params->item_size;
+        p.gap = params->gap;
+        p.padding = params->padding;
+        p.pointerX = params->pointer_x;
+        p.engagement = params->engagement;
+        p.maxScale = params->max_scale;
+        p.radius = params->radius;
+        p.falloff = params->falloff == YAIV_DOCK_FALLOFF_GAUSSIAN ? yaiv::core::DockFalloff::Gaussian
+                                                                  : yaiv::core::DockFalloff::Cosine;
+        p.clampToBounds = params->clamp_to_bounds != 0;
+        p.boundsMin = params->bounds_min;
+        p.boundsMax = params->bounds_max;
+        std::vector<yaiv::core::DockItem> laid(static_cast<std::size_t>(itemCount));
+        const yaiv::core::DockLayoutInfo info =
+            yaiv::core::ComputeDockLayout(p, static_cast<std::size_t>(first), laid);
+        const std::size_t valid =
+            static_cast<std::size_t>(first) >= p.count
+                ? 0
+                : std::min(laid.size(), p.count - static_cast<std::size_t>(first));
+        for (std::size_t i = 0; i < valid; ++i) {
+            items[i] = yaiv_dock_item{laid[i].left, laid[i].width, laid[i].center, laid[i].scale};
+        }
+        if (outResult != nullptr) {
+            outResult->influence_first = static_cast<int32_t>(std::min<std::size_t>(info.influenceFirst, static_cast<std::size_t>(std::numeric_limits<int32_t>::max())));
+            outResult->influence_last = static_cast<int32_t>(std::min<std::size_t>(info.influenceLast, static_cast<std::size_t>(std::numeric_limits<int32_t>::max())));
+            outResult->reserved = 0;
+            outResult->shift = info.shift;
+            outResult->total_extra = info.totalExtra;
+            outResult->rest_width = info.restWidth;
+            outResult->left = info.left;
+            outResult->right = info.right;
+        }
+        return YAIV_OK;
     } catch (const std::bad_alloc&) {
         return YAIV_E_OUT_OF_MEMORY;
     } catch (...) {

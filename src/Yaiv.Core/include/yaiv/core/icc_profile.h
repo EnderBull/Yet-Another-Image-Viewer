@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "yaiv/core/color_transfer.h"
@@ -66,5 +67,11 @@ struct IccMatrixShaper {
 // non-zero-black-point, or malformed profiles so callers fall back to lcms2.
 std::optional<IccMatrixShaper> ExtractIccMatrixShaper(const std::uint8_t* data, std::size_t size,
                                                       std::size_t lutSize) noexcept;
+
+// Phase 4: human readable profile name from the 'desc' tag — ICC v2
+// textDescriptionType (ASCII) or v4 multiLocalizedUnicodeType (UTF-16BE, the
+// English record preferred) — as UTF-8, trimmed, control characters removed,
+// at most 128 bytes. Empty when absent or malformed.
+std::string IccProfileDescription(const std::uint8_t* data, std::size_t size);
 
 }  // namespace yaiv::core
