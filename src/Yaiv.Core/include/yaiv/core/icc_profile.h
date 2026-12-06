@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Phase 3B: zero-dependency ICC profile inspection.
+//
+// Reads the header (data colour space) and, for matrix/TRC ("matrix-shaper")
+// profiles, the rXYZ/gXYZ/bXYZ colorants and the rTRC/gTRC/bTRC (or kTRC)
+// curves ('curv' and 'para' types). The summary tells Yaiv.Native whether an
+// embedded profile is equivalent to built-in math — sRGB, Display P3 or BT.2020
+// primaries with an sRGB (or gamma 2.2) / linear curve — so the common cases
+// skip lcms2 entirely and the rest (Adobe RGB, ProPhoto, CMYK, LUT profiles)
+// go through lcms2. Every offset is bounds checked.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+#include "yaiv/core/color_transfer.h"
+
+namespace yaiv::core {
+
+enum class IccColorSpace : std::uint8_t {
+    Unknown = 0,
+    Rgb = 1,
+    Gray = 2,
+    Cmyk = 3,
+    Lab = 4,
+    Other = 5,
+};
+
+struct IccSummary {
+    bool valid = false;           // header and tag table are sane
+    IccColorSpace colorSpace = IccColorSpace::Unknown;
+    bool matrixShaper = false;    // colorants + TRCs present (RGB) or kTRC (grey)
+    // Matched colorants (D50-adapted, tolerance 0.004); Unknown otherwise.
+    ColorPrimaries primaries = ColorPrimaries::Unknown;
+    // Srgb when every curve matches the sRGB EOTF (gamma 2.2 accepted), Linear
+    // for identity curves, Unknown otherwise.
+    TransferFunction transfer = TransferFunction::Unknown;
+};
+
+IccSummary ParseIccProfile(const std::uint8_t* data, std::size_t size) noexcept;
+
+// True when built-in math reproduces the profile: an RGB matrix-shaper with
+// known primaries and an sRGB / linear curve, or a grey profile with such a curve.
+bool IccIsBuiltinEquivalent(const IccSummary& summary) noexcept;
+
+// sRGB-equivalent (no conversion at all for 8-bit sRGB output).
+inline bool IccIsSrgbEquivalent(const IccSummary& s) noexcept {
+    return IccIsBuiltinEquivalent(s) && s.transfer == TransferFunction::Srgb &&
+           (s.colorSpace == IccColorSpace::Gray || s.primaries == ColorPrimaries::Bt709);
+}
+
+}  // namespace yaiv::core

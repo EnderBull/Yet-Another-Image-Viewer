@@ -28,6 +28,12 @@ public:
     static ExtensionFilter RawDefaults();
     // Vector formats rasterised by the platform (Direct2D SVG on Windows).
     static ExtensionFilter VectorDefaults();
+    // Phase 3B: modern codecs (libjxl / libavif / libheif, WIC store codecs as fallback).
+    static ExtensionFilter ModernDefaults();      // jxl, avif, heic, heif, hif
+    // Phase 3B: astronomical FITS (cfitsio).
+    static ExtensionFilter FitsDefaults();        // fit, fits, fts
+    // Phase 3B: Photoshop documents (zero-dependency composite reader).
+    static ExtensionFilter PhotoshopDefaults();   // psd, psb
 
     // Accepts "jpg", ".jpg" or "JPG".
     void Add(std::string_view extension);

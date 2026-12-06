@@ -232,6 +232,34 @@ public:
     }
 };
 
+// *.fits: Phase 3B FITS flag; grey 200 (Auto-STF) or 10 (fitsLinear).
+class FakeFitsDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "fake-fits"; }
+    std::vector<std::string> Extensions() const override { return {"fits", "fit", "fts"}; }
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override {
+        core::DecodeResult r;
+        if (!Exists(utf8Path)) {
+            r.status = core::DecodeStatus::NotFound;
+            return r;
+        }
+        r.image.frame = core::FrameBuffer::Allocate(2, 2, core::PixelFormat::Bgra8Premultiplied);
+        const std::uint8_t v = request.fitsLinear ? 10 : 200;
+        for (std::uint32_t y = 0; y < 2; ++y) {
+            auto* row = reinterpret_cast<std::uint8_t*>(r.image.frame.Row(y));
+            for (std::uint32_t i = 0; i < 8; ++i) {
+                row[i] = (i % 4) == 3 ? 255 : v;
+            }
+        }
+        r.image.sourceWidth = 2;
+        r.image.sourceHeight = 2;
+        r.image.formatName = "FITS";
+        r.image.flags = core::kImageFlagFits | core::kImageFlagHighBitDepth;
+        r.status = core::DecodeStatus::Ok;
+        return r;
+    }
+};
+
 }  // namespace
 
 void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
@@ -240,6 +268,7 @@ void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
     registry.Register(std::make_shared<FakeIcoDecoder>());
     registry.Register(std::make_shared<FakeVectorDecoder>());
     registry.Register(std::make_shared<FakeHdrDecoder>());
+    registry.Register(std::make_shared<FakeFitsDecoder>());
 }
 
 // ---- recording fake GPU backend (stands in for D3D11) --------------------------
@@ -383,7 +412,7 @@ TEST_CASE("abi: version, status strings, natural compare, supported extensions")
     CHECK_EQ(yaiv_natural_compare(nullptr, nullptr), 0);
     CHECK(yaiv_natural_compare(nullptr, "a") < 0);
 
-    CHECK_EQ(std::string(yaiv_supported_extensions()), std::string("gif;ico;jpeg;jpg;jxr;png;vec"));
+    CHECK_EQ(std::string(yaiv_supported_extensions()), std::string("fit;fits;fts;gif;ico;jpeg;jpg;jxr;png;vec"));
     CHECK_EQ(yaiv_is_supported_path("C:\\a\\B.JPG"), 1);
     CHECK_EQ(yaiv_is_supported_path("C:\\a\\b.txt"), 0);
     CHECK_EQ(yaiv_is_supported_path(nullptr), 0);
@@ -902,6 +931,48 @@ TEST_CASE("abi v3: HDR promotion, content peak, retain, convert to BGRA8") {
     CHECK(yaiv_image_retain(nullptr) == nullptr);
     CHECK_EQ(yaiv_image_convert_to_bgra8(nullptr, &sdr), YAIV_E_INVALID_ARG);
     CHECK_EQ(yaiv_image_convert_to_bgra8(nullptr, nullptr), YAIV_E_INVALID_ARG);
+}
+
+TEST_CASE("abi phase 3b: YAIV_IMAGE_FITS and YAIV_DECODE_FITS_LINEAR (binary compatible)") {
+    CHECK_EQ(static_cast<std::uint32_t>(YAIV_IMAGE_FITS), 1u << 8);
+    CHECK_EQ(static_cast<std::uint32_t>(YAIV_DECODE_FITS_LINEAR), 1u << 1);
+    CHECK_EQ(sizeof(yaiv_decode_options), static_cast<std::size_t>(64));
+    CHECK_EQ(sizeof(yaiv_image_info), static_cast<std::size_t>(48));
+    yaiv::test::ScopedTempDir dir("abi-fits");
+    const std::string fits = dir.Touch("M42 猎户座.fits");
+    CHECK_EQ(yaiv_is_supported_path(fits.c_str()), 1);
+    CHECK_EQ(yaiv_is_supported_path("x.FTS"), 1);
+
+    yaiv_image* img = nullptr;
+    REQUIRE(yaiv_decode_file(fits.c_str(), nullptr, &img) == YAIV_OK);
+    yaiv_image_info info{};
+    yaiv_image_get_info(img, &info);
+    CHECK((info.flags & YAIV_IMAGE_FITS) != 0u);
+    CHECK_EQ(yaiv_image_get_pixels(img)[0], 200);  // default: Auto-STF
+    yaiv_image_release(img);
+
+    yaiv_decode_options o{};
+    o.struct_size = sizeof(o);
+    o.pixel_format = YAIV_PIXEL_BGRA8_PREMULTIPLIED;
+    o.apply_orientation = 1;
+    o.sub_image_index = -1;
+    o.decode_flags = YAIV_DECODE_FITS_LINEAR;
+    REQUIRE(yaiv_decode_file(fits.c_str(), &o, &img) == YAIV_OK);
+    CHECK_EQ(yaiv_image_get_pixels(img)[0], 10);
+    yaiv_image_release(img);
+
+    o.decode_flags = YAIV_DECODE_FITS_LINEAR | YAIV_DECODE_NO_HDR_PROMOTION;
+    REQUIRE(yaiv_decode_file(fits.c_str(), &o, &img) == YAIV_OK);
+    CHECK_EQ(yaiv_image_get_pixels(img)[0], 10);
+    yaiv_image_release(img);
+
+    o.struct_size = 32;  // v2 layout: decode_flags not read -> Auto-STF
+    REQUIRE(yaiv_decode_file(fits.c_str(), &o, &img) == YAIV_OK);
+    CHECK_EQ(yaiv_image_get_pixels(img)[0], 200);
+    yaiv_image_release(img);
+
+    const char* exts = yaiv_supported_extensions();
+    CHECK(std::string(exts).find("fits") != std::string::npos);
 }
 
 TEST_CASE("abi v3: ICO sub-images — probe, default, buffer size, decode a size") {

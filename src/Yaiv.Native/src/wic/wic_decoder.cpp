@@ -699,7 +699,11 @@ DecodeResult DecodeAnimatedWebPAsStill(std::string_view utf8Path, const core::De
 }  // namespace
 
 std::vector<std::string> WicDecoder::Extensions() const {
-    return core::ExtensionFilter::Phase1Defaults().Extensions();
+    // Phase 3B: also the fallback for HEIF / AVIF / JPEG XL when the store
+    // codecs (HEIF / AV1 / JPEG XL Image Extensions) are installed.
+    core::ExtensionFilter filter = core::ExtensionFilter::Phase1Defaults();
+    filter.Merge(core::ExtensionFilter::ModernDefaults());
+    return filter.Extensions();
 }
 
 DecodeResult WicDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {

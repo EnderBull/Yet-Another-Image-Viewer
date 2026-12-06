@@ -27,6 +27,11 @@ static_assert(offsetof(yaiv_decode_options, region_height) == 56, "yaiv_decode_o
 static_assert(sizeof(yaiv_image_info) == 48, "yaiv_image_info layout is mirrored in C#");
 static_assert(offsetof(yaiv_image_info, content_peak_nits) == 36, "yaiv_image_info layout is mirrored in C#");
 static_assert(sizeof(yaiv_sub_image) == 16, "yaiv_sub_image layout is mirrored in C#");
+static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_FITS) == static_cast<std::uint32_t>(yaiv::core::kImageFlagFits),
+              "YAIV_IMAGE_* mirrors core::ImageFlags");
+static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_MULTI_SIZE) ==
+                  static_cast<std::uint32_t>(yaiv::core::kImageFlagMultiSize),
+              "YAIV_IMAGE_* mirrors core::ImageFlags");
 
 namespace {
 constexpr uint32_t kDecodeOptionsV2Size = 32;
@@ -164,7 +169,7 @@ uint32_t YAIV_CALL yaiv_native_abi_version(void) {
 }
 
 const char* YAIV_CALL yaiv_native_version_string(void) {
-    return "Yaiv.Native 0.3.0 (Phase 3A)";
+    return "Yaiv.Native 0.3.1 (Phase 3B)";
 }
 
 const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
@@ -424,6 +429,7 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
             if (options->struct_size >= sizeof(yaiv_decode_options)) {
                 request.subImageIndex = options->sub_image_index;
                 request.allowHdrPromotion = (options->decode_flags & YAIV_DECODE_NO_HDR_PROMOTION) == 0;
+                request.fitsLinear = (options->decode_flags & YAIV_DECODE_FITS_LINEAR) != 0;
                 if (!(options->vector_scale >= 0.0f) || !(options->region_width >= 0.0f) ||
                     !(options->region_height >= 0.0f)) {
                     return YAIV_E_INVALID_ARG;  // negative or NaN

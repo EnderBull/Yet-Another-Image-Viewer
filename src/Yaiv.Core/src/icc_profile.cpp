@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "yaiv/core/icc_profile.h"
+
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <optional>
+
+namespace yaiv::core {
+
+namespace {
+
+constexpr std::uint32_t Sig(char a, char b, char c, char d) noexcept {
+    return (static_cast<std::uint32_t>(static_cast<unsigned char>(a)) << 24) |
+           (static_cast<std::uint32_t>(static_cast<unsigned char>(b)) << 16) |
+           (static_cast<std::uint32_t>(static_cast<unsigned char>(c)) << 8) |
+           static_cast<std::uint32_t>(static_cast<unsigned char>(d));
+}
+
+std::uint32_t Be32(const std::uint8_t* p) noexcept {
+    return (static_cast<std::uint32_t>(p[0]) << 24) | (static_cast<std::uint32_t>(p[1]) << 16) |
+           (static_cast<std::uint32_t>(p[2]) << 8) | static_cast<std::uint32_t>(p[3]);
+}
+
+std::uint16_t Be16(const std::uint8_t* p) noexcept {
+    return static_cast<std::uint16_t>((p[0] << 8) | p[1]);
+}
+
+double S15Fixed16(const std::uint8_t* p) noexcept {
+    return static_cast<double>(static_cast<std::int32_t>(Be32(p))) / 65536.0;
+}
+
+struct Tag {
+    const std::uint8_t* data = nullptr;
+    std::size_t size = 0;
+};
+
+using Xyz = std::array<double, 3>;
+
+struct Profile {
+    const std::uint8_t* data;
+    std::size_t size;
+    std::uint32_t tagCount;
+
+    std::optional<Tag> Find(std::uint32_t sig) const noexcept {
+        for (std::uint32_t i = 0; i < tagCount; ++i) {
+            const std::uint8_t* e = data + 132 + static_cast<std::size_t>(i) * 12;
+            if (Be32(e) != sig) {
+                continue;
+            }
+            const std::uint32_t off = Be32(e + 4);
+            const std::uint32_t len = Be32(e + 8);
+            if (off > size || len > size - off || len < 8) {
+                return std::nullopt;
+            }
+            return Tag{data + off, len};
+        }
+        return std::nullopt;
+    }
+
+    std::optional<Xyz> ReadXyz(std::uint32_t sig) const noexcept {
+        const std::optional<Tag> t = Find(sig);
+        if (!t || t->size < 20 || Be32(t->data) != Sig('X', 'Y', 'Z', ' ')) {
+            return std::nullopt;
+        }
+        return Xyz{S15Fixed16(t->data + 8), S15Fixed16(t->data + 12), S15Fixed16(t->data + 16)};
+    }
+};
+
+// Evaluates a 'curv' / 'para' tone curve at x in [0,1].
+class Curve {
+public:
+    static std::optional<Curve> Read(const Tag& t) noexcept {
+        Curve c;
+        const std::uint32_t type = Be32(t.data);
+        if (type == Sig('c', 'u', 'r', 'v') && t.size >= 12) {
+            const std::uint32_t n = Be32(t.data + 8);
+            if (n > (t.size - 12) / 2) {
+                return std::nullopt;
+            }
+            c.kind_ = Kind::Table;
+            c.count_ = n;
+            c.table_ = t.data + 12;
+            if (n == 1) {
+                c.kind_ = Kind::Gamma;
+                c.p_[0] = Be16(t.data + 12) / 256.0;
+            } else if (n == 0) {
+                c.kind_ = Kind::Gamma;
+                c.p_[0] = 1.0;
+            }
+            return c;
+        }
+        if (type == Sig('p', 'a', 'r', 'a') && t.size >= 16) {
+            static constexpr int kParams[] = {1, 3, 4, 5, 7};
+            const std::uint16_t fn = Be16(t.data + 8);
+            if (fn > 4 || t.size < 12 + 4u * static_cast<std::size_t>(kParams[fn])) {
+                return std::nullopt;
+            }
+            c.kind_ = Kind::Parametric;
+            c.function_ = fn;
+            for (int i = 0; i < kParams[fn]; ++i) {
+                c.p_[static_cast<std::size_t>(i)] = S15Fixed16(t.data + 12 + 4 * i);
+            }
+            return c;
+        }
+        return std::nullopt;
+    }
+
+    double Eval(double x) const noexcept {
+        switch (kind_) {
+            case Kind::Gamma: return std::pow(x, p_[0]);
+            case Kind::Table: {
+                const double pos = x * static_cast<double>(count_ - 1);
+                const auto i = static_cast<std::uint32_t>(pos);
+                if (i + 1 >= count_) {
+                    return Be16(table_ + 2 * (count_ - 1)) / 65535.0;
+                }
+                const double f = pos - i;
+                return (Be16(table_ + 2 * i) * (1.0 - f) + Be16(table_ + 2 * (i + 1)) * f) / 65535.0;
+            }
+            case Kind::Parametric:
+            default: {
+                const double g = p_[0], a = p_[1], b = p_[2], c = p_[3], d = p_[4], e = p_[5], f = p_[6];
+                const auto pw = [g](double v) { return v > 0.0 ? std::pow(v, g) : 0.0; };
+                switch (function_) {
+                    case 0: return pw(x);
+                    case 1: return a != 0.0 && x >= -b / a ? pw(a * x + b) : 0.0;
+                    case 2: return (a != 0.0 && x >= -b / a ? pw(a * x + b) : 0.0) + c;
+                    case 3: return x >= d ? pw(a * x + b) : c * x;
+                    case 4:
+                    default: return x >= d ? pw(a * x + b) + e : c * x + f;
+                }
+            }
+        }
+    }
+
+private:
+    enum class Kind { Gamma, Table, Parametric };
+    Kind kind_ = Kind::Gamma;
+    std::uint16_t function_ = 0;
+    std::uint32_t count_ = 0;
+    const std::uint8_t* table_ = nullptr;
+    std::array<double, 7> p_{};
+};
+
+TransferFunction Classify(const Curve& c) noexcept {
+    static constexpr double kX[] = {0.02, 0.1, 0.2, 0.35, 0.5, 0.65, 0.8, 0.95};
+    bool srgb = true;
+    bool linear = true;
+    for (double x : kX) {
+        const double v = c.Eval(x);
+        if (!std::isfinite(v)) {
+            return TransferFunction::Unknown;
+        }
+        srgb = srgb && std::fabs(v - SrgbToLinear(static_cast<float>(x))) < 0.01;
+        linear = linear && std::fabs(v - x) < 0.003;
+    }
+    return srgb ? TransferFunction::Srgb : linear ? TransferFunction::Linear : TransferFunction::Unknown;
+}
+
+bool Near(const Xyz& a, const Xyz& b) noexcept {
+    for (std::size_t i = 0; i < 3; ++i) {
+        if (std::fabs(a[i] - b[i]) > 0.004) {
+            return false;
+        }
+    }
+    return true;
+}
+
+ColorPrimaries MatchPrimaries(const Xyz& r, const Xyz& g, const Xyz& b) noexcept {
+    struct Ref {
+        ColorPrimaries p;
+        Xyz r, g, b;
+    };
+    static constexpr Ref kRefs[] = {
+        {ColorPrimaries::Bt709, {0.4360, 0.2225, 0.0139}, {0.3851, 0.7169, 0.0971}, {0.1430, 0.0606, 0.7139}},
+        {ColorPrimaries::DisplayP3, {0.5151, 0.2412, -0.0011}, {0.2920, 0.6922, 0.0419}, {0.1571, 0.0666, 0.7841}},
+        {ColorPrimaries::Bt2020, {0.6735, 0.2790, -0.0019}, {0.1657, 0.6753, 0.0300}, {0.1250, 0.0456, 0.7969}},
+    };
+    for (const Ref& ref : kRefs) {
+        if (Near(r, ref.r) && Near(g, ref.g) && Near(b, ref.b)) {
+            return ref.p;
+        }
+    }
+    return ColorPrimaries::Unknown;
+}
+
+}  // namespace
+
+IccSummary ParseIccProfile(const std::uint8_t* data, std::size_t size) noexcept {
+    IccSummary s;
+    if (data == nullptr || size < 132 || Be32(data + 36) != Sig('a', 'c', 's', 'p')) {
+        return s;
+    }
+    const std::uint32_t declared = Be32(data);
+    if (declared < 132 || declared > size) {
+        return s;
+    }
+    size = declared;
+    const std::uint32_t tagCount = Be32(data + 128);
+    if (tagCount > 1024 || 132 + static_cast<std::size_t>(tagCount) * 12 > size) {
+        return s;
+    }
+    s.valid = true;
+    switch (Be32(data + 16)) {
+        case Sig('R', 'G', 'B', ' '): s.colorSpace = IccColorSpace::Rgb; break;
+        case Sig('G', 'R', 'A', 'Y'): s.colorSpace = IccColorSpace::Gray; break;
+        case Sig('C', 'M', 'Y', 'K'): s.colorSpace = IccColorSpace::Cmyk; break;
+        case Sig('L', 'a', 'b', ' '): s.colorSpace = IccColorSpace::Lab; break;
+        default: s.colorSpace = IccColorSpace::Other; break;
+    }
+    const Profile p{data, size, tagCount};
+    if (s.colorSpace == IccColorSpace::Gray) {
+        const std::optional<Tag> k = p.Find(Sig('k', 'T', 'R', 'C'));
+        const std::optional<Curve> c = k ? Curve::Read(*k) : std::nullopt;
+        if (c) {
+            s.matrixShaper = true;
+            s.transfer = Classify(*c);
+        }
+        return s;
+    }
+    if (s.colorSpace != IccColorSpace::Rgb) {
+        return s;
+    }
+    const std::optional<Xyz> r = p.ReadXyz(Sig('r', 'X', 'Y', 'Z'));
+    const std::optional<Xyz> g = p.ReadXyz(Sig('g', 'X', 'Y', 'Z'));
+    const std::optional<Xyz> b = p.ReadXyz(Sig('b', 'X', 'Y', 'Z'));
+    const std::optional<Tag> rt = p.Find(Sig('r', 'T', 'R', 'C'));
+    const std::optional<Tag> gt = p.Find(Sig('g', 'T', 'R', 'C'));
+    const std::optional<Tag> bt = p.Find(Sig('b', 'T', 'R', 'C'));
+    if (!r || !g || !b || !rt || !gt || !bt) {
+        return s;
+    }
+    const std::optional<Curve> rc = Curve::Read(*rt);
+    const std::optional<Curve> gc = Curve::Read(*gt);
+    const std::optional<Curve> bc = Curve::Read(*bt);
+    if (!rc || !gc || !bc) {
+        return s;
+    }
+    s.matrixShaper = true;
+    s.primaries = MatchPrimaries(*r, *g, *b);
+    const TransferFunction tr = Classify(*rc);
+    s.transfer = tr == Classify(*gc) && tr == Classify(*bc) ? tr : TransferFunction::Unknown;
+    // A2B (LUT) tags take precedence over the matrix in CMMs: not equivalent.
+    if (p.Find(Sig('A', '2', 'B', '0'))) {
+        s.matrixShaper = false;
+    }
+    return s;
+}
+
+bool IccIsBuiltinEquivalent(const IccSummary& s) noexcept {
+    if (!s.valid || !s.matrixShaper ||
+        (s.transfer != TransferFunction::Srgb && s.transfer != TransferFunction::Linear)) {
+        return false;
+    }
+    if (s.colorSpace == IccColorSpace::Gray) {
+        return true;
+    }
+    return s.colorSpace == IccColorSpace::Rgb && s.primaries != ColorPrimaries::Unknown;
+}
+
+}  // namespace yaiv::core

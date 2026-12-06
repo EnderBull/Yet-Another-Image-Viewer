@@ -23,6 +23,14 @@ add_library(Yaiv.Core STATIC
     src/animation.cpp
     src/render_model.cpp
     src/svg_style_inliner.cpp
+    # Phase 3B: shared pixel packing, JPEG metadata + Ultra HDR gain maps,
+    # PSD / PSB composite reader, FITS Auto-STF / debayer math
+    src/pixel_pack.cpp
+    src/jpeg_metadata.cpp
+    src/gainmap.cpp
+    src/psd_decoder.cpp
+    src/fits_stretch.cpp
+    src/icc_profile.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC

@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Phase 3B: cfitsio FITS decoder (YAIV_HAVE_CFITSIO) for .fit / .fits / .fts.
+//
+//   - the file is read through core::ReadFileBytes (UTF-16 path on Windows) and
+//     opened with fits_open_memfile, so Chinese paths always work;
+//   - the first IMAGE HDU with NAXIS >= 2 is used (empty primary HDUs and
+//     tile-compressed images are handled by cfitsio); 8 / 16 / 32-bit integers
+//     and 32 / 64-bit floats are read as float with BSCALE / BZERO applied;
+//     NAXIS3 >= 3 -> RGB planes;
+//   - BAYERPAT (+ XBAYROFF / YBAYROFF) -> Malvar-He-Cutler debayer (superpixel
+//     for the Preview tier), ROWORDER handled, Auto-STF (default) or linear
+//     (DecodeRequest::fitsLinear) rendering by Yaiv.Core; kImageFlagFits set;
+//   - cfitsio calls are serialised by a process-wide mutex unless the library
+//     reports a reentrant build (its file table / error stack are global); the
+//     heavy debayer / stretch work runs outside the lock.
+#pragma once
+
+#include "yaiv/core/image_decoder.h"
+
+namespace yaiv::native::codecs {
+
+class FitsDecoder final : public core::IImageDecoder {
+public:
+    std::string_view Name() const noexcept override { return "cfitsio"; }
+    std::vector<std::string> Extensions() const override;
+    int Priority() const noexcept override { return 20; }
+    core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
+};
+
+}  // namespace yaiv::native::codecs

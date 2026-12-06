@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Decoder abstraction. Phase 1 ships a WIC implementation (Yaiv.Native);
-// Phase 2/3 add LibRaw, libjxl, libheif, libavif, libultrahdr, cfitsio, ...
-// simply by registering more IImageDecoder instances in the DecoderRegistry.
+// Phase 2/3 add LibRaw, libjxl, libheif, libavif, cfitsio, libtiff, libpng,
+// libwebp, libjpeg-turbo (+ Ultra HDR gain maps) and PSD/PSB simply by
+// registering more IImageDecoder instances in the DecoderRegistry.
 #pragma once
 
 #include <atomic>
@@ -54,6 +55,9 @@ struct DecodeRequest {
     std::int32_t subImageIndex = -1;
     // HDR sources (float JPEG XR, PQ / HLG PNG) are returned as RGBA16F scRGB
     // even when BGRA8 was requested, so the renderer can show real HDR.
+    // Phase 3B: the same rule lets ICC-managed wide-gamut sources (Display P3,
+    // Adobe RGB, ProPhoto, ...) come back as RGBA16F linear scRGB (not flagged
+    // HDR) so colours outside sRGB survive as negative / >1 coordinates.
     bool allowHdrPromotion = true;
     // Vector formats (SVG): rasterisation scale relative to the intrinsic size
     // (0 = 1.0). The result is still bounded by maxWidth / maxHeight.
@@ -64,6 +68,10 @@ struct DecodeRequest {
     float regionY = 0.0f;
     float regionWidth = 0.0f;
     float regionHeight = 0.0f;
+    // Phase 3B ----------------------------------------------------------
+    // FITS: false (default) = Auto-STF stretch (faint nebulae visible at once),
+    // true = original linear brightness (valid min/max or 0..1 mapping).
+    bool fitsLinear = false;
 };
 
 enum class DecodeStatus : std::int32_t {
@@ -89,6 +97,8 @@ enum ImageFlags : std::uint32_t {
     kImageFlagVector = 1u << 5,        // resolution independent (SVG): re-rasterise when zooming
     kImageFlagHighBitDepth = 1u << 6,  // > 8 bits per channel in the source
     kImageFlagMultiSize = 1u << 7,     // several embedded sizes (ICO): see ListSubImages
+    // Phase 3B
+    kImageFlagFits = 1u << 8,          // astronomical FITS (Auto-STF / linear toggle: DecodeRequest::fitsLinear)
 };
 
 struct DecodedImage {

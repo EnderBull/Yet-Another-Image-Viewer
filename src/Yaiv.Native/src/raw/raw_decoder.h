@@ -3,13 +3,16 @@
 //
 //   Stage one  (QualityTier::Preview — browsing / burst playback):
 //       Yaiv.Core RawPreviewExtractor finds the embedded JPEG preview in a few
-//       small reads, WIC decodes it from memory (IWICStream::InitializeFromMemory)
-//       straight to the screen-sized box. Milliseconds per frame.
-//   Stage two  (QualityTier::Full — dwell / zoom):
-//       YAIV_HAS_LIBRAW (Phase 3): full LibRaw demosaic.
-//       Otherwise the system WIC RAW codec ("Raw Image Extension") when
-//       installed; if not, the largest embedded preview is returned and flagged
-//       kImageFlagEmbeddedPreview so the UI can say so.
+//       small reads; libjpeg-turbo (YAIV_HAVE_TURBOJPEG, native IDCT scaling)
+//       or WIC decodes it from memory straight to the screen-sized box.
+//       Milliseconds per frame.
+//   Stage two  (QualityTier::Full — dwell 150 ms / zoom):
+//       YAIV_HAVE_LIBRAW (Phase 3B): thread-safe LibRaw demosaic (camera white
+//       balance, camera orientation, 16-bit linear -> RGBA16F scRGB), file read
+//       through std::filesystem so UTF-8 / Chinese paths work.
+//       Otherwise / on failure the system WIC RAW codec ("Raw Image Extension")
+//       when installed; if not, the largest embedded preview is returned and
+//       flagged kImageFlagEmbeddedPreview so the UI can say so.
 #pragma once
 
 #include "yaiv/core/image_decoder.h"

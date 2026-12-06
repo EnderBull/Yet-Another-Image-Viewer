@@ -359,6 +359,22 @@
                                        Text="HDR" />
                         </Button>
 
+                        <!-- Phase 3B: FITS picture — Auto-STF stretch / original linear brightness -->
+                        <Button x:Name="FitsButton"
+                                Click="FitsButton_Click"
+                                MinWidth="42"
+                                Height="30"
+                                Padding="7,0"
+                                Style="{StaticResource StatusBarButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="FITS：自动拉伸 / 原亮度"
+                                AutomationProperties.Name="切换 FITS 自动拉伸与原始亮度">
+                            <TextBlock x:Name="FitsButtonText"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Text="自动拉伸" />
+                        </Button>
+
                         <!-- Transparent picture: checkerboard / black / white / dark grey background -->
                         <Button x:Name="BackgroundButton"
                                 Click="BackgroundButton_Click"

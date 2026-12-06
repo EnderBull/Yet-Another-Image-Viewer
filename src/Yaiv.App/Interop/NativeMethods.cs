@@ -62,6 +62,8 @@ internal enum NativeImageFlags : uint
     Vector = 1u << 5,
     HighBitDepth = 1u << 6,
     MultiSize = 1u << 7,
+    /// <summary>Phase 3B: astronomical FITS (Auto-STF / linear toggle).</summary>
+    Fits = 1u << 8,
 }
 
 [Flags]
@@ -69,6 +71,8 @@ internal enum NativeDecodeFlags : uint
 {
     None = 0,
     NoHdrPromotion = 1u << 0,
+    /// <summary>Phase 3B: FITS original linear brightness instead of the Auto-STF stretch.</summary>
+    FitsLinear = 1u << 1,
 }
 
 /// <summary>Transparency background drawn behind alpha &lt; 1 pixels (decision Q15).</summary>
