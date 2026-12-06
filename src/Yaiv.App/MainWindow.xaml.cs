@@ -1998,22 +1998,31 @@ public sealed partial class MainWindow : Window
     private void ApplyFrostedStyle(bool renderImmediately)
     {
         double btnOp = AppConfig.Browse.ButtonGlassOpacity;
+        double btnBr = AppConfig.Browse.ButtonGlassBrightness;
         double panelOp = AppConfig.Browse.PanelGlassOpacity;
+        double panelBr = AppConfig.Browse.PanelGlassBrightness;
         TreeGlassButton.FallbackOpacity = btnOp;
+        TreeGlassButton.FallbackBrightness = btnBr;
         InfoGlassButton.FallbackOpacity = btnOp;
+        InfoGlassButton.FallbackBrightness = btnBr;
         PrevGlassButton.FallbackOpacity = btnOp;
+        PrevGlassButton.FallbackBrightness = btnBr;
         NextGlassButton.FallbackOpacity = btnOp;
+        NextGlassButton.FallbackBrightness = btnBr;
         if (_tree is not null)
         {
             _tree.FallbackOpacity = panelOp;
+            _tree.FallbackBrightness = panelBr;
         }
         if (_info is not null)
         {
             _info.FallbackOpacity = panelOp;
+            _info.FallbackBrightness = panelBr;
         }
         if (_filmstrip is not null)
         {
             _filmstrip.FallbackOpacity = panelOp;
+            _filmstrip.FallbackBrightness = panelBr;
         }
         if (_viewerMode && Viewer.IsGpuRendering)
         {
@@ -2255,6 +2264,7 @@ public sealed partial class MainWindow : Window
             {
                 UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
                 FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
+                FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
             };
             _tree.SetSortState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             _tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
@@ -2345,6 +2355,7 @@ public sealed partial class MainWindow : Window
             {
                 UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
                 FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
+                FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
             };
             _info.CloseRequested += (_, _) => SetInfoOpen(false);
             _info.VisualChanged += (_, _) =>
@@ -2494,6 +2505,7 @@ public sealed partial class MainWindow : Window
         {
             UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
             FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
+            FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
         };
         _filmstrip.Attach(_thumbnails);
         _filmstrip.ItemInvoked += (_, index) => OnFilmstripItemInvoked(index);

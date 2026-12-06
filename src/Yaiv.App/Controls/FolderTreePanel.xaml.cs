@@ -245,6 +245,12 @@ public sealed partial class FolderTreePanel : UserControl
         set => _morph.FallbackOpacity = value;
     }
 
+    internal double FallbackBrightness
+    {
+        get => _morph.FallbackBrightness;
+        set => _morph.FallbackBrightness = value;
+    }
+
     internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel) =>
         _morph.TryGetFrostedPanelIn(target, scaleX, scaleY, out panel);
 

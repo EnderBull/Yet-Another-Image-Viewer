@@ -83,10 +83,12 @@ struct FrostedPanel {
 };
 
 struct FrostedStyle {
-    float buttonOpacity = 0.50f;  // 0..1 tint opacity for the 4 circular buttons
-    float buttonBlur = 1.0f;      // 0..2 blur strength for the 4 circular buttons
-    float panelOpacity = 0.58f;   // 0..1 tint opacity for Dock + Left/Right panels
-    float panelBlur = 1.0f;       // 0..2 blur strength for Dock + Left/Right panels
+    float buttonOpacity = 0.50f;     // 0..1 tint opacity for the 4 circular buttons
+    float buttonBlur = 1.0f;         // 0..2 blur strength for the 4 circular buttons
+    float panelOpacity = 0.58f;      // 0..1 tint opacity for Dock + Left/Right panels
+    float panelBlur = 1.0f;          // 0..2 blur strength for Dock + Left/Right panels
+    float buttonBrightness = 1.0f;   // 0..2 perceptual brightness for the 4 circular buttons
+    float panelBrightness = 1.0f;    // 0..2 perceptual brightness for Dock + Left/Right panels
 };
 
 struct RenderInput {
@@ -129,8 +131,9 @@ struct alignas(16) RenderConstants {
     float frostedPanelsRect[kMaxFrostedPanels][4];  // cx, cy, halfW, halfH (swap chain pixels)
     float frostedPanelsParam[kMaxFrostedPanels][4]; // cornerRadius, opacity, 0, 0
     float frostedStyle[4];                          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
+    float frostedBrightness[4];                     // buttonBrightness, panelBrightness, 0, 0
 };
-static_assert(sizeof(RenderConstants) == 24 * 16, "RenderConstants is mirrored in HLSL");
+static_assert(sizeof(RenderConstants) == 25 * 16, "RenderConstants is mirrored in HLSL");
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept;
 // Target pixels per texel of a layer at the current zoom.

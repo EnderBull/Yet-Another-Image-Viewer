@@ -42,6 +42,7 @@ internal sealed class PanelMorphController
     private TimeSpan _lastTick;
     private bool _useGpuBackdrop;
     private double _fallbackOpacity = 0.58;
+    private double _fallbackBrightness = 1.0;
 
     // Live morph geometry in _host local DIPs (used by TryGetFrostedPanelIn).
     private double _curLeft;
@@ -113,6 +114,48 @@ internal sealed class PanelMorphController
                 UpdateBackdropBrush();
             }
         }
+    }
+
+    public double FallbackBrightness
+    {
+        get => _fallbackBrightness;
+        set
+        {
+            double clamped = Math.Clamp(double.IsFinite(value) ? value : 1.0, 0.0, 2.0);
+            if (Math.Abs(_fallbackBrightness - clamped) > 0.001)
+            {
+                _fallbackBrightness = clamped;
+                UpdateBackdropBrush();
+            }
+        }
+    }
+
+    /// <summary>Matches the D3D11 shader's perceptual sRGB glass tint brightness for non-GPU fallback surfaces.</summary>
+    public static Windows.UI.Color AdjustedGlassColor(bool dark, double opacity, double brightness)
+    {
+        double a = Math.Clamp(double.IsFinite(opacity) ? opacity : 0.58, 0.0, 1.0);
+        double b = Math.Clamp(double.IsFinite(brightness) ? brightness : 1.0, 0.0, 2.0);
+        double r = dark ? 0x18 / 255.0 : 0xF4 / 255.0;
+        double g = dark ? 0x1A / 255.0 : 0xF5 / 255.0;
+        double bl = dark ? 0x20 / 255.0 : 0xF8 / 255.0;
+        if (b < 1.0)
+        {
+            r *= b;
+            g *= b;
+            bl *= b;
+        }
+        else if (b > 1.0)
+        {
+            double lift = (b - 1.0) * 0.88;
+            r = Lerp(r, 0.97, lift);
+            g = Lerp(g, 0.98, lift);
+            bl = Lerp(bl, 0.995, lift);
+        }
+        return Windows.UI.Color.FromArgb(
+            (byte)Math.Round(a * 255.0),
+            (byte)Math.Round(Math.Clamp(r, 0.0, 1.0) * 255.0),
+            (byte)Math.Round(Math.Clamp(g, 0.0, 1.0) * 255.0),
+            (byte)Math.Round(Math.Clamp(bl, 0.0, 1.0) * 255.0));
     }
 
     public void SetOpen(bool open)
@@ -276,11 +319,8 @@ internal sealed class PanelMorphController
         else
         {
             _backdrop.Visibility = Visibility.Visible;
-            byte a = (byte)Math.Round(_fallbackOpacity * 255.0);
             bool dark = _host.ActualTheme == ElementTheme.Dark;
-            Windows.UI.Color tint = dark
-                ? Windows.UI.Color.FromArgb(a, 0x18, 0x1A, 0x20)
-                : Windows.UI.Color.FromArgb(a, 0xF4, 0xF5, 0xF8);
+            Windows.UI.Color tint = AdjustedGlassColor(dark, _fallbackOpacity, _fallbackBrightness);
             _backdrop.Background = new SolidColorBrush(tint);
             _backdrop.BorderBrush = ThemeBrushes.Get(_host, "YaivDrawerBorderBrush");
             _backdrop.BorderThickness = new Thickness(1);

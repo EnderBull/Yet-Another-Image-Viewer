@@ -66,6 +66,7 @@ public sealed partial class FilmstripBar : UserControl
     private int _suppressNextCenterIndex = -1;
     private bool _useGpuBackdrop;
     private double _fallbackOpacity = 0.58;
+    private double _fallbackBrightness = 1.0;
     private TimeSpan _lastTick;
     private (int First, int Last) _wantedRange = (-1, -1);
     private int _pressedIndex = -1;
@@ -133,6 +134,20 @@ public sealed partial class FilmstripBar : UserControl
         }
     }
 
+    internal double FallbackBrightness
+    {
+        get => _fallbackBrightness;
+        set
+        {
+            double clamped = Math.Clamp(double.IsFinite(value) ? value : 1.0, 0.0, 2.0);
+            if (Math.Abs(_fallbackBrightness - clamped) > 0.001)
+            {
+                _fallbackBrightness = clamped;
+                UpdateCardBackdrop();
+            }
+        }
+    }
+
     internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel)
     {
         panel = default;
@@ -171,11 +186,8 @@ public sealed partial class FilmstripBar : UserControl
         }
         else
         {
-            byte a = (byte)Math.Round(_fallbackOpacity * 255.0);
             bool dark = ActualTheme == ElementTheme.Dark;
-            Windows.UI.Color tint = dark
-                ? Windows.UI.Color.FromArgb(a, 0x18, 0x1A, 0x20)
-                : Windows.UI.Color.FromArgb(a, 0xF4, 0xF5, 0xF8);
+            Windows.UI.Color tint = PanelMorphController.AdjustedGlassColor(dark, _fallbackOpacity, _fallbackBrightness);
             Card.Background = new SolidColorBrush(tint);
             Card.BorderBrush = ThemeBrushes.Get(this, "YaivFilmstripBorderBrush");
         }

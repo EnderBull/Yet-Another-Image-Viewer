@@ -333,7 +333,7 @@ internal struct NativeFrostedPanel
     public float Reserved1;
 }
 
-/// <summary>Mirror of <c>yaiv_frosted_style</c> (16 bytes).</summary>
+/// <summary>Mirror of <c>yaiv_frosted_style</c> (24 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeFrostedStyle
 {
@@ -341,6 +341,8 @@ internal struct NativeFrostedStyle
     public float ButtonBlur;
     public float PanelOpacity;
     public float PanelBlur;
+    public float ButtonBrightness;
+    public float PanelBrightness;
 }
 
 /// <summary>Mirror of <c>yaiv_render_params</c> (80 bytes).</summary>

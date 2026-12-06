@@ -29,6 +29,7 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedPanelsRect[3];  // cx, cy, halfW, halfH (swap chain pixels)
     float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
+    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, 0, 0
 };
 
 cbuffer BlurConstants : register(b1)
@@ -308,6 +309,28 @@ float FrostedGrain(float2 p)
     return (n - 0.5) * 0.0045;
 }
 
+// Applies tint opacity and perceptual brightness (0..2, 1.0 = theme default) to frosted glass.
+float3 ApplyFrostedSurface(float3 blurred, float3 baseTintSrgb, float opacity, float brightness, float bgScale)
+{
+    float b = clamp(brightness, 0.0, 2.0);
+    float3 tintSrgb = baseTintSrgb;
+    float3 glassBg = blurred;
+    if (b < 1.0)
+    {
+        tintSrgb = baseTintSrgb * b;
+        float bgDim = lerp(0.18, 1.0, b * b);
+        glassBg = blurred * bgDim;
+    }
+    else if (b > 1.0)
+    {
+        float lift = b - 1.0;
+        tintSrgb = lerp(baseTintSrgb, float3(0.97, 0.98, 0.995), lift * 0.88);
+        glassBg = lerp(blurred, max(blurred, float3(bgScale, bgScale, bgScale)), lift * 0.30);
+    }
+    float3 tint = SrgbToLinear(tintSrgb) * bgScale;
+    return lerp(glassBg, tint, opacity);
+}
+
 float4 PSMain(VSOut input) : SV_Target
 {
     float2 p = input.pos.xy; // pixel centre in swap chain pixels
@@ -364,24 +387,23 @@ float4 PSMain(VSOut input) : SV_Target
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
     float3 col = baseCol;
 
-    // Layer A: floating buttons (shared buttonOpacity & buttonBlur)
+    // Layer A: floating buttons (shared buttonOpacity, buttonBlur & buttonBrightness)
     [branch] if (btnMask > 0.001 && panelMask < 0.999)
     {
         float3 blurred = SampleFrostedBackdrop(p, baseCol, FrostedStyle.y, bgScale);
-        float3 tint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale; // #181A20
-        float3 frosted = lerp(blurred, tint, FrostedStyle.x);
+        float3 frosted = ApplyFrostedSurface(blurred, float3(0.094, 0.102, 0.125), FrostedStyle.x,
+                                             FrostedBrightness.x, bgScale);
         frosted += SrgbToLinear(float3(0.16, 0.16, 0.16)) * bgScale * (0.28 * btnHover);
         col = lerp(col, frosted, btnMask);
     }
 
-    // Layer B: Dock & Left/Right panels (shared panelOpacity & panelBlur, theme-aware tint)
+    // Layer B: Dock & Left/Right panels (shared panelOpacity, panelBlur & panelBrightness)
     [branch] if (panelMask > 0.001)
     {
         float3 blurred = SampleFrostedBackdrop(p, col, FrostedStyle.w, bgScale);
-        float3 darkTint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale;  // #181A20
-        float3 lightTint = SrgbToLinear(float3(0.957, 0.961, 0.973)) * bgScale; // #F4F5F8
-        float3 tint = Peaks.w > 0.5 ? darkTint : lightTint;
-        float3 frosted = lerp(blurred, tint, FrostedStyle.z);
+        float3 baseTintSrgb = Peaks.w > 0.5 ? float3(0.094, 0.102, 0.125) : float3(0.957, 0.961, 0.973);
+        float3 frosted = ApplyFrostedSurface(blurred, baseTintSrgb, FrostedStyle.z,
+                                             FrostedBrightness.y, bgScale);
         frosted = max(frosted + FrostedGrain(p) * bgScale, 0.0);
         // Crisp 1 px hairline rim matching Win11 frosted acrylic surfaces.
         float3 rim = Peaks.w > 0.5 ? SrgbToLinear(float3(0.32, 0.34, 0.38)) * bgScale

@@ -51,12 +51,16 @@ internal static partial class SettingsDialog
         panel.Children.Add(SectionHeader("毛玻璃与透明度"));
         Slider btnOpacitySlider = CreatePercentSlider("悬浮按钮（4 个）背景不透明度", browse.ButtonGlassOpacity * 100.0, 0, 100, 5);
         Slider btnBlurSlider = CreatePercentSlider("悬浮按钮（4 个）模糊强度", browse.ButtonGlassBlur * 100.0, 0, 200, 10);
+        Slider btnBrightnessSlider = CreatePercentSlider("悬浮按钮（4 个）明度", browse.ButtonGlassBrightness * 100.0, 0, 200, 5);
         Slider panelOpacitySlider = CreatePercentSlider("Dock 栏与侧边面板背景不透明度", browse.PanelGlassOpacity * 100.0, 0, 100, 5);
         Slider panelBlurSlider = CreatePercentSlider("Dock 栏与侧边面板模糊强度", browse.PanelGlassBlur * 100.0, 0, 200, 10);
+        Slider panelBrightnessSlider = CreatePercentSlider("Dock 栏与侧边面板明度", browse.PanelGlassBrightness * 100.0, 0, 200, 5);
         panel.Children.Add(btnOpacitySlider);
         panel.Children.Add(btnBlurSlider);
+        panel.Children.Add(btnBrightnessSlider);
         panel.Children.Add(panelOpacitySlider);
         panel.Children.Add(panelBlurSlider);
+        panel.Children.Add(panelBrightnessSlider);
 
         // ---- controls & browsing
         panel.Children.Add(SectionHeader("操控与浏览"));
@@ -155,8 +159,10 @@ internal static partial class SettingsDialog
         browse.DockScale = dockSlider.Value;
         browse.ButtonGlassOpacity = btnOpacitySlider.Value / 100.0;
         browse.ButtonGlassBlur = btnBlurSlider.Value / 100.0;
+        browse.ButtonGlassBrightness = btnBrightnessSlider.Value / 100.0;
         browse.PanelGlassOpacity = panelOpacitySlider.Value / 100.0;
         browse.PanelGlassBlur = panelBlurSlider.Value / 100.0;
+        browse.PanelGlassBrightness = panelBrightnessSlider.Value / 100.0;
         browse.Normalize();
         var background = (BackgroundMode)Math.Clamp(backgroundBox.SelectedIndex, 0, 3);
         return new SettingsResult(cacheSection.Commit(), browse, background);

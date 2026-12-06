@@ -186,8 +186,10 @@ internal sealed class BrowseSettings
 
     public const double DefaultButtonGlassOpacity = 0.50;
     public const double DefaultButtonGlassBlur = 1.00;
+    public const double DefaultButtonGlassBrightness = 1.00;
     public const double DefaultPanelGlassOpacity = 0.58;
     public const double DefaultPanelGlassBlur = 1.00;
+    public const double DefaultPanelGlassBrightness = 1.00;
 
     public AppTheme Theme { get; set; } = AppTheme.System;
 
@@ -204,15 +206,19 @@ internal sealed class BrowseSettings
 
     public double DockScale { get; set; } = DefaultDockScale;
 
-    /// <summary>Shared tint opacity (0..1) and blur strength (0..2) for the 4 circular floating buttons.</summary>
+    /// <summary>Shared tint opacity (0..1), blur strength (0..2) and brightness (0..2) for the 4 circular floating buttons.</summary>
     public double ButtonGlassOpacity { get; set; } = DefaultButtonGlassOpacity;
 
     public double ButtonGlassBlur { get; set; } = DefaultButtonGlassBlur;
 
-    /// <summary>Shared tint opacity (0..1) and blur strength (0..2) for Dock + Left/Right panels.</summary>
+    public double ButtonGlassBrightness { get; set; } = DefaultButtonGlassBrightness;
+
+    /// <summary>Shared tint opacity (0..1), blur strength (0..2) and brightness (0..2) for Dock + Left/Right panels.</summary>
     public double PanelGlassOpacity { get; set; } = DefaultPanelGlassOpacity;
 
     public double PanelGlassBlur { get; set; } = DefaultPanelGlassBlur;
+
+    public double PanelGlassBrightness { get; set; } = DefaultPanelGlassBrightness;
 
     public BrowseSettings Clone() => (BrowseSettings)MemberwiseClone();
 
@@ -222,6 +228,8 @@ internal sealed class BrowseSettings
         ButtonBlur = (float)ButtonGlassBlur,
         PanelOpacity = (float)PanelGlassOpacity,
         PanelBlur = (float)PanelGlassBlur,
+        ButtonBrightness = (float)ButtonGlassBrightness,
+        PanelBrightness = (float)PanelGlassBrightness,
     };
 
     public void Normalize()
@@ -247,12 +255,18 @@ internal sealed class BrowseSettings
         ButtonGlassBlur = double.IsFinite(ButtonGlassBlur)
             ? Math.Round(Math.Clamp(ButtonGlassBlur, 0.0, 2.0), 2)
             : DefaultButtonGlassBlur;
+        ButtonGlassBrightness = double.IsFinite(ButtonGlassBrightness)
+            ? Math.Round(Math.Clamp(ButtonGlassBrightness, 0.0, 2.0), 2)
+            : DefaultButtonGlassBrightness;
         PanelGlassOpacity = double.IsFinite(PanelGlassOpacity)
             ? Math.Round(Math.Clamp(PanelGlassOpacity, 0.0, 1.0), 2)
             : DefaultPanelGlassOpacity;
         PanelGlassBlur = double.IsFinite(PanelGlassBlur)
             ? Math.Round(Math.Clamp(PanelGlassBlur, 0.0, 2.0), 2)
             : DefaultPanelGlassBlur;
+        PanelGlassBrightness = double.IsFinite(PanelGlassBrightness)
+            ? Math.Round(Math.Clamp(PanelGlassBrightness, 0.0, 2.0), 2)
+            : DefaultPanelGlassBrightness;
     }
 }
 

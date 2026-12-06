@@ -540,10 +540,12 @@ typedef struct yaiv_frosted_panel {
 } yaiv_frosted_panel;
 
 typedef struct yaiv_frosted_style {
-    float button_opacity; /* 0..1 tint opacity for 4 circular buttons */
-    float button_blur;    /* 0..2 blur strength for 4 circular buttons */
-    float panel_opacity;  /* 0..1 tint opacity for Dock + Left/Right panels */
-    float panel_blur;     /* 0..2 blur strength for Dock + Left/Right panels */
+    float button_opacity;    /* 0..1 tint opacity for 4 circular buttons */
+    float button_blur;       /* 0..2 blur strength for 4 circular buttons */
+    float panel_opacity;     /* 0..1 tint opacity for Dock + Left/Right panels */
+    float panel_blur;        /* 0..2 blur strength for Dock + Left/Right panels */
+    float button_brightness; /* 0..2 perceptual brightness for 4 circular buttons (1.0 = default) */
+    float panel_brightness;  /* 0..2 perceptual brightness for Dock + Left/Right panels (1.0 = default) */
 } yaiv_frosted_style;
 
 /* Sets up to 3 GPU-blurred frosted-glass rounded-rectangle panels (folder tree,

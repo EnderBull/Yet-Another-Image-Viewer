@@ -42,6 +42,7 @@ public sealed partial class LiquidGlassButton : UserControl
     private bool _running;
     private bool _useGpuBackdrop;
     private double _fallbackOpacity = 0.50;
+    private double _fallbackBrightness = 1.00;
     private bool _suppressed;
     private TimeSpan _lastFrameTime;
 
@@ -97,6 +98,20 @@ public sealed partial class LiquidGlassButton : UserControl
         }
     }
 
+    public double FallbackBrightness
+    {
+        get => _fallbackBrightness;
+        set
+        {
+            double clamped = Math.Clamp(double.IsFinite(value) ? value : 1.0, 0.0, 2.0);
+            if (Math.Abs(_fallbackBrightness - clamped) > 0.001)
+            {
+                _fallbackBrightness = clamped;
+                UpdateFallbackBrush();
+            }
+        }
+    }
+
     private void UpdateFallbackBrush()
     {
         if (_useGpuBackdrop)
@@ -105,8 +120,8 @@ public sealed partial class LiquidGlassButton : UserControl
         }
         else
         {
-            byte a = (byte)Math.Round(_fallbackOpacity * 255.0);
-            GlassShell.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(a, 0x18, 0x1A, 0x20));
+            GlassShell.Background = new SolidColorBrush(
+                PanelMorphController.AdjustedGlassColor(dark: true, _fallbackOpacity, _fallbackBrightness));
         }
     }
 
