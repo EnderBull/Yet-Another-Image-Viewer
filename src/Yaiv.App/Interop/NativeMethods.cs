@@ -319,6 +319,30 @@ internal struct NativeFrostedCircle
     public float Reserved2;
 }
 
+/// <summary>Mirror of <c>yaiv_frosted_panel</c> (32 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeFrostedPanel
+{
+    public float Left;
+    public float Top;
+    public float Right;
+    public float Bottom;
+    public float CornerRadius;
+    public float Opacity;
+    public float Reserved0;
+    public float Reserved1;
+}
+
+/// <summary>Mirror of <c>yaiv_frosted_style</c> (16 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeFrostedStyle
+{
+    public float ButtonOpacity;
+    public float ButtonBlur;
+    public float PanelOpacity;
+    public float PanelBlur;
+}
+
 /// <summary>Mirror of <c>yaiv_render_params</c> (80 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeRenderParams
@@ -570,6 +594,12 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_set_frosted_circles")]
     public static partial int RendererSetFrostedCircles(nint renderer, NativeFrostedCircle* circles, int count);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_set_frosted_panels")]
+    public static partial int RendererSetFrostedPanels(nint renderer, NativeFrostedPanel* panels, int count);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_set_frosted_style")]
+    public static partial int RendererSetFrostedStyle(nint renderer, ref NativeFrostedStyle style);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_trim")]
     public static partial int RendererTrim(nint renderer);

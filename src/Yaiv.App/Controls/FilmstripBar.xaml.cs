@@ -60,6 +60,12 @@ public sealed partial class FilmstripBar : UserControl
     private bool _pointerInside;
     private bool _loopHooked;
     private bool _shown;
+    private double _reveal;            // 0 = hidden .. 1 = shown (smoothly damped per frame)
+    private double _revealTarget;
+    private readonly TranslateTransform _revealTransform = new();
+    private int _suppressNextCenterIndex = -1;
+    private bool _useGpuBackdrop;
+    private double _fallbackOpacity = 0.58;
     private TimeSpan _lastTick;
     private (int First, int Last) _wantedRange = (-1, -1);
     private int _pressedIndex = -1;
@@ -83,9 +89,8 @@ public sealed partial class FilmstripBar : UserControl
         VerticalAlignment = VerticalAlignment.Bottom;
         IsHitTestVisible = false;
         Opacity = 0;
-        OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(180) };
-        Translation = new System.Numerics.Vector3(0, 14, 0);
-        TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(220) };
+        RenderTransform = _revealTransform;
+        _revealTransform.Y = 18.0;
 
         RootPanel.PointerMoved += OnPointerMoved;
         RootPanel.PointerEntered += OnPointerMoved;
@@ -93,8 +98,87 @@ public sealed partial class FilmstripBar : UserControl
         RootPanel.PointerCanceled += OnPointerExited;
         RootPanel.PointerWheelChanged += OnPointerWheelChanged;
         SizeChanged += (_, _) => RequestFrame();
-        ActualThemeChanged += (_, _) => RefreshItemBrushes();
+        ActualThemeChanged += (_, _) =>
+        {
+            UpdateCardBackdrop();
+            RefreshItemBrushes();
+        };
         Unloaded += (_, _) => UnhookLoop();
+    }
+
+    internal bool UseGpuBackdrop
+    {
+        get => _useGpuBackdrop;
+        set
+        {
+            if (_useGpuBackdrop != value)
+            {
+                _useGpuBackdrop = value;
+                UpdateCardBackdrop();
+            }
+        }
+    }
+
+    internal double FallbackOpacity
+    {
+        get => _fallbackOpacity;
+        set
+        {
+            double clamped = Math.Clamp(double.IsFinite(value) ? value : 0.58, 0.0, 1.0);
+            if (Math.Abs(_fallbackOpacity - clamped) > 0.001)
+            {
+                _fallbackOpacity = clamped;
+                UpdateCardBackdrop();
+            }
+        }
+    }
+
+    internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel)
+    {
+        panel = default;
+        if (_reveal <= 0.002 || Card.Visibility != Visibility.Visible || Card.ActualWidth <= 1 || Card.ActualHeight <= 1)
+        {
+            return false;
+        }
+        try
+        {
+            GeneralTransform xf = Card.TransformToVisual(target);
+            Point tl = xf.TransformPoint(new Point(0, 0));
+            Point br = xf.TransformPoint(new Point(Card.ActualWidth, Card.ActualHeight));
+            panel = new NativeFrostedPanel
+            {
+                Left = (float)(tl.X * scaleX),
+                Top = (float)(tl.Y * scaleY),
+                Right = (float)(br.X * scaleX),
+                Bottom = (float)(br.Y * scaleY),
+                CornerRadius = 12.0f * scaleX,
+                Opacity = (float)_reveal,
+            };
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or System.Runtime.InteropServices.COMException)
+        {
+            return false;
+        }
+    }
+
+    private void UpdateCardBackdrop()
+    {
+        if (_useGpuBackdrop)
+        {
+            Card.Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            Card.BorderBrush = new SolidColorBrush(Microsoft.UI.Colors.Transparent);
+        }
+        else
+        {
+            byte a = (byte)Math.Round(_fallbackOpacity * 255.0);
+            bool dark = ActualTheme == ElementTheme.Dark;
+            Windows.UI.Color tint = dark
+                ? Windows.UI.Color.FromArgb(a, 0x18, 0x1A, 0x20)
+                : Windows.UI.Color.FromArgb(a, 0xF4, 0xF5, 0xF8);
+            Card.Background = new SolidColorBrush(tint);
+            Card.BorderBrush = ThemeBrushes.Get(this, "YaivFilmstripBorderBrush");
+        }
     }
 
     /// <summary>A thumbnail was clicked (list index).</summary>
@@ -147,18 +231,30 @@ public sealed partial class FilmstripBar : UserControl
         RequestFrame();
     }
 
-    /// <summary>The picture on screen changed: highlight it and glide it to the centre.</summary>
-    internal void SetCurrent(int index, bool animate)
+    /// <summary>
+    /// The picture on screen changed: highlight it and (unless triggered by clicking inside
+    /// the filmstrip itself) glide it to the centre.
+    /// </summary>
+    internal void SetCurrent(int index, bool animate, bool center = true)
     {
-        if (index == _current && animate)
+        bool fromClick = index == _suppressNextCenterIndex;
+        if (fromClick)
+        {
+            _suppressNextCenterIndex = -1;
+            center = false;
+        }
+        if (index == _current && animate && !fromClick)
         {
             return;
         }
         _current = index;
-        _scrollTarget = ClampScroll(CenteredScroll(index));
-        if (!animate || !_shown)
+        if (center)
         {
-            _scroll = _scrollTarget;
+            _scrollTarget = ClampScroll(CenteredScroll(index));
+            if (!animate || !_shown)
+            {
+                _scroll = _scrollTarget;
+            }
         }
         foreach (ItemVisual v in _realized.Values)
         {
@@ -174,30 +270,27 @@ public sealed partial class FilmstripBar : UserControl
             return;
         }
         _shown = true;
+        _revealTarget = 1.0;
         IsHitTestVisible = true;
-        Opacity = 1;
-        Translation = System.Numerics.Vector3.Zero;
         _wantedRange = (-1, -1);
         _scroll = _scrollTarget;
+        UpdateCardBackdrop();
         RequestFrame();
     }
 
     internal void Hide()
     {
-        if (!_shown)
+        if (!_shown && _revealTarget <= 0.0)
         {
             return;
         }
         _shown = false;
+        _revealTarget = 0.0;
         IsHitTestVisible = false;
-        Opacity = 0;
-        Translation = new System.Numerics.Vector3(0, 14, 0);
         _pointerInside = false;
-        _engageTarget = 0;
-        _engagement = 0;
+        _engageTarget = 0.0;
         _hoverIndex = -1;
         _wantedRange = (-1, -1);
-        _thumbnails?.CancelAll();
         RequestFrame();
     }
 
@@ -266,6 +359,8 @@ public sealed partial class FilmstripBar : UserControl
         e.Handled = true;
         if (click && v.Index >= 0 && v.Index < _count)
         {
+            // Keep the clicked thumbnail right under the pointer instead of yanking the strip.
+            _suppressNextCenterIndex = v.Index;
             ItemInvoked?.Invoke(this, v.Index);
         }
     }
@@ -317,22 +412,36 @@ public sealed partial class FilmstripBar : UserControl
         _lastTick = now;
         dt = Math.Clamp(dt, 0.001, 0.05);
 
-        double engageTau = _engageTarget > _engagement ? 0.09 : 0.16;
+        double revealTau = _revealTarget > _reveal ? 0.055 : 0.070;
+        _reveal += (_revealTarget - _reveal) * (1.0 - Math.Exp(-dt / revealTau));
+        double engageTau = _engageTarget > _engagement ? 0.09 : 0.14;
         _engagement += (_engageTarget - _engagement) * (1.0 - Math.Exp(-dt / engageTau));
         _smoothPointerX += (_pointerX - _smoothPointerX) * (1.0 - Math.Exp(-dt / 0.045));
         _scroll += (_scrollTarget - _scroll) * (1.0 - Math.Exp(-dt / 0.12));
 
-        bool settled = Math.Abs(_engageTarget - _engagement) < 0.002 &&
+        bool settled = Math.Abs(_revealTarget - _reveal) < 0.002 &&
+                       Math.Abs(_engageTarget - _engagement) < 0.002 &&
                        Math.Abs(_pointerX - _smoothPointerX) < 0.25 &&
                        Math.Abs(_scrollTarget - _scroll) < 0.25;
         if (settled)
         {
+            _reveal = _revealTarget;
             _engagement = _engageTarget;
             _smoothPointerX = _pointerX;
             _scroll = _scrollTarget;
         }
+        // Smooth nonlinear opacity & vertical lift (zero XAML transition hitch).
+        Opacity = _reveal;
+        _revealTransform.Y = (1.0 - _reveal) * 18.0;
+        if (_reveal <= 0.002 && !_shown)
+        {
+            _thumbnails?.CancelAll();
+            FrameApplied?.Invoke(this, EventArgs.Empty);
+            UnhookLoop();
+            return;
+        }
         ApplyFrame();
-        if (settled || !_shown)
+        if (settled)
         {
             UnhookLoop();
         }

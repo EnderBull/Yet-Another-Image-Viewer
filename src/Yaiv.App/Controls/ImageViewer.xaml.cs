@@ -230,6 +230,40 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
+    internal void SetFrostedPanels(ReadOnlySpan<NativeFrostedPanel> panels, bool renderImmediately)
+    {
+        if (_renderer is null || _useFallback)
+        {
+            return;
+        }
+        _renderer.SetFrostedPanels(panels);
+        if (renderImmediately)
+        {
+            RenderNow();
+        }
+        else
+        {
+            RequestRender();
+        }
+    }
+
+    internal void SetFrostedStyle(NativeFrostedStyle style, bool renderImmediately)
+    {
+        if (_renderer is null || _useFallback)
+        {
+            return;
+        }
+        _renderer.SetFrostedStyle(style);
+        if (renderImmediately)
+        {
+            RenderNow();
+        }
+        else
+        {
+            RequestRender();
+        }
+    }
+
     internal BackgroundMode CanvasBackground
     {
         get => _background;

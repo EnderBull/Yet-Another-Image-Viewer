@@ -24,8 +24,11 @@ cbuffer RenderConstants : register(b0)
     float4 BgColorB;
     float4 BgParams;       // checkerSize, originX, originY, checkerboard
     float4 Target;         // width, height, 1/width, 1/height
-    float4 FrostedCircles[4]; // cx, cy, radius, opacity (swap chain pixels)
-    float4 FrostedHover;      // hover brighten (0..1) for each circle
+    float4 FrostedCircles[4];     // cx, cy, radius, opacity (swap chain pixels)
+    float4 FrostedHover;          // hover brighten (0..1) for each circle
+    float4 FrostedPanelsRect[3];  // cx, cy, halfW, halfH (swap chain pixels)
+    float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
+    float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
 };
 
 Texture2D<float4> Layer0 : register(t0);
@@ -178,10 +181,12 @@ float3 SampleScene(float2 p, float mipBoost, bool allowNearest, out bool insideI
 }
 
 // 17-tap dual-ring Gaussian disk blur + GPU mip pre-filtering for silky frosted glass.
-float3 BlurBackdrop(float2 p, float blurRadiusPx)
+float3 BlurBackdrop(float2 p, float blurRadiusPx, float blurStrength)
 {
     bool dummy = false;
-    float3 acc = SampleScene(p, 5.0, false, dummy) * 0.14;
+    float mipInner = lerp(1.0, 5.0, saturate(blurStrength));
+    float mipOuter = lerp(1.0, 6.2, saturate(blurStrength));
+    float3 acc = SampleScene(p, mipInner, false, dummy) * 0.14;
     float wSum = 0.14;
 
     // Inner ring (6 taps at 0.48 * R)
@@ -190,7 +195,7 @@ float3 BlurBackdrop(float2 p, float blurRadiusPx)
     {
         float ang = (float)i * 1.04719755; // pi / 3
         float2 ofs = float2(cos(ang), sin(ang)) * r1;
-        acc += SampleScene(p + ofs, 5.0, false, dummy) * 0.085;
+        acc += SampleScene(p + ofs, mipInner, false, dummy) * 0.085;
         wSum += 0.085;
     }
 
@@ -200,21 +205,59 @@ float3 BlurBackdrop(float2 p, float blurRadiusPx)
     {
         float ang = ((float)j + 0.5) * 0.62831853; // pi / 5
         float2 ofs = float2(cos(ang), sin(ang)) * r2;
-        acc += SampleScene(p + ofs, 6.0, false, dummy) * 0.035;
+        acc += SampleScene(p + ofs, mipOuter, false, dummy) * 0.035;
         wSum += 0.035;
     }
 
     return acc / wSum;
 }
 
+float SdRoundedBox(float2 p, float2 halfSize, float radius)
+{
+    float2 q = abs(p) - halfSize + radius;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - radius;
+}
+
+float3 SoftCapHdrFrost(float3 col, float bgScale)
+{
+    float lum = dot(col, float3(0.2126, 0.7152, 0.0722));
+    float softCap = 1.5 * bgScale;
+    if (lum > softCap && lum > 0.0)
+    {
+        float excess = (lum - softCap) / max(bgScale, 0.001);
+        float compressed = softCap + bgScale * (excess / (1.0 + excess));
+        col *= compressed / lum;
+    }
+    return col;
+}
+
 float4 PSMain(VSOut input) : SV_Target
 {
     float2 p = input.pos.xy; // pixel centre in swap chain pixels
 
-    // Check if this pixel falls inside any active floating frosted-glass button.
-    float frostMask = 0.0;
-    float frostHover = 0.0;
-    float frostRadius = 0.0;
+    // 1. Check floating frosted-glass rounded-rect panels (Dock + Left/Right drawers).
+    float panelMask = 0.0;
+    float panelEdge = 0.0;
+    [unroll] for (int j = 0; j < 3; ++j)
+    {
+        float4 pr = FrostedPanelsRect[j];
+        float4 pp = FrostedPanelsParam[j];
+        if (pr.z > 0.5 && pr.w > 0.5 && pp.y > 0.002)
+        {
+            float d = SdRoundedBox(p - pr.xy, pr.zw, pp.x);
+            float m = saturate(0.5 - d) * pp.y;
+            if (m > panelMask)
+            {
+                panelMask = m;
+                panelEdge = saturate(1.0 - abs(d + 0.5)) * pp.y;
+            }
+        }
+    }
+
+    // 2. Check the 4 floating frosted-glass circular buttons.
+    float btnMask = 0.0;
+    float btnHover = 0.0;
+    float btnRadius = 0.0;
     float hoverArr[4] = { FrostedHover.x, FrostedHover.y, FrostedHover.z, FrostedHover.w };
     [unroll] for (int k = 0; k < 4; ++k)
     {
@@ -223,11 +266,11 @@ float4 PSMain(VSOut input) : SV_Target
         {
             float d = length(p - fc.xy);
             float m = saturate((fc.z - d) + 0.5) * fc.w;
-            if (m > frostMask)
+            if (m > btnMask)
             {
-                frostMask = m;
-                frostHover = hoverArr[k];
-                frostRadius = fc.z;
+                btnMask = m;
+                btnHover = hoverArr[k];
+                btnRadius = fc.z;
             }
         }
     }
@@ -235,35 +278,49 @@ float4 PSMain(VSOut input) : SV_Target
     bool insideImage = false;
     float3 baseCol = SampleScene(p, 1.0, true, insideImage);
 
-    // Fast path (>99.5% of screen pixels): untouched crisp image or transparent/matte discard.
-    [branch] if (frostMask <= 0.001)
+    // Fast path: untouched crisp image or transparent/matte discard.
+    [branch] if (panelMask <= 0.001 && btnMask <= 0.001)
     {
         if (!insideImage)
             discard;
         return float4(baseCol, 1.0);
     }
 
-    // Real-time GPU frosted glass: strong multi-ring Gaussian blur + 50% dark translucent tint.
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
-    float blurR = clamp(frostRadius * 0.62, 12.0, 28.0);
-    float3 blurred = BlurBackdrop(p, blurR);
+    float3 col = baseCol;
 
-    // Keep HDR highlights glowing softly through the frost without blinding out the white icon.
-    float lum = dot(blurred, float3(0.2126, 0.7152, 0.0722));
-    float softCap = 1.5 * bgScale;
-    if (lum > softCap && lum > 0.0)
+    // Layer A: floating buttons (shared buttonOpacity & buttonBlur)
+    [branch] if (btnMask > 0.001 && panelMask < 0.999)
     {
-        float excess = (lum - softCap) / max(bgScale, 0.001);
-        float compressed = softCap + bgScale * (excess / (1.0 + excess));
-        blurred *= compressed / lum;
+        float bStr = FrostedStyle.y;
+        float blurR = clamp(btnRadius * 0.62, 12.0, 28.0) * bStr;
+        float3 blurred = blurR >= 0.5 ? BlurBackdrop(p, blurR, bStr) : baseCol;
+        blurred = SoftCapHdrFrost(blurred, bgScale);
+        float3 tint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale; // #181A20
+        float3 frosted = lerp(blurred, tint, FrostedStyle.x);
+        frosted += SrgbToLinear(float3(0.16, 0.16, 0.16)) * bgScale * (0.28 * btnHover);
+        col = lerp(col, frosted, btnMask);
     }
 
-    float3 tint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale; // #181A20
-    float3 frosted = lerp(blurred, tint, 0.50);
-    // Subtle hover brighten matching Win11 native glass feedback.
-    frosted += SrgbToLinear(float3(0.16, 0.16, 0.16)) * bgScale * (0.28 * frostHover);
+    // Layer B: Dock & Left/Right panels (shared panelOpacity & panelBlur, theme-aware tint)
+    [branch] if (panelMask > 0.001)
+    {
+        float pStr = FrostedStyle.w;
+        float blurR = 24.0 * pStr;
+        float3 blurred = blurR >= 0.5 ? BlurBackdrop(p, blurR, pStr) : col;
+        blurred = SoftCapHdrFrost(blurred, bgScale);
+        float3 darkTint = SrgbToLinear(float3(0.094, 0.102, 0.125)) * bgScale;  // #181A20
+        float3 lightTint = SrgbToLinear(float3(0.957, 0.961, 0.973)) * bgScale; // #F4F5F8
+        float3 tint = Peaks.w > 0.5 ? darkTint : lightTint;
+        float3 frosted = lerp(blurred, tint, FrostedStyle.z);
+        // Crisp 1 px hairline rim matching Win11 frosted acrylic surfaces.
+        float3 rim = Peaks.w > 0.5 ? SrgbToLinear(float3(0.32, 0.34, 0.38)) * bgScale
+                                   : SrgbToLinear(float3(0.75, 0.77, 0.80)) * bgScale;
+        frosted = lerp(frosted, rim, 0.22 * panelEdge);
+        col = lerp(col, frosted, panelMask);
+    }
 
-    return float4(lerp(baseCol, frosted, frostMask), 1.0);
+    return float4(col, 1.0);
 }
 )hlsl";
 

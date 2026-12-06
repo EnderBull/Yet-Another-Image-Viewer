@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Globalization;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 using Windows.ApplicationModel.DataTransfer;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
@@ -30,30 +32,92 @@ internal sealed record InfoDrawerModel(
 /// </summary>
 public sealed partial class InfoDrawer : UserControl
 {
+    private static readonly TimeSpan AutoCollapseDelay = TimeSpan.FromSeconds(3);
+
     private readonly HistogramView _histogram = new();
+    private readonly PanelMorphController _morph;
+    private readonly DispatcherQueueTimer _autoHideTimer;
     private string? _path;
+    private bool _pointerInside;
 
     public InfoDrawer()
     {
         InitializeComponent();
         HistogramHost.Child = _histogram;
-        Translation = new System.Numerics.Vector3(340, 0, 0);
-        TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(220) };
-        Opacity = 0;
-        OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) };
-        IsHitTestVisible = false;
+        _morph = new PanelMorphController(PanelRoot, MorphBackdrop, ContentSurface, anchorRight: true,
+                                          () => VisualChanged?.Invoke(this, EventArgs.Empty));
+        _autoHideTimer = DispatcherQueue.CreateTimer();
+        _autoHideTimer.Interval = AutoCollapseDelay;
+        _autoHideTimer.IsRepeating = false;
+        _autoHideTimer.Tick += (_, _) =>
+        {
+            if (IsOpen && !_pointerInside)
+            {
+                CloseRequested?.Invoke(this, EventArgs.Empty);
+            }
+        };
+
+        PanelRoot.PointerEntered += (_, _) =>
+        {
+            _pointerInside = true;
+            _autoHideTimer.Stop();
+        };
+        PanelRoot.PointerExited += (_, _) =>
+        {
+            _pointerInside = false;
+            if (IsOpen)
+            {
+                RestartAutoHideTimer();
+            }
+        };
+        Unloaded += (_, _) => _autoHideTimer.Stop();
+        PanelRoot.IsHitTestVisible = false;
     }
 
     internal event EventHandler? CloseRequested;
 
-    internal bool IsOpen { get; private set; }
+    internal event EventHandler? VisualChanged;
+
+    internal bool IsOpen => _morph.IsOpen;
+
+    internal bool IsVisuallyActive => _morph.IsVisuallyActive;
+
+    internal bool UseGpuBackdrop
+    {
+        get => _morph.UseGpuBackdrop;
+        set => _morph.UseGpuBackdrop = value;
+    }
+
+    internal double FallbackOpacity
+    {
+        get => _morph.FallbackOpacity;
+        set => _morph.FallbackOpacity = value;
+    }
+
+    internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel) =>
+        _morph.TryGetFrostedPanelIn(target, scaleX, scaleY, out panel);
 
     internal void SetOpen(bool open)
     {
-        IsOpen = open;
-        IsHitTestVisible = open;
-        Opacity = open ? 1 : 0;
-        Translation = open ? System.Numerics.Vector3.Zero : new System.Numerics.Vector3(340, 0, 0);
+        _morph.SetOpen(open);
+        if (open)
+        {
+            if (!_pointerInside)
+            {
+                RestartAutoHideTimer();
+            }
+        }
+        else
+        {
+            _autoHideTimer.Stop();
+            _pointerInside = false;
+        }
+    }
+
+    private void RestartAutoHideTimer()
+    {
+        _autoHideTimer.Stop();
+        _autoHideTimer.Start();
     }
 
     /// <summary>Histogram of the picture on screen (null = computing / unavailable).</summary>

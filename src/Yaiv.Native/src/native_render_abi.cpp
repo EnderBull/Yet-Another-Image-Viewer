@@ -20,6 +20,8 @@ static_assert(sizeof(yaiv_renderer_info) == 24, "yaiv_renderer_info layout is mi
 static_assert(sizeof(yaiv_display_info) == 32, "yaiv_display_info layout is mirrored in C#");
 static_assert(sizeof(yaiv_rect_f) == 16, "yaiv_rect_f layout is mirrored in C#");
 static_assert(sizeof(yaiv_frosted_circle) == 32, "yaiv_frosted_circle layout is mirrored in C#");
+static_assert(sizeof(yaiv_frosted_panel) == 32, "yaiv_frosted_panel layout is mirrored in C#");
+static_assert(sizeof(yaiv_frosted_style) == 16, "yaiv_frosted_style layout is mirrored in C#");
 static_assert(sizeof(yaiv_render_params) == 80, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, scale) == 8, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, dark_theme) == 48, "yaiv_render_params layout is mirrored in C#");
@@ -48,6 +50,8 @@ struct yaiv_renderer {
     std::unique_ptr<yaiv::native::render::IRenderBackend> backend;
     LayerState layers[2];
     std::array<yaiv::core::FrostedCircle, yaiv::core::kMaxFrostedCircles> frostedCircles{};
+    std::array<yaiv::core::FrostedPanel, yaiv::core::kMaxFrostedPanels> frostedPanels{};
+    yaiv::core::FrostedStyle frostedStyle{};
     yaiv::core::DisplayState display{};
     bool displayKnown = false;
     std::string lastError;
@@ -296,6 +300,8 @@ yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_r
                                                     : yaiv::core::ToneMapOperator::ReinhardJodie;
         in.display = renderer->display;
         in.frostedCircles = renderer->frostedCircles;
+        in.frostedPanels = renderer->frostedPanels;
+        in.frostedStyle = renderer->frostedStyle;
         in.hdrContent = params->hdr_content != 0;
         in.contentPeakNits = params->content_peak_nits > 0.0f ? params->content_peak_nits : 0.0f;
 
@@ -402,6 +408,46 @@ yaiv_status YAIV_CALL yaiv_renderer_set_frosted_circles(yaiv_renderer* renderer,
             std::clamp(src.opacity, 0.0f, 1.0f), std::clamp(src.hover, 0.0f, 1.0f),
         };
     }
+    return YAIV_OK;
+}
+
+yaiv_status YAIV_CALL yaiv_renderer_set_frosted_panels(yaiv_renderer* renderer,
+                                                       const yaiv_frosted_panel* panels, int32_t count) {
+    if (renderer == nullptr || count < 0 || (count > 0 && panels == nullptr)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    std::lock_guard lock(renderer->mutex);
+    renderer->frostedPanels = {};
+    const std::size_t n = std::min<std::size_t>(static_cast<std::size_t>(count), yaiv::core::kMaxFrostedPanels);
+    for (std::size_t i = 0; i < n; ++i) {
+        const yaiv_frosted_panel& src = panels[i];
+        if (!std::isfinite(src.left) || !std::isfinite(src.top) || !std::isfinite(src.right) ||
+            !std::isfinite(src.bottom) || !std::isfinite(src.corner_radius) || !std::isfinite(src.opacity)) {
+            continue;
+        }
+        renderer->frostedPanels[i] = yaiv::core::FrostedPanel{
+            src.left, src.top, src.right, src.bottom,
+            std::max(src.corner_radius, 0.0f), std::clamp(src.opacity, 0.0f, 1.0f),
+        };
+    }
+    return YAIV_OK;
+}
+
+yaiv_status YAIV_CALL yaiv_renderer_set_frosted_style(yaiv_renderer* renderer, const yaiv_frosted_style* style) {
+    if (renderer == nullptr || style == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    if (!std::isfinite(style->button_opacity) || !std::isfinite(style->button_blur) ||
+        !std::isfinite(style->panel_opacity) || !std::isfinite(style->panel_blur)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    std::lock_guard lock(renderer->mutex);
+    renderer->frostedStyle = yaiv::core::FrostedStyle{
+        std::clamp(style->button_opacity, 0.0f, 1.0f),
+        std::clamp(style->button_blur, 0.0f, 2.0f),
+        std::clamp(style->panel_opacity, 0.0f, 1.0f),
+        std::clamp(style->panel_blur, 0.0f, 2.0f),
+    };
     return YAIV_OK;
 }
 

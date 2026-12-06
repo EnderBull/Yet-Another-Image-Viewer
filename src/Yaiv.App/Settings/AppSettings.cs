@@ -184,6 +184,11 @@ internal sealed class BrowseSettings
     public const double MinDockScale = 1.2;
     public const double MaxDockScale = 2.4;
 
+    public const double DefaultButtonGlassOpacity = 0.50;
+    public const double DefaultButtonGlassBlur = 1.00;
+    public const double DefaultPanelGlassOpacity = 0.58;
+    public const double DefaultPanelGlassBlur = 1.00;
+
     public AppTheme Theme { get; set; } = AppTheme.System;
 
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
@@ -199,7 +204,25 @@ internal sealed class BrowseSettings
 
     public double DockScale { get; set; } = DefaultDockScale;
 
+    /// <summary>Shared tint opacity (0..1) and blur strength (0..2) for the 4 circular floating buttons.</summary>
+    public double ButtonGlassOpacity { get; set; } = DefaultButtonGlassOpacity;
+
+    public double ButtonGlassBlur { get; set; } = DefaultButtonGlassBlur;
+
+    /// <summary>Shared tint opacity (0..1) and blur strength (0..2) for Dock + Left/Right panels.</summary>
+    public double PanelGlassOpacity { get; set; } = DefaultPanelGlassOpacity;
+
+    public double PanelGlassBlur { get; set; } = DefaultPanelGlassBlur;
+
     public BrowseSettings Clone() => (BrowseSettings)MemberwiseClone();
+
+    public NativeFrostedStyle ToFrostedStyle() => new()
+    {
+        ButtonOpacity = (float)ButtonGlassOpacity,
+        ButtonBlur = (float)ButtonGlassBlur,
+        PanelOpacity = (float)PanelGlassOpacity,
+        PanelBlur = (float)PanelGlassBlur,
+    };
 
     public void Normalize()
     {
@@ -218,6 +241,18 @@ internal sealed class BrowseSettings
         DockScale = double.IsFinite(DockScale)
             ? Math.Round(Math.Clamp(DockScale, MinDockScale, MaxDockScale), 1)
             : DefaultDockScale;
+        ButtonGlassOpacity = double.IsFinite(ButtonGlassOpacity)
+            ? Math.Round(Math.Clamp(ButtonGlassOpacity, 0.0, 1.0), 2)
+            : DefaultButtonGlassOpacity;
+        ButtonGlassBlur = double.IsFinite(ButtonGlassBlur)
+            ? Math.Round(Math.Clamp(ButtonGlassBlur, 0.0, 2.0), 2)
+            : DefaultButtonGlassBlur;
+        PanelGlassOpacity = double.IsFinite(PanelGlassOpacity)
+            ? Math.Round(Math.Clamp(PanelGlassOpacity, 0.0, 1.0), 2)
+            : DefaultPanelGlassOpacity;
+        PanelGlassBlur = double.IsFinite(PanelGlassBlur)
+            ? Math.Round(Math.Clamp(PanelGlassBlur, 0.0, 2.0), 2)
+            : DefaultPanelGlassBlur;
     }
 }
 

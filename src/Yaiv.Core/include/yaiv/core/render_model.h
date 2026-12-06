@@ -63,6 +63,7 @@ struct RenderLayer {
 };
 
 inline constexpr std::size_t kMaxFrostedCircles = 4;
+inline constexpr std::size_t kMaxFrostedPanels = 3;
 
 struct FrostedCircle {
     float centerX = 0.0f;  // swap chain physical pixels
@@ -70,6 +71,22 @@ struct FrostedCircle {
     float radius = 0.0f;
     float opacity = 0.0f;  // 0..1 proximity reveal
     float hover = 0.0f;    // 0..1 hover brighten
+};
+
+struct FrostedPanel {
+    float left = 0.0f;     // swap chain physical pixels
+    float top = 0.0f;
+    float right = 0.0f;
+    float bottom = 0.0f;
+    float cornerRadius = 10.0f;
+    float opacity = 0.0f;  // 0..1 visibility / morph alpha
+};
+
+struct FrostedStyle {
+    float buttonOpacity = 0.50f;  // 0..1 tint opacity for the 4 circular buttons
+    float buttonBlur = 1.0f;      // 0..2 blur strength for the 4 circular buttons
+    float panelOpacity = 0.58f;   // 0..1 tint opacity for Dock + Left/Right panels
+    float panelBlur = 1.0f;       // 0..2 blur strength for Dock + Left/Right panels
 };
 
 struct RenderInput {
@@ -91,6 +108,8 @@ struct RenderInput {
     DisplayState display{};
     std::array<RenderLayer, 2> layers{};  // 0 = base (preview / frame), 1 = detail (full / vector region)
     std::array<FrostedCircle, kMaxFrostedCircles> frostedCircles{};
+    std::array<FrostedPanel, kMaxFrostedPanels> frostedPanels{};
+    FrostedStyle frostedStyle{};
 };
 
 // Constant buffer (HLSL cbuffer RenderConstants : register(b0)).
@@ -105,10 +124,13 @@ struct alignas(16) RenderConstants {
     float bgColorB[4];
     float bgParams[4];        // checkerSize, originX, originY, checkerboard?
     float target[4];          // width, height, 1/width, 1/height
-    float frostedCircles[kMaxFrostedCircles][4];  // cx, cy, radius, opacity (swap chain pixels)
-    float frostedHover[kMaxFrostedCircles];       // hover brighten (0..1)
+    float frostedCircles[kMaxFrostedCircles][4];    // cx, cy, radius, opacity (swap chain pixels)
+    float frostedHover[kMaxFrostedCircles];         // hover brighten (0..1)
+    float frostedPanelsRect[kMaxFrostedPanels][4];  // cx, cy, halfW, halfH (swap chain pixels)
+    float frostedPanelsParam[kMaxFrostedPanels][4]; // cornerRadius, opacity, 0, 0
+    float frostedStyle[4];                          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
 };
-static_assert(sizeof(RenderConstants) == 17 * 16, "RenderConstants is mirrored in HLSL");
+static_assert(sizeof(RenderConstants) == 24 * 16, "RenderConstants is mirrored in HLSL");
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept;
 // Target pixels per texel of a layer at the current zoom.

@@ -47,6 +47,17 @@ internal static partial class SettingsDialog
         backgroundBox.SelectedIndex = Math.Clamp((int)current.Viewer.TransparencyBackground, 0, 3);
         panel.Children.Add(backgroundBox);
 
+        // ---- frosted glass (4 floating buttons vs. Dock + Left/Right panels)
+        panel.Children.Add(SectionHeader("毛玻璃与透明度"));
+        Slider btnOpacitySlider = CreatePercentSlider("悬浮按钮（4 个）背景不透明度", browse.ButtonGlassOpacity * 100.0, 0, 100, 5);
+        Slider btnBlurSlider = CreatePercentSlider("悬浮按钮（4 个）模糊强度", browse.ButtonGlassBlur * 100.0, 0, 200, 10);
+        Slider panelOpacitySlider = CreatePercentSlider("Dock 栏与侧边面板背景不透明度", browse.PanelGlassOpacity * 100.0, 0, 100, 5);
+        Slider panelBlurSlider = CreatePercentSlider("Dock 栏与侧边面板模糊强度", browse.PanelGlassBlur * 100.0, 0, 200, 10);
+        panel.Children.Add(btnOpacitySlider);
+        panel.Children.Add(btnBlurSlider);
+        panel.Children.Add(panelOpacitySlider);
+        panel.Children.Add(panelBlurSlider);
+
         // ---- controls & browsing
         panel.Children.Add(SectionHeader("操控与浏览"));
         var wheelRadios = new RadioButtons { Header = "鼠标滚轮" };
@@ -142,6 +153,10 @@ internal static partial class SettingsDialog
         browse.RawAutoRefine = rawToggle.IsOn;
         browse.DockMagnify = dockToggle.IsOn;
         browse.DockScale = dockSlider.Value;
+        browse.ButtonGlassOpacity = btnOpacitySlider.Value / 100.0;
+        browse.ButtonGlassBlur = btnBlurSlider.Value / 100.0;
+        browse.PanelGlassOpacity = panelOpacitySlider.Value / 100.0;
+        browse.PanelGlassBlur = panelBlurSlider.Value / 100.0;
         browse.Normalize();
         var background = (BackgroundMode)Math.Clamp(backgroundBox.SelectedIndex, 0, 3);
         return new SettingsResult(cacheSection.Commit(), browse, background);
@@ -158,11 +173,43 @@ internal static partial class SettingsDialog
         return header;
     }
 
+    private static Slider CreatePercentSlider(string label, double initialPercent, double min, double max, double step)
+    {
+        var slider = new Slider
+        {
+            Minimum = min,
+            Maximum = max,
+            StepFrequency = step,
+            SmallChange = step,
+            LargeChange = step * 2,
+            Value = Math.Clamp(initialPercent, min, max),
+            MaxWidth = 360,
+            MinWidth = 280,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            ThumbToolTipValueConverter = new PercentFormatter(),
+        };
+        var header = new TextBlock();
+        void UpdateHeader() => header.Text = string.Create(CultureInfo.InvariantCulture, $"{label}：{Math.Round(slider.Value):0}%");
+        UpdateHeader();
+        slider.Header = header;
+        slider.ValueChanged += (_, _) => UpdateHeader();
+        return slider;
+    }
+
     /// <summary>Slider thumb tooltip: "1.6x".</summary>
     private sealed partial class ScaleFormatter : Microsoft.UI.Xaml.Data.IValueConverter
     {
         public object Convert(object value, Type targetType, object parameter, string language) =>
             value is double d ? string.Create(CultureInfo.InvariantCulture, $"{d:0.0}x") : value;
+
+        public object ConvertBack(object value, Type targetType, object parameter, string language) => value;
+    }
+
+    /// <summary>Slider thumb tooltip: "50%".</summary>
+    private sealed partial class PercentFormatter : Microsoft.UI.Xaml.Data.IValueConverter
+    {
+        public object Convert(object value, Type targetType, object parameter, string language) =>
+            value is double d ? string.Create(CultureInfo.InvariantCulture, $"{Math.Round(d):0}%") : value;
 
         public object ConvertBack(object value, Type targetType, object parameter, string language) => value;
     }

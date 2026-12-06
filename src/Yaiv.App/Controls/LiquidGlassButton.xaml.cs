@@ -41,6 +41,7 @@ public sealed partial class LiquidGlassButton : UserControl
     private bool _pointerPressed;
     private bool _running;
     private bool _useGpuBackdrop;
+    private double _fallbackOpacity = 0.50;
     private bool _suppressed;
     private TimeSpan _lastFrameTime;
 
@@ -76,9 +77,36 @@ public sealed partial class LiquidGlassButton : UserControl
                 return;
             }
             _useGpuBackdrop = value;
-            GlassShell.Background = value ? TransparentHitBrush : FallbackBackdropBrush;
+            UpdateFallbackBrush();
             HoverOverlay.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
             VisualChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    public double FallbackOpacity
+    {
+        get => _fallbackOpacity;
+        set
+        {
+            double clamped = Math.Clamp(double.IsFinite(value) ? value : 0.50, 0.0, 1.0);
+            if (Math.Abs(_fallbackOpacity - clamped) > 0.001)
+            {
+                _fallbackOpacity = clamped;
+                UpdateFallbackBrush();
+            }
+        }
+    }
+
+    private void UpdateFallbackBrush()
+    {
+        if (_useGpuBackdrop)
+        {
+            GlassShell.Background = TransparentHitBrush;
+        }
+        else
+        {
+            byte a = (byte)Math.Round(_fallbackOpacity * 255.0);
+            GlassShell.Background = new SolidColorBrush(Windows.UI.Color.FromArgb(a, 0x18, 0x1A, 0x20));
         }
     }
 

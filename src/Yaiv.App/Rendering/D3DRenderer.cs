@@ -113,6 +113,21 @@ internal sealed unsafe class D3DRenderer : IDisposable
         }
     }
 
+    public void SetFrostedPanels(ReadOnlySpan<NativeFrostedPanel> panels)
+    {
+        if (panels.IsEmpty)
+        {
+            NativeMethods.RendererSetFrostedPanels(Handle, null, 0);
+            return;
+        }
+        fixed (NativeFrostedPanel* ptr = panels)
+        {
+            NativeMethods.RendererSetFrostedPanels(Handle, ptr, panels.Length);
+        }
+    }
+
+    public void SetFrostedStyle(NativeFrostedStyle style) => NativeMethods.RendererSetFrostedStyle(Handle, ref style);
+
     public void Trim() => NativeMethods.RendererTrim(Handle);
 
     public void Dispose()

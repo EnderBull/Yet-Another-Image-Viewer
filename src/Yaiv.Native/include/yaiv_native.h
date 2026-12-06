@@ -528,6 +528,32 @@ typedef struct yaiv_frosted_circle {
  * Passing count == 0 or circles == NULL clears all circles. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_frosted_circles(yaiv_renderer* renderer,
                                                                  const yaiv_frosted_circle* circles, int32_t count);
+
+typedef struct yaiv_frosted_panel {
+    float left;          /* swap chain physical pixels */
+    float top;
+    float right;
+    float bottom;
+    float corner_radius;
+    float opacity;       /* 0..1 visibility / morph alpha */
+    float reserved[2];
+} yaiv_frosted_panel;
+
+typedef struct yaiv_frosted_style {
+    float button_opacity; /* 0..1 tint opacity for 4 circular buttons */
+    float button_blur;    /* 0..2 blur strength for 4 circular buttons */
+    float panel_opacity;  /* 0..1 tint opacity for Dock + Left/Right panels */
+    float panel_blur;     /* 0..2 blur strength for Dock + Left/Right panels */
+} yaiv_frosted_style;
+
+/* Sets up to 3 GPU-blurred frosted-glass rounded-rectangle panels (folder tree,
+ * info drawer, filmstrip dock). Passing count == 0 or panels == NULL clears all. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_frosted_panels(yaiv_renderer* renderer,
+                                                                const yaiv_frosted_panel* panels, int32_t count);
+/* Configures separate frosted-glass tint opacity & blur strength for floating
+ * buttons vs. Dock/panels. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_frosted_style(yaiv_renderer* renderer,
+                                                               const yaiv_frosted_style* style);
 /* Releases driver-internal memory while the window is hidden / minimised. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_trim(yaiv_renderer* renderer);
 

@@ -138,6 +138,26 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
         c.frostedCircles[i][3] = active ? std::clamp(fc.opacity, 0.0f, 1.0f) : 0.0f;
         c.frostedHover[i] = active ? std::clamp(fc.hover, 0.0f, 1.0f) : 0.0f;
     }
+    for (std::size_t i = 0; i < kMaxFrostedPanels; ++i) {
+        const FrostedPanel& fp = in.frostedPanels[i];
+        const float w = fp.right - fp.left;
+        const float h = fp.bottom - fp.top;
+        const bool active = w > 1.0f && h > 1.0f && fp.opacity > 0.001f;
+        const float halfW = active ? w * 0.5f : 0.0f;
+        const float halfH = active ? h * 0.5f : 0.0f;
+        c.frostedPanelsRect[i][0] = active ? (fp.left + halfW) : 0.0f;
+        c.frostedPanelsRect[i][1] = active ? (fp.top + halfH) : 0.0f;
+        c.frostedPanelsRect[i][2] = halfW;
+        c.frostedPanelsRect[i][3] = halfH;
+        c.frostedPanelsParam[i][0] = active ? std::clamp(fp.cornerRadius, 0.0f, std::min(halfW, halfH)) : 0.0f;
+        c.frostedPanelsParam[i][1] = active ? std::clamp(fp.opacity, 0.0f, 1.0f) : 0.0f;
+        c.frostedPanelsParam[i][2] = 0.0f;
+        c.frostedPanelsParam[i][3] = 0.0f;
+    }
+    c.frostedStyle[0] = std::clamp(in.frostedStyle.buttonOpacity, 0.0f, 1.0f);
+    c.frostedStyle[1] = std::clamp(in.frostedStyle.buttonBlur, 0.0f, 2.0f);
+    c.frostedStyle[2] = std::clamp(in.frostedStyle.panelOpacity, 0.0f, 1.0f);
+    c.frostedStyle[3] = std::clamp(in.frostedStyle.panelBlur, 0.0f, 2.0f);
     return c;
 }
 

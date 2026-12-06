@@ -109,8 +109,12 @@ public sealed partial class MainWindow : Window
     private const double FilmstripSenseHeight = 120.0;
     private static readonly TimeSpan FilmstripHideDelay = TimeSpan.FromMilliseconds(350);
     private static readonly TimeSpan UndoToastDuration = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan DeleteDoubleTapWindow = TimeSpan.FromMilliseconds(220);
     private readonly DispatcherQueueTimer _filmstripHideTimer;
     private readonly DispatcherQueueTimer _undoTimer;
+    private readonly DispatcherQueueTimer _deleteDoubleTapTimer;
+    private string? _pendingDeletePath;
+    private int _pendingDeleteIndex = -1;
     private FilmstripBar? _filmstrip;
     private ThumbnailCache? _thumbnails;
     private FolderTreePanel? _tree;
@@ -153,6 +157,7 @@ public sealed partial class MainWindow : Window
         _openButtonMagnet = new MagneticEffect(MagnetArea, OpenButton);
         _filmstripHideTimer = CreateTimer(FilmstripHideDelay, OnFilmstripHideElapsed);
         _undoTimer = CreateTimer(UndoToastDuration, HideUndoToast);
+        _deleteDoubleTapTimer = CreateTimer(DeleteDoubleTapWindow, OnDeleteDoubleTapExpired);
 
         SetupWindowChrome();
         ApplyAppearance();
@@ -173,6 +178,7 @@ public sealed partial class MainWindow : Window
         {
             UpdateCacheViewport();
             SyncFrostedCircles(renderImmediately: false);
+            SyncFrostedPanels(renderImmediately: false);
         };
         ContentHost.SizeChanged += (_, _) => UpdateGlassSuppression();
         Viewer.WindowHandle = WindowNative.GetWindowHandle(this);
@@ -277,6 +283,7 @@ public sealed partial class MainWindow : Window
             _ => ElementTheme.Default,
         };
         ApplyFrameTheme();
+        ApplyFrostedStyle(renderImmediately: false);
     }
 
     /// <summary>Caption buttons + Win32 immersive dark frame follow the actual theme; the
@@ -1933,9 +1940,49 @@ public sealed partial class MainWindow : Window
         InfoGlassButton.UseGpuBackdrop = useGpu;
         PrevGlassButton.UseGpuBackdrop = useGpu;
         NextGlassButton.UseGpuBackdrop = useGpu;
+        if (_tree is not null)
+        {
+            _tree.UseGpuBackdrop = useGpu;
+        }
+        if (_info is not null)
+        {
+            _info.UseGpuBackdrop = useGpu;
+        }
+        if (_filmstrip is not null)
+        {
+            _filmstrip.UseGpuBackdrop = useGpu;
+        }
+        ApplyFrostedStyle(renderImmediately: false);
         if (useGpu)
         {
             SyncFrostedCircles(renderImmediately: false);
+            SyncFrostedPanels(renderImmediately: false);
+        }
+    }
+
+    private void ApplyFrostedStyle(bool renderImmediately)
+    {
+        double btnOp = AppConfig.Browse.ButtonGlassOpacity;
+        double panelOp = AppConfig.Browse.PanelGlassOpacity;
+        TreeGlassButton.FallbackOpacity = btnOp;
+        InfoGlassButton.FallbackOpacity = btnOp;
+        PrevGlassButton.FallbackOpacity = btnOp;
+        NextGlassButton.FallbackOpacity = btnOp;
+        if (_tree is not null)
+        {
+            _tree.FallbackOpacity = panelOp;
+        }
+        if (_info is not null)
+        {
+            _info.FallbackOpacity = panelOp;
+        }
+        if (_filmstrip is not null)
+        {
+            _filmstrip.FallbackOpacity = panelOp;
+        }
+        if (_viewerMode && Viewer.IsGpuRendering)
+        {
+            Viewer.SetFrostedStyle(AppConfig.Browse.ToFrostedStyle(), renderImmediately);
         }
     }
 
@@ -1955,6 +2002,21 @@ public sealed partial class MainWindow : Window
         circles[2] = PrevGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c2) ? c2 : default;
         circles[3] = NextGlassButton.TryGetCircleIn(target, sx, sy, out NativeFrostedCircle c3) ? c3 : default;
         Viewer.SetFrostedCircles(circles, renderImmediately);
+    }
+
+    private void SyncFrostedPanels(bool renderImmediately)
+    {
+        if (!_viewerMode || !Viewer.IsGpuRendering)
+        {
+            return;
+        }
+        (float sx, float sy) = Viewer.CompositionScale;
+        UIElement target = Viewer.SwapChainPanelElement;
+        Span<NativeFrostedPanel> panels = stackalloc NativeFrostedPanel[3];
+        panels[0] = _tree is not null && _tree.TryGetFrostedPanelIn(target, sx, sy, out NativeFrostedPanel p0) ? p0 : default;
+        panels[1] = _info is not null && _info.TryGetFrostedPanelIn(target, sx, sy, out NativeFrostedPanel p1) ? p1 : default;
+        panels[2] = _filmstrip is not null && _filmstrip.TryGetFrostedPanelIn(target, sx, sy, out NativeFrostedPanel p2) ? p2 : default;
+        Viewer.SetFrostedPanels(panels, renderImmediately);
     }
 
     private void PrevButton_Click(object? sender, EventArgs e) => Navigate(NavCommand.Previous, isRepeat: false);
@@ -1997,6 +2059,7 @@ public sealed partial class MainWindow : Window
             // Everything applies at once, no restart.
             _cache?.Configure(updated.Cache.ToSnapshot());
             ApplyAppearance();
+            ApplyFrostedStyle(renderImmediately: true);
             Viewer.CanvasBackground = updated.TransparencyBackground;
             Viewer.WheelNavigates = updated.Browse.Wheel == WheelAction.Navigate;
             ApplyFilmstripSettings();
@@ -2133,11 +2196,12 @@ public sealed partial class MainWindow : Window
             : double.PositiveInfinity;
         const double TopButtonsBottom = 12.0 + 42.0 + 8.0;
         double middleButtonsBottom = height * 0.5 + 24.0 + 10.0;
-        TreeGlassButton.Suppressed = modal || _treeOpen || TopButtonsBottom > stripTop;
-        InfoGlassButton.Suppressed = modal || _infoOpen || TopButtonsBottom > stripTop;
+        TreeGlassButton.Suppressed = modal || _treeOpen || (_tree?.IsVisuallyActive == true) || TopButtonsBottom > stripTop;
+        InfoGlassButton.Suppressed = modal || _infoOpen || (_info?.IsVisuallyActive == true) || TopButtonsBottom > stripTop;
         PrevGlassButton.Suppressed = modal || _treeOpen || middleButtonsBottom > stripTop;
         NextGlassButton.Suppressed = modal || _infoOpen || middleButtonsBottom > stripTop;
         SyncFrostedCircles(renderImmediately: false);
+        SyncFrostedPanels(renderImmediately: false);
     }
 
     // ================================================================== Phase 4: folder tree
@@ -2152,11 +2216,23 @@ public sealed partial class MainWindow : Window
         }
         if (open && _tree is null)
         {
-            _tree = new FolderTreePanel();
+            _tree = new FolderTreePanel
+            {
+                UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
+                FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
+            };
             _tree.SetSortState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             _tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
             _tree.CloseRequested += (_, _) => SetTreeOpen(false);
             _tree.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
+            _tree.VisualChanged += (_, _) =>
+            {
+                SyncFrostedPanels(renderImmediately: true);
+                if (!_treeOpen && !_tree.IsVisuallyActive)
+                {
+                    UpdateGlassSuppression();
+                }
+            };
             TreeHost.Children.Add(_tree);
         }
         _treeOpen = open;
@@ -2230,8 +2306,20 @@ public sealed partial class MainWindow : Window
         }
         if (open && _info is null)
         {
-            _info = new InfoDrawer();
+            _info = new InfoDrawer
+            {
+                UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
+                FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
+            };
             _info.CloseRequested += (_, _) => SetInfoOpen(false);
+            _info.VisualChanged += (_, _) =>
+            {
+                SyncFrostedPanels(renderImmediately: true);
+                if (!_infoOpen && !_info.IsVisuallyActive)
+                {
+                    UpdateGlassSuppression();
+                }
+            };
             InfoHost.Children.Add(_info);
         }
         _infoOpen = open;
@@ -2358,10 +2446,15 @@ public sealed partial class MainWindow : Window
             return _filmstrip;
         }
         _thumbnails = new ThumbnailCache(DispatcherQueue);
-        _filmstrip = new FilmstripBar();
+        _filmstrip = new FilmstripBar
+        {
+            UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
+            FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
+        };
         _filmstrip.Attach(_thumbnails);
         _filmstrip.ItemInvoked += (_, index) => OnFilmstripItemInvoked(index);
         _filmstrip.UserActivity += (_, _) => _filmstripHideTimer.Stop();
+        _filmstrip.FrameApplied += (_, _) => SyncFrostedPanels(renderImmediately: true);
         FilmstripHost.Children.Add(_filmstrip);
         ApplyFilmstripSettings();
         UpdateFilmstripMargins();
@@ -2498,16 +2591,64 @@ public sealed partial class MainWindow : Window
     /// it is open confirms at once, so a quick double press works like "delete directly" while a
     /// single press can never delete by accident.
     /// </summary>
-    private async void RequestDelete()
+    private void CancelPendingDeleteDoubleTap()
+    {
+        _deleteDoubleTapTimer.Stop();
+        _pendingDeletePath = null;
+        _pendingDeleteIndex = -1;
+    }
+
+    /// <summary>
+    /// Decision Q16 two-mode Delete:
+    /// - Rapid double-tap Delete (within 220 ms): skips the confirmation dialog completely and
+    ///   moves straight to the Recycle Bin + advances + shows the Undo toast;
+    /// - Single Delete: opens the lightweight confirm dialog after 220 ms; pressing Delete (via
+    ///   KeyboardAccelerator + handledEventsToo) or Enter inside the dialog also confirms at once.
+    /// </summary>
+    private void RequestDelete()
     {
         if (_list is null || _currentPath is null || _currentIndex < 0 || _deleteDialogOpen || _settingsOpen ||
             _restoreInProgress || RootGrid.XamlRoot is null)
         {
             return;
         }
+        if (_deleteDoubleTapTimer.IsRunning &&
+            _pendingDeletePath is string fastPath &&
+            string.Equals(fastPath, _currentPath, StringComparison.Ordinal) &&
+            _pendingDeleteIndex == _currentIndex)
+        {
+            int fastIndex = _pendingDeleteIndex;
+            CancelPendingDeleteDoubleTap();
+            ReleaseHeldKey();
+            _ = DeleteCurrentAsync(fastPath, fastIndex);
+            return;
+        }
+        _pendingDeletePath = _currentPath;
+        _pendingDeleteIndex = _currentIndex;
+        _deleteDoubleTapTimer.Stop();
+        _deleteDoubleTapTimer.Start();
+    }
+
+    private void OnDeleteDoubleTapExpired()
+    {
+        string? path = _pendingDeletePath;
+        int index = _pendingDeleteIndex;
+        CancelPendingDeleteDoubleTap();
+        if (path is null || index < 0 || !string.Equals(path, _currentPath, StringComparison.Ordinal) ||
+            index != _currentIndex)
+        {
+            return;
+        }
+        _ = ShowDeleteConfirmDialogAsync(path, index);
+    }
+
+    private async Task ShowDeleteConfirmDialogAsync(string path, int index)
+    {
+        if (_list is null || _deleteDialogOpen || _settingsOpen || _restoreInProgress || RootGrid.XamlRoot is null)
+        {
+            return;
+        }
         ReleaseHeldKey();
-        string path = _currentPath;
-        int index = _currentIndex;
         _deleteDialogOpen = true;
         HideFilmstrip();
         UpdateGlassSuppression();
@@ -2519,21 +2660,37 @@ public sealed partial class MainWindow : Window
                 XamlRoot = RootGrid.XamlRoot,
                 RequestedTheme = RootGrid.ActualTheme,
                 Title = "删除图片",
-                Content = $"将“{Path.GetFileName(path)}”移至回收站？\n（再按一次 Delete 立即确认，可随时撤回）",
+                Content = $"将“{Path.GetFileName(path)}”移至回收站？\n（再按一次 Delete 或回车立即确认，可随时撤回）",
                 PrimaryButtonText = "移至回收站",
                 CloseButtonText = "取消",
                 DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Primary,
             };
             bool deleteKey = false;
-            dialog.PreviewKeyDown += (_, args) =>
+            void ConfirmViaDelete()
+            {
+                if (!deleteKey)
+                {
+                    deleteKey = true;
+                    dialog.Hide();
+                }
+            }
+            // KeyboardAccelerator works reliably inside WinUI 3 ContentDialog popups even when
+            // internal buttons own focus; KeyDown(handledEventsToo) acts as a second safety net.
+            var delAccel = new KeyboardAccelerator { Key = VirtualKey.Delete };
+            delAccel.Invoked += (_, args) =>
+            {
+                args.Handled = true;
+                ConfirmViaDelete();
+            };
+            dialog.KeyboardAccelerators.Add(delAccel);
+            dialog.AddHandler(UIElement.KeyDownEvent, new KeyEventHandler((_, args) =>
             {
                 if (args.Key == VirtualKey.Delete && !args.KeyStatus.WasKeyDown)
                 {
-                    deleteKey = true;
                     args.Handled = true;
-                    dialog.Hide();
+                    ConfirmViaDelete();
                 }
-            };
+            }), handledEventsToo: true);
             Microsoft.UI.Xaml.Controls.ContentDialogResult result = await dialog.ShowAsync();
             confirmed = deleteKey || result == Microsoft.UI.Xaml.Controls.ContentDialogResult.Primary;
         }
@@ -2611,6 +2768,7 @@ public sealed partial class MainWindow : Window
     private void ReturnToWelcome()
     {
         ReleaseHeldKey();
+        CancelPendingDeleteDoubleTap();
         StopAnimationPlayback();
         HideFilmstrip();
         SetInfoOpen(false);

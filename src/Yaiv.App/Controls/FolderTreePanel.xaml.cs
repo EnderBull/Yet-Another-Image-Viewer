@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Collections.ObjectModel;
 using System.ComponentModel;
+using System.Numerics;
 using System.Runtime.CompilerServices;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Windows.Foundation;
+using Windows.System;
 using Yaiv.App.Interop;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
+using DispatcherQueuePriority = Microsoft.UI.Dispatching.DispatcherQueuePriority;
 
 namespace Yaiv.App.Controls;
 
@@ -34,11 +43,13 @@ public sealed partial class FolderRow : INotifyPropertyChanged
 
     public Thickness IndentMargin => new(Depth * 14, 0, 0, 0);
 
-    public string IconGlyph => IsDrive ? "" : "";
+    public string IconGlyph => IsDrive ? "\uEDA2" : "\uE8B7";
 
     internal bool ChildrenLoaded { get; set; }
 
     internal bool Loading { get; set; }
+
+    internal bool AnimateReveal { get; set; }
 
     public bool IsExpanded
     {
@@ -48,7 +59,7 @@ public sealed partial class FolderRow : INotifyPropertyChanged
             if (_expanded != value)
             {
                 _expanded = value;
-                Raise(nameof(ChevronGlyph));
+                Raise(nameof(ChevronRotation));
             }
         }
     }
@@ -68,9 +79,10 @@ public sealed partial class FolderRow : INotifyPropertyChanged
         }
     }
 
-    public string ChevronGlyph => _expanded ? "" : "";
+    /// <summary>Smoothly rotates 0 deg (collapsed) -> 90 deg (expanded) via RotationTransition.</summary>
+    public float ChevronRotation => _expanded ? 90f : 0f;
 
-    public double ChevronOpacity => _canExpand ? 0.8 : 0.0;
+    public double ChevronOpacity => _canExpand ? 0.85 : 0.0;
 
     private void Raise([CallerMemberName] string? name = null) =>
         PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
@@ -78,33 +90,99 @@ public sealed partial class FolderRow : INotifyPropertyChanged
 
 /// <summary>
 /// Phase 4 (decision Q11): left folder-only tree panel.
-/// <list type="bullet">
-/// <item>Created on first use only; nothing touches the disk before the user opens it.</item>
-/// <item>Drives and sub-folders are enumerated on the thread pool (hidden / system folders and
-/// folders without access are skipped) and sorted with the native natural order.</item>
-/// <item><see cref="RevealAsync"/> expands the chain down to the current picture's folder
-/// and scrolls it into view.</item>
-/// <item>Clicking a folder raises <see cref="FolderInvoked"/>; the sort menu raises
-/// <see cref="SortChanged"/> (name / time / size, ascending / descending).</item>
-/// </list>
-/// Windows-only UI: statically written, to be compiled and verified on Windows 11.
+/// Features: circular-icon morph animation with GPU frosted glass, 3-second auto-collapse
+/// after pointer leaves, deterministic expand/collapse transitions, and browser-style
+/// middle-mouse autoscroll (both click-toggle and hold-and-drag modes).
 /// </summary>
 public sealed partial class FolderTreePanel : UserControl
 {
+    private static readonly TimeSpan AutoCollapseDelay = TimeSpan.FromSeconds(3);
+    private const double AutoScrollDeadzone = 12.0;
+    private const double AutoScrollDragThreshold = 6.0;
+    private const double AutoScrollHoldMs = 240.0;
+
     private readonly ObservableCollection<FolderRow> _rows = new();
+    private readonly PanelMorphController _morph;
+    private readonly DispatcherQueueTimer _autoHideTimer;
     private bool _drivesLoaded;
     private Task? _drivesTask;
     private bool _updatingSortMenu;
+    private bool _pointerInside;
+    private bool _sortFlyoutOpen;
+
+    // Browser-style middle-mouse autoscroll state.
+    private ScrollViewer? _scrollViewer;
+    private bool _autoScrollActive;
+    private bool _autoScrollMiddleHeld;
+    private bool _autoScrollDragged;
+    private DateTime _autoScrollStartedUtc;
+    private Point _autoScrollAnchor;
+    private double _autoScrollPointerY;
+    private bool _autoScrollLoopHooked;
+    private TimeSpan _autoScrollLastTick;
 
     public FolderTreePanel()
     {
         InitializeComponent();
         FolderList.ItemsSource = _rows;
-        Translation = new System.Numerics.Vector3(-280, 0, 0);
-        TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(220) };
-        Opacity = 0;
-        OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) };
-        IsHitTestVisible = false;
+        FolderList.ContainerContentChanging += OnContainerContentChanging;
+
+        _morph = new PanelMorphController(PanelRoot, MorphBackdrop, ContentSurface, anchorRight: false,
+                                          () => VisualChanged?.Invoke(this, EventArgs.Empty));
+
+        _autoHideTimer = DispatcherQueue.CreateTimer();
+        _autoHideTimer.Interval = AutoCollapseDelay;
+        _autoHideTimer.IsRepeating = false;
+        _autoHideTimer.Tick += (_, _) =>
+        {
+            if (IsOpen && !_pointerInside && !_sortFlyoutOpen && !_autoScrollActive)
+            {
+                CloseRequested?.Invoke(this, EventArgs.Empty);
+            }
+        };
+
+        PanelRoot.PointerEntered += (_, _) =>
+        {
+            _pointerInside = true;
+            _autoHideTimer.Stop();
+        };
+        PanelRoot.PointerExited += (_, _) =>
+        {
+            _pointerInside = false;
+            if (IsOpen && !_sortFlyoutOpen && !_autoScrollActive)
+            {
+                RestartAutoHideTimer();
+            }
+        };
+
+        SortFlyout.Opened += (_, _) =>
+        {
+            _sortFlyoutOpen = true;
+            _autoHideTimer.Stop();
+        };
+        SortFlyout.Closed += (_, _) =>
+        {
+            _sortFlyoutOpen = false;
+            if (IsOpen && !_pointerInside && !_autoScrollActive)
+            {
+                RestartAutoHideTimer();
+            }
+        };
+
+        // Middle-mouse autoscroll: intercept middle press even over ListViewItems.
+        FolderList.AddHandler(PointerPressedEvent, new PointerEventHandler(OnListPointerPressed), handledEventsToo: true);
+        AutoScrollLayer.PointerPressed += OnAutoScrollOverlayPressed;
+        AutoScrollLayer.PointerMoved += OnAutoScrollOverlayMoved;
+        AutoScrollLayer.PointerReleased += OnAutoScrollOverlayReleased;
+        AutoScrollLayer.PointerCaptureLost += (_, _) => StopAutoScroll();
+        PreviewKeyDown += OnPanelPreviewKeyDown;
+
+        Unloaded += (_, _) =>
+        {
+            _autoHideTimer.Stop();
+            StopAutoScroll();
+        };
+        PanelRoot.IsHitTestVisible = false;
     }
 
     /// <summary>A folder was clicked: open it.</summary>
@@ -114,17 +192,45 @@ public sealed partial class FolderTreePanel : UserControl
 
     internal event EventHandler<(SortKey Key, bool Descending)>? SortChanged;
 
-    internal bool IsOpen { get; private set; }
+    internal event EventHandler? VisualChanged;
+
+    internal bool IsOpen => _morph.IsOpen;
+
+    internal bool IsVisuallyActive => _morph.IsVisuallyActive;
+
+    internal bool IsAutoScrolling => _autoScrollActive;
+
+    internal bool UseGpuBackdrop
+    {
+        get => _morph.UseGpuBackdrop;
+        set => _morph.UseGpuBackdrop = value;
+    }
+
+    internal double FallbackOpacity
+    {
+        get => _morph.FallbackOpacity;
+        set => _morph.FallbackOpacity = value;
+    }
+
+    internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel) =>
+        _morph.TryGetFrostedPanelIn(target, scaleX, scaleY, out panel);
 
     internal void SetOpen(bool open)
     {
-        IsOpen = open;
-        IsHitTestVisible = open;
-        Opacity = open ? 1 : 0;
-        Translation = open ? System.Numerics.Vector3.Zero : new System.Numerics.Vector3(-280, 0, 0);
+        if (!open)
+        {
+            StopAutoScroll();
+            _autoHideTimer.Stop();
+            _pointerInside = false;
+        }
+        _morph.SetOpen(open);
         if (open)
         {
             _ = EnsureDrivesAsync();
+            if (!_pointerInside && !_sortFlyoutOpen)
+            {
+                RestartAutoHideTimer();
+            }
         }
     }
 
@@ -165,23 +271,225 @@ public sealed partial class FolderTreePanel : UserControl
         FolderRow? row = FindRow(root, depth: 0);
         if (row is null)
         {
-            // UNC share or a drive that was not ready at start: add it as a root.
             row = new FolderRow(root, root.TrimEnd('\\'), 0, isDrive: true);
             _rows.Add(row);
         }
         string relative = full.Length > root.Length ? full[root.Length..] : string.Empty;
         foreach (string part in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
         {
-            await ExpandAsync(row, expand: true);
+            await ExpandAsync(row, expand: true, animate: false);
             FolderRow? child = FindChild(row, part);
             if (child is null)
             {
-                break;  // hidden / inaccessible segment: stop at the deepest visible folder
+                break;
             }
             row = child;
         }
         FolderList.SelectedItem = row;
         FolderList.ScrollIntoView(row, ScrollIntoViewAlignment.Default);
+    }
+
+    private void RestartAutoHideTimer()
+    {
+        _autoHideTimer.Stop();
+        _autoHideTimer.Start();
+    }
+
+    // ------------------------------------------------------------------ deterministic expand reveal
+
+    private void OnContainerContentChanging(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.InRecycleQueue || args.Item is not FolderRow row || args.ItemContainer is not FrameworkElement el)
+        {
+            return;
+        }
+        if (!row.AnimateReveal)
+        {
+            el.Opacity = 1.0;
+            el.Translation = Vector3.Zero;
+            return;
+        }
+        row.AnimateReveal = false;
+        // Deterministic, smooth 160ms fade-in + 6px vertical glide for newly expanded child rows.
+        el.OpacityTransition = null;
+        el.TranslationTransition = null;
+        el.Opacity = 0.0;
+        el.Translation = new Vector3(0, -6f, 0);
+        DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Normal, () =>
+        {
+            el.OpacityTransition = new ScalarTransition { Duration = TimeSpan.FromMilliseconds(160) };
+            el.TranslationTransition = new Vector3Transition { Duration = TimeSpan.FromMilliseconds(180) };
+            el.Opacity = 1.0;
+            el.Translation = Vector3.Zero;
+        });
+    }
+
+    // ------------------------------------------------------------------ middle-mouse browser autoscroll
+
+    private void OnPanelPreviewKeyDown(object sender, KeyRoutedEventArgs e)
+    {
+        if (_autoScrollActive && e.Key == VirtualKey.Escape)
+        {
+            StopAutoScroll();
+            e.Handled = true;
+        }
+    }
+
+    private void OnListPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        PointerPoint pt = e.GetCurrentPoint(ContentSurface);
+        if (_autoScrollActive)
+        {
+            StopAutoScroll();
+            e.Handled = true;
+            return;
+        }
+        if (!pt.Properties.IsMiddleButtonPressed)
+        {
+            return;
+        }
+        _scrollViewer ??= FindScrollViewer(FolderList);
+        if (_scrollViewer is null || _scrollViewer.ScrollableHeight <= 1.0)
+        {
+            return;
+        }
+        StartAutoScroll(pt.Position, e.Pointer);
+        e.Handled = true;
+    }
+
+    private void StartAutoScroll(Point anchor, Pointer pointer)
+    {
+        _autoScrollActive = true;
+        _autoScrollMiddleHeld = true;
+        _autoScrollDragged = false;
+        _autoScrollStartedUtc = DateTime.UtcNow;
+        _autoScrollAnchor = anchor;
+        _autoScrollPointerY = anchor.Y;
+        _autoHideTimer.Stop();
+
+        Canvas.SetLeft(AutoScrollBadge, Math.Clamp(anchor.X - 14.0, 4.0, Math.Max(4.0, ContentSurface.ActualWidth - 32.0)));
+        Canvas.SetTop(AutoScrollBadge, Math.Clamp(anchor.Y - 14.0, 4.0, Math.Max(4.0, ContentSurface.ActualHeight - 32.0)));
+        AutoScrollLayer.Visibility = Visibility.Visible;
+        AutoScrollLayer.CapturePointer(pointer);
+
+        if (!_autoScrollLoopHooked)
+        {
+            _autoScrollLoopHooked = true;
+            _autoScrollLastTick = TimeSpan.Zero;
+            CompositionTarget.Rendering += OnAutoScrollRendering;
+        }
+    }
+
+    private void StopAutoScroll()
+    {
+        if (!_autoScrollActive && !_autoScrollLoopHooked)
+        {
+            return;
+        }
+        _autoScrollActive = false;
+        _autoScrollMiddleHeld = false;
+        _autoScrollDragged = false;
+        AutoScrollLayer.ReleasePointerCaptures();
+        AutoScrollLayer.Visibility = Visibility.Collapsed;
+        if (_autoScrollLoopHooked)
+        {
+            _autoScrollLoopHooked = false;
+            CompositionTarget.Rendering -= OnAutoScrollRendering;
+        }
+        if (IsOpen && !_pointerInside && !_sortFlyoutOpen)
+        {
+            RestartAutoHideTimer();
+        }
+    }
+
+    private void OnAutoScrollOverlayPressed(object sender, PointerRoutedEventArgs e)
+    {
+        // In click-toggle mode, any mouse click cleanly exits autoscroll.
+        if (_autoScrollActive && !_autoScrollMiddleHeld)
+        {
+            StopAutoScroll();
+            e.Handled = true;
+        }
+    }
+
+    private void OnAutoScrollOverlayMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_autoScrollActive)
+        {
+            return;
+        }
+        Point pos = e.GetCurrentPoint(ContentSurface).Position;
+        _autoScrollPointerY = pos.Y;
+        if (_autoScrollMiddleHeld && Math.Abs(pos.Y - _autoScrollAnchor.Y) > AutoScrollDragThreshold)
+        {
+            _autoScrollDragged = true;
+        }
+        e.Handled = true;
+    }
+
+    private void OnAutoScrollOverlayReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (!_autoScrollActive || !_autoScrollMiddleHeld)
+        {
+            return;
+        }
+        PointerPointProperties props = e.GetCurrentPoint(ContentSurface).Properties;
+        if (props.PointerUpdateKind == PointerUpdateKind.MiddleButtonReleased || !props.IsMiddleButtonPressed)
+        {
+            _autoScrollMiddleHeld = false;
+            double heldMs = (DateTime.UtcNow - _autoScrollStartedUtc).TotalMilliseconds;
+            // Hold-and-drag mode: stop on release. Quick middle-click: stay latched until next click / Esc.
+            if (_autoScrollDragged || heldMs >= AutoScrollHoldMs)
+            {
+                StopAutoScroll();
+            }
+            e.Handled = true;
+        }
+    }
+
+    private void OnAutoScrollRendering(object? sender, object e)
+    {
+        if (!_autoScrollActive || _scrollViewer is null)
+        {
+            StopAutoScroll();
+            return;
+        }
+        TimeSpan now = e is RenderingEventArgs args ? args.RenderingTime : TimeSpan.Zero;
+        double dt = _autoScrollLastTick == TimeSpan.Zero ? 1.0 / 60.0 : (now - _autoScrollLastTick).TotalSeconds;
+        _autoScrollLastTick = now;
+        dt = Math.Clamp(dt, 0.001, 0.05);
+
+        double dy = _autoScrollPointerY - _autoScrollAnchor.Y;
+        double absDy = Math.Abs(dy);
+        if (absDy <= AutoScrollDeadzone)
+        {
+            return;
+        }
+        double effective = absDy - AutoScrollDeadzone;
+        // Nonlinear browser-like acceleration: gentle near anchor, super-fast further away.
+        double speedPxPerSec = Math.Min(3600.0, Math.Pow(effective, 1.42) * 3.8);
+        double delta = Math.Sign(dy) * speedPxPerSec * dt;
+        double target = Math.Clamp(_scrollViewer.VerticalOffset + delta, 0.0, _scrollViewer.ScrollableHeight);
+        _scrollViewer.ChangeView(null, target, null, disableAnimation: true);
+    }
+
+    private static ScrollViewer? FindScrollViewer(DependencyObject root)
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is ScrollViewer sv)
+            {
+                return sv;
+            }
+            ScrollViewer? nested = FindScrollViewer(child);
+            if (nested is not null)
+            {
+                return nested;
+            }
+        }
+        return null;
     }
 
     // ------------------------------------------------------------------ events
@@ -190,22 +498,26 @@ public sealed partial class FolderTreePanel : UserControl
 
     private void FolderList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (e.ClickedItem is not FolderRow row)
+        if (_autoScrollActive || e.ClickedItem is not FolderRow row)
         {
             return;
         }
         FolderInvoked?.Invoke(this, row.Path);
         if (!row.IsExpanded)
         {
-            _ = ExpandAsync(row, expand: true);
+            _ = ExpandAsync(row, expand: true, animate: true);
         }
     }
 
     private void Chevron_Click(object sender, RoutedEventArgs e)
     {
+        if (_autoScrollActive)
+        {
+            return;
+        }
         if (sender is FrameworkElement { DataContext: FolderRow row })
         {
-            _ = ExpandAsync(row, expand: !row.IsExpanded);
+            _ = ExpandAsync(row, expand: !row.IsExpanded, animate: true);
         }
     }
 
@@ -243,7 +555,7 @@ public sealed partial class FolderTreePanel : UserControl
                 {
                     if (!drive.IsReady)
                     {
-                        continue;  // empty card reader / optical drive
+                        continue;
                     }
                     string letter = drive.Name.TrimEnd('\\');
                     string label = drive.VolumeLabel;
@@ -261,7 +573,6 @@ public sealed partial class FolderTreePanel : UserControl
                 }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
-                    // skip drives that vanish / deny access while listing
                 }
             }
             return list;
@@ -276,7 +587,7 @@ public sealed partial class FolderTreePanel : UserControl
         _drivesLoaded = true;
     }
 
-    private async Task ExpandAsync(FolderRow row, bool expand)
+    private async Task ExpandAsync(FolderRow row, bool expand, bool animate)
     {
         int at = _rows.IndexOf(row);
         if (at < 0)
@@ -308,7 +619,7 @@ public sealed partial class FolderTreePanel : UserControl
         row.Loading = true;
         List<(string Path, string Name)> children = await Task.Run(() => ListSubfolders(row.Path));
         row.Loading = false;
-        at = _rows.IndexOf(row);  // the list may have changed while listing
+        at = _rows.IndexOf(row);
         if (at < 0 || row.IsExpanded)
         {
             return;
@@ -318,7 +629,11 @@ public sealed partial class FolderTreePanel : UserControl
         row.IsExpanded = children.Count > 0;
         for (int i = 0; i < children.Count; i++)
         {
-            _rows.Insert(at + 1 + i, new FolderRow(children[i].Path, children[i].Name, row.Depth + 1, isDrive: false));
+            var child = new FolderRow(children[i].Path, children[i].Name, row.Depth + 1, isDrive: false)
+            {
+                AnimateReveal = animate && i < 40,
+            };
+            _rows.Insert(at + 1 + i, child);
         }
     }
 
@@ -339,7 +654,7 @@ public sealed partial class FolderTreePanel : UserControl
                 result.Add((sub, Path.GetFileName(sub)));
                 if (result.Count >= 20000)
                 {
-                    break;  // pathological folders: keep the UI responsive
+                    break;
                 }
             }
         }

@@ -1,9 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Phase 4 (decision Q11): left folder-only tree. Created on first use (Ctrl+B / tree
-     button), never at start-up; drives and sub-folders are listed lazily off the UI thread.
-     A flattened, virtualised ListView (indent + chevron per row) instead of TreeView: rows are
-     recycled and expansion simply inserts / removes child rows. -->
+<!-- Phase 4 (decision Q11): left folder-only tree. Morphs nonlinearly from/to the top-left
+     circular tree button with D3D11 GPU frosted glass, auto-hides 3s after pointer leaves,
+     and supports browser-style middle-mouse autoscroll (click-toggle & hold-drag). -->
 <UserControl
     x:Class="Yaiv.App.Controls.FolderTreePanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -11,100 +10,149 @@
     xmlns:local="using:Yaiv.App.Controls"
     IsTabStop="False">
 
-    <Grid x:Name="PanelRoot"
-          Width="260"
-          Background="{ThemeResource YaivDrawerBackgroundBrush}"
-          BorderBrush="{ThemeResource YaivDrawerBorderBrush}"
-          BorderThickness="0,0,1,0"
-          CornerRadius="0,10,10,0">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
+    <Grid x:Name="PanelRoot" Width="260" Background="Transparent">
+        <!-- Morphing fallback / border surface (transparent when D3D11 GPU frost draws behind). -->
+        <Border x:Name="MorphBackdrop"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                IsHitTestVisible="False" />
 
-        <Grid Padding="16,10,8,6" ColumnSpacing="2">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <TextBlock VerticalAlignment="Center"
-                       Style="{StaticResource BodyStrongTextBlockStyle}"
-                       Text="目录" />
-            <Button x:Name="SortButton"
-                    Grid.Column="1"
-                    Style="{StaticResource StatusBarButtonStyle}"
-                    ToolTipService.ToolTip="排序方式"
-                    AutomationProperties.Name="排序方式">
-                <FontIcon FontSize="13" Glyph="&#xE8CB;" />
-                <Button.Flyout>
-                    <MenuFlyout Placement="BottomEdgeAlignedRight">
-                        <RadioMenuFlyoutItem x:Name="SortByName" GroupName="YaivSortKey" Text="名称（自然排序）" Click="SortItem_Click" />
-                        <RadioMenuFlyoutItem x:Name="SortByTime" GroupName="YaivSortKey" Text="修改时间" Click="SortItem_Click" />
-                        <RadioMenuFlyoutItem x:Name="SortBySize" GroupName="YaivSortKey" Text="文件大小" Click="SortItem_Click" />
-                        <MenuFlyoutSeparator />
-                        <RadioMenuFlyoutItem x:Name="SortAscending" GroupName="YaivSortDir" Text="升序" Click="SortItem_Click" />
-                        <RadioMenuFlyoutItem x:Name="SortDescending" GroupName="YaivSortDir" Text="降序" Click="SortItem_Click" />
-                    </MenuFlyout>
-                </Button.Flyout>
-            </Button>
-            <Button x:Name="CloseButton"
-                    Grid.Column="2"
-                    Click="CloseButton_Click"
-                    Style="{StaticResource StatusBarButtonStyle}"
-                    ToolTipService.ToolTip="关闭目录 (Ctrl+B)"
-                    AutomationProperties.Name="关闭目录">
-                <FontIcon FontSize="12" Glyph="&#xE711;" />
-            </Button>
-        </Grid>
+        <Grid x:Name="ContentSurface">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
 
-        <ListView x:Name="FolderList"
-                  Grid.Row="1"
-                  Padding="4,0,4,8"
-                  IsItemClickEnabled="True"
-                  ItemClick="FolderList_ItemClick"
-                  SelectionMode="Single"
-                  ScrollViewer.HorizontalScrollMode="Disabled"
-                  ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-            <ListView.ItemContainerStyle>
-                <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
-                    <Setter Property="MinHeight" Value="30" />
-                    <Setter Property="Padding" Value="4,0,8,0" />
-                </Style>
-            </ListView.ItemContainerStyle>
-            <ListView.ItemTemplate>
-                <DataTemplate x:DataType="local:FolderRow">
-                    <Grid Height="30" Margin="{x:Bind IndentMargin}" ColumnSpacing="4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="22" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-                        <Button Width="22"
-                                Height="22"
-                                Padding="0"
-                                VerticalAlignment="Center"
-                                Background="Transparent"
-                                BorderThickness="0"
-                                Click="Chevron_Click"
-                                IsTabStop="False"
-                                Opacity="{x:Bind ChevronOpacity, Mode=OneWay}"
-                                IsHitTestVisible="{x:Bind CanExpand, Mode=OneWay}"
-                                AutomationProperties.Name="展开或折叠">
-                            <FontIcon FontSize="9" Glyph="{x:Bind ChevronGlyph, Mode=OneWay}" />
-                        </Button>
-                        <FontIcon Grid.Column="1"
-                                  FontSize="15"
-                                  Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                  Glyph="{x:Bind IconGlyph}" />
-                        <TextBlock Grid.Column="2"
-                                   VerticalAlignment="Center"
-                                   Text="{x:Bind Name}"
-                                   TextTrimming="CharacterEllipsis"
-                                   ToolTipService.ToolTip="{x:Bind Path}" />
+            <Grid Padding="16,10,8,6" ColumnSpacing="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock VerticalAlignment="Center"
+                           Style="{StaticResource BodyStrongTextBlockStyle}"
+                           Text="目录" />
+                <Button x:Name="SortButton"
+                        Grid.Column="1"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="排序方式"
+                        AutomationProperties.Name="排序方式">
+                    <FontIcon FontSize="13" Glyph="&#xE8CB;" />
+                    <Button.Flyout>
+                        <MenuFlyout x:Name="SortFlyout" Placement="BottomEdgeAlignedRight">
+                            <RadioMenuFlyoutItem x:Name="SortByName" GroupName="YaivSortKey" Text="名称（自然排序）" Click="SortItem_Click" />
+                            <RadioMenuFlyoutItem x:Name="SortByTime" GroupName="YaivSortKey" Text="修改时间" Click="SortItem_Click" />
+                            <RadioMenuFlyoutItem x:Name="SortBySize" GroupName="YaivSortKey" Text="文件大小" Click="SortItem_Click" />
+                            <MenuFlyoutSeparator />
+                            <RadioMenuFlyoutItem x:Name="SortAscending" GroupName="YaivSortDir" Text="升序" Click="SortItem_Click" />
+                            <RadioMenuFlyoutItem x:Name="SortDescending" GroupName="YaivSortDir" Text="降序" Click="SortItem_Click" />
+                        </MenuFlyout>
+                    </Button.Flyout>
+                </Button>
+                <Button x:Name="CloseButton"
+                        Grid.Column="2"
+                        Click="CloseButton_Click"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="关闭目录 (Ctrl+B)"
+                        AutomationProperties.Name="关闭目录">
+                    <FontIcon FontSize="12" Glyph="&#xE711;" />
+                </Button>
+            </Grid>
+
+            <ListView x:Name="FolderList"
+                      Grid.Row="1"
+                      Padding="4,0,4,8"
+                      IsItemClickEnabled="True"
+                      ItemClick="FolderList_ItemClick"
+                      SelectionMode="Single"
+                      ScrollViewer.HorizontalScrollMode="Disabled"
+                      ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                <!-- Disable flaky built-in AddDeleteThemeTransition; we drive consistent expand/collapse animation. -->
+                <ListView.ItemContainerTransitions>
+                    <TransitionCollection />
+                </ListView.ItemContainerTransitions>
+                <ListView.ItemContainerStyle>
+                    <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                        <Setter Property="MinHeight" Value="30" />
+                        <Setter Property="Padding" Value="4,0,8,0" />
+                    </Style>
+                </ListView.ItemContainerStyle>
+                <ListView.ItemTemplate>
+                    <DataTemplate x:DataType="local:FolderRow">
+                        <Grid Height="30" Margin="{x:Bind IndentMargin}" ColumnSpacing="4">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="22" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Button Width="22"
+                                    Height="22"
+                                    Padding="0"
+                                    VerticalAlignment="Center"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    Click="Chevron_Click"
+                                    IsTabStop="False"
+                                    Opacity="{x:Bind ChevronOpacity, Mode=OneWay}"
+                                    IsHitTestVisible="{x:Bind CanExpand, Mode=OneWay}"
+                                    AutomationProperties.Name="展开或折叠">
+                                <FontIcon FontSize="9"
+                                          Glyph="&#xE76C;"
+                                          CenterPoint="4.5,4.5,0"
+                                          Rotation="{x:Bind ChevronRotation, Mode=OneWay}">
+                                    <FontIcon.RotationTransition>
+                                        <ScalarTransition Duration="0:0:0.16" />
+                                    </FontIcon.RotationTransition>
+                                </FontIcon>
+                            </Button>
+                            <FontIcon Grid.Column="1"
+                                      FontSize="15"
+                                      Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                      Glyph="{x:Bind IconGlyph}" />
+                            <TextBlock Grid.Column="2"
+                                       VerticalAlignment="Center"
+                                       Text="{x:Bind Name}"
+                                       TextTrimming="CharacterEllipsis"
+                                       ToolTipService.ToolTip="{x:Bind Path}" />
+                        </Grid>
+                    </DataTemplate>
+                </ListView.ItemTemplate>
+            </ListView>
+
+            <!-- Browser-style middle-mouse autoscroll overlay + anchor badge -->
+            <Canvas x:Name="AutoScrollLayer"
+                    Grid.RowSpan="2"
+                    Background="Transparent"
+                    Visibility="Collapsed">
+                <Border x:Name="AutoScrollBadge"
+                        Width="28"
+                        Height="28"
+                        CornerRadius="14"
+                        Background="#CC1E2028"
+                        BorderBrush="#88FFFFFF"
+                        BorderThickness="1"
+                        IsHitTestVisible="False">
+                    <Grid>
+                        <FontIcon HorizontalAlignment="Center"
+                                  VerticalAlignment="Top"
+                                  Margin="0,2,0,0"
+                                  FontSize="7"
+                                  Foreground="#E8FFFFFF"
+                                  Glyph="&#xE70E;" />
+                        <Ellipse Width="4"
+                                 Height="4"
+                                 HorizontalAlignment="Center"
+                                 VerticalAlignment="Center"
+                                 Fill="#F0FFFFFF" />
+                        <FontIcon HorizontalAlignment="Center"
+                                  VerticalAlignment="Bottom"
+                                  Margin="0,0,0,2"
+                                  FontSize="7"
+                                  Foreground="#E8FFFFFF"
+                                  Glyph="&#xE70D;" />
                     </Grid>
-                </DataTemplate>
-            </ListView.ItemTemplate>
-        </ListView>
+                </Border>
+            </Canvas>
+        </Grid>
     </Grid>
 </UserControl>

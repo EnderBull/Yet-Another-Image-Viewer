@@ -299,4 +299,25 @@ TEST_CASE("render model: frosted glass circles packing") {
     CHECK_NEAR(c.frostedHover[1], 0.0, 0.0);
 }
 
+TEST_CASE("render model: frosted glass panels and separate style packing") {
+    RenderInput in = BaseInput();
+    in.frostedPanels[0] = {10.0f, 20.0f, 270.0f, 520.0f, 12.0f, 0.9f};
+    in.frostedPanels[1] = {50.0f, 50.0f, 92.0f, 92.0f, 40.0f, 1.0f};  // radius clamped to half-edge 21
+    in.frostedPanels[2] = {0.0f, 0.0f, 100.0f, 100.0f, 10.0f, 0.0f}; // inactive
+    in.frostedStyle = {0.42f, 1.35f, 0.65f, 2.5f};  // blur clamped to 2.0
+    const RenderConstants c = BuildRenderConstants(in);
+    CHECK_NEAR(c.frostedPanelsRect[0][0], 140.0, 1e-5);
+    CHECK_NEAR(c.frostedPanelsRect[0][1], 270.0, 1e-5);
+    CHECK_NEAR(c.frostedPanelsRect[0][2], 130.0, 1e-5);
+    CHECK_NEAR(c.frostedPanelsRect[0][3], 250.0, 1e-5);
+    CHECK_NEAR(c.frostedPanelsParam[0][0], 12.0, 1e-5);
+    CHECK_NEAR(c.frostedPanelsParam[0][1], 0.9, 1e-5);
+    CHECK_NEAR(c.frostedPanelsParam[1][0], 21.0, 1e-5);
+    CHECK_NEAR(c.frostedPanelsRect[2][2], 0.0, 0.0);
+    CHECK_NEAR(c.frostedStyle[0], 0.42, 1e-5);
+    CHECK_NEAR(c.frostedStyle[1], 1.35, 1e-5);
+    CHECK_NEAR(c.frostedStyle[2], 0.65, 1e-5);
+    CHECK_NEAR(c.frostedStyle[3], 2.0, 1e-5);
+}
+
 YAIV_TEST_MAIN()
