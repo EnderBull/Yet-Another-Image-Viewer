@@ -10,8 +10,11 @@
 // go through lcms2. Every offset is bounds checked.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
+#include <vector>
 
 #include "yaiv/core/color_transfer.h"
 
@@ -48,5 +51,20 @@ inline bool IccIsSrgbEquivalent(const IccSummary& s) noexcept {
     return IccIsBuiltinEquivalent(s) && s.transfer == TransferFunction::Srgb &&
            (s.colorSpace == IccColorSpace::Gray || s.primaries == ColorPrimaries::Bt709);
 }
+
+// Fast-path representation of ANY RGB matrix-shaper ICC profile (e.g. Adobe RGB,
+// ProPhoto RGB, Display P3, ColorMatch, custom monitor profiles without A2B0):
+//   linearSourceRgb[c] = lut[c][sample]
+//   linearBt709Rgb     = toBt709 * linearSourceRgb  (Bradford D50 -> D65)
+struct IccMatrixShaper {
+    Matrix3 toBt709{};
+    std::array<std::vector<float>, 3> trcLut;  // size == lutSize (256 or 65536)
+};
+
+// Extracts a general RGB matrix-shaper ICC profile into linear 1D TRC LUTs and
+// a 3x3 D50->D65 linear BT.709 matrix. Returns nullopt for non-RGB, LUT (A2B0),
+// non-zero-black-point, or malformed profiles so callers fall back to lcms2.
+std::optional<IccMatrixShaper> ExtractIccMatrixShaper(const std::uint8_t* data, std::size_t size,
+                                                      std::size_t lutSize) noexcept;
 
 }  // namespace yaiv::core

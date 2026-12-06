@@ -546,9 +546,10 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
             if (options.applyExifOrientation && OrientationSwapsAxes(info.orientation)) {
                 std::swap(boxW, boxH);
             }
-            // Integer floor ensures outW >= boxW and outH >= boxH (full screen
-            // coverage without upscaling) while skipping unused rows on huge docs.
-            reqK = std::max(1u, std::min(info.width / std::max(1u, boxW), info.height / std::max(1u, boxH)));
+            // Aspect-fit box size so portrait / square documents decimate along
+            // their constraining edge instead of decoding 2-4x extra pixels.
+            const auto [fitW, fitH] = FitWithin(info.width, info.height, boxW, boxH);
+            reqK = std::max(1u, std::min(info.width / std::max(1u, fitW), info.height / std::max(1u, fitH)));
         }
     }
     const std::uint32_t k = std::clamp<std::uint32_t>(reqK, 1u, 64u);
@@ -654,11 +655,13 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
     }
 
     const std::size_t pxBytes = static_cast<std::size_t>(readChannels) * sampleBytes;
-    const bool useSparseRead = k >= 2 && neededSpan > kSparseReadSpanThreshold && sampledBytes * 2 < neededSpan;
+    const std::span<const std::uint8_t> mapped = source.MappedData();
+    const bool hasMapped = !mapped.empty() && mapped.size() >= fileSize;
+    const bool useSparseRead = !hasMapped && k >= 2 && neededSpan > kSparseReadSpanThreshold && sampledBytes * 2 < neededSpan;
 
     if (useSparseRead) {
-        // Huge decimated preview: seek and read only the sampled rows, channel
-        // by channel so disk offsets advance strictly forward.
+        // Huge decimated preview without mmap: seek and read only the sampled
+        // rows, channel by channel so disk offsets advance strictly forward.
         std::vector<std::uint8_t> row;
         std::vector<std::uint8_t> packed;
         try {
@@ -699,10 +702,16 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
             }
         }
     } else {
-        // Sequential single-buffer read of ONLY the needed channels in Section 5,
-        // then cache-friendly row-outer (multi-threaded for large composites) unpack.
+        // Either zero-copy direct read from OS memory-mapped file (touching only
+        // the sampled rows in Section 5 — zero compData allocation, zero layer
+        // pages faulted) or a single sequential chunked read of Section 5.
         std::vector<std::uint8_t> compData;
-        if (neededSpan > 0) {
+        const std::uint8_t* dataBase = nullptr;
+        std::uint64_t dataBaseOffset = 0;
+        if (hasMapped) {
+            dataBase = mapped.data();
+            dataBaseOffset = 0;
+        } else if (neededSpan > 0) {
             if (neededSpan > std::numeric_limits<std::size_t>::max()) {
                 return Fail(std::move(img), PsdStatus::TooLarge, "PSD: composite image too large");
             }
@@ -716,13 +725,20 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
                 return Fail(std::move(img), cancelled ? PsdStatus::Cancelled : PsdStatus::Corrupt,
                             cancelled ? "cancelled" : "PSD: truncated composite image data");
             }
+            dataBase = compData.data();
+            dataBaseOffset = minOff;
         }
 
         std::atomic<bool> cancelled{false};
         std::atomic<bool> oom{false};
+        const bool fastRawRgb16 = info.compression == 0 && readChannels == 3 && info.depth == 16;
+        const bool fastRawRgb8 = info.compression == 0 && readChannels == 3 && info.depth == 8;
         auto decodeBand = [&](std::uint32_t oyBegin, std::uint32_t oyEnd) {
             try {
-                std::vector<std::uint8_t> row(static_cast<std::size_t>(rowBytes));
+                std::vector<std::uint8_t> row;
+                if (info.compression != 0) {
+                    row.resize(static_cast<std::size_t>(rowBytes));
+                }
                 for (std::uint32_t oy = oyBegin; oy < oyEnd; ++oy) {
                     if ((oy & 63u) == 0 && (cancelled.load(std::memory_order_relaxed) || options.cancel.IsCancelled())) {
                         cancelled.store(true, std::memory_order_relaxed);
@@ -730,10 +746,39 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
                     }
                     const std::uint32_t y = oy * k;
                     std::uint8_t* rowDst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride;
+                    if (fastRawRgb16) {
+                        const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
+                        const std::uint8_t* pG =
+                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
+                        const std::uint8_t* pB =
+                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
+                        auto* d16 = reinterpret_cast<std::uint16_t*>(rowDst);
+                        const std::size_t step = static_cast<std::size_t>(k) * 2;
+                        for (std::uint32_t x = 0; x < outW; ++x, pR += step, pG += step, pB += step, d16 += 3) {
+                            d16[0] = ReadBe16(pR);
+                            d16[1] = ReadBe16(pG);
+                            d16[2] = ReadBe16(pB);
+                        }
+                        continue;
+                    }
+                    if (fastRawRgb8) {
+                        const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
+                        const std::uint8_t* pG =
+                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
+                        const std::uint8_t* pB =
+                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
+                        std::uint8_t* d8 = rowDst;
+                        for (std::uint32_t x = 0; x < outW; ++x, pR += k, pG += k, pB += k, d8 += 3) {
+                            d8[0] = *pR;
+                            d8[1] = *pG;
+                            d8[2] = *pB;
+                        }
+                        continue;
+                    }
                     for (std::uint32_t c = 0; c < readChannels; ++c) {
                         const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
                         const std::uint32_t len = rowLength[i];
-                        const std::uint8_t* src = len > 0 ? compData.data() + static_cast<std::size_t>(rowOffset[i] - minOff) : nullptr;
+                        const std::uint8_t* src = len > 0 ? dataBase + static_cast<std::size_t>(rowOffset[i] - dataBaseOffset) : nullptr;
                         if (info.compression == 0) {
                             ScatterChannelRow(src, rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
                         } else {
@@ -752,7 +797,7 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
 
         const std::uint64_t totalOutPixels = static_cast<std::uint64_t>(outW) * outH;
         const unsigned hw = std::thread::hardware_concurrency();
-        const unsigned threads = (totalOutPixels >= 2'000'000 && outH >= 128 && hw >= 2) ? std::min<unsigned>(4u, hw) : 1u;
+        const unsigned threads = (totalOutPixels >= 500'000 && outH >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
         if (threads <= 1) {
             decodeBand(0, outH);
         } else {

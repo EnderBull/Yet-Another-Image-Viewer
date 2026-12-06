@@ -34,6 +34,9 @@ public:
     // Reads exactly `n` bytes at `offset`. False when the range is outside the
     // source or on I/O error (dst content is then unspecified).
     virtual bool Read(std::uint64_t offset, void* dst, std::size_t n) = 0;
+    // Optional direct read-only view (memory buffer or OS memory-mapped file).
+    // Empty when the source must be accessed through Read().
+    virtual std::span<const std::uint8_t> MappedData() const noexcept { return {}; }
 };
 
 class MemoryByteSource final : public IByteSource {
@@ -41,6 +44,9 @@ public:
     explicit MemoryByteSource(std::span<const std::byte> data) noexcept : data_(data) {}
     std::uint64_t Size() const noexcept override { return data_.size(); }
     bool Read(std::uint64_t offset, void* dst, std::size_t n) override;
+    std::span<const std::uint8_t> MappedData() const noexcept override {
+        return {reinterpret_cast<const std::uint8_t*>(data_.data()), data_.size()};
+    }
 
 private:
     std::span<const std::byte> data_;

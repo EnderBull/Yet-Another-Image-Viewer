@@ -494,6 +494,11 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
     if (auto k = consider(0)) {
         return k;
     }
+    if (!burst_ && NeedsDecodeLocked(FrameKey{current_, QualityTier::Preview})) {
+        // Give the currently requested image full disk/CPU bandwidth until its
+        // preview finishes instead of racing 11 heavy neighbours against it.
+        return std::nullopt;
+    }
     if (burst_) {
         for (std::int64_t offset = 1; offset <= config_.burstMaxLookahead; ++offset) {
             const std::int64_t index = current_ + offset * direction_;

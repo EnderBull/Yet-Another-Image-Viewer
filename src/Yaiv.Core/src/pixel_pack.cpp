@@ -3,9 +3,11 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <thread>
 #include <vector>
 
 #include "yaiv/core/pixel_convert.h"
@@ -340,10 +342,36 @@ PackResult PackToBgra8(const PixelView& v, const PackOptions& o) {
         return result;
     }
     const auto* base = static_cast<const std::uint8_t*>(v.data);
-    bool transparent = false;
+    std::atomic<bool> transparent{false};
+    const std::uint64_t totalPx = static_cast<std::uint64_t>(v.width) * v.height;
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned threads = (totalPx >= 1'000'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
+
     if (FastPathBgra8(v, o)) {
-        for (std::uint32_t y = 0; y < v.height; ++y) {
-            PackRowFast(v, base + y * v.stride, reinterpret_cast<std::uint8_t*>(frame.Row(y)), transparent);
+        auto runFast = [&](std::uint32_t y0, std::uint32_t y1) {
+            bool localTrans = false;
+            for (std::uint32_t y = y0; y < y1; ++y) {
+                PackRowFast(v, base + static_cast<std::size_t>(y) * v.stride,
+                            reinterpret_cast<std::uint8_t*>(frame.Row(y)), localTrans);
+            }
+            if (localTrans) {
+                transparent.store(true, std::memory_order_relaxed);
+            }
+        };
+        if (threads <= 1) {
+            runFast(0, v.height);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(threads - 1);
+            for (unsigned t = 1; t < threads; ++t) {
+                const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
+                const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
+                workers.emplace_back(runFast, b, e);
+            }
+            runFast(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
+            for (auto& w : workers) {
+                w.join();
+            }
         }
     } else {
         const LinearRowReader dec(v, o);
@@ -353,26 +381,47 @@ PackResult PackToBgra8(const PixelView& v, const PackOptions& o) {
         const float scale = (t == TransferFunction::Pq || t == TransferFunction::Hlg)
                                 ? kScRgbWhiteNits / kHdrReferenceWhiteNits
                                 : 1.0f;
-        for (std::uint32_t y = 0; y < v.height; ++y) {
-            const std::uint8_t* src = base + y * v.stride;
-            auto* dst = reinterpret_cast<std::uint8_t*>(frame.Row(y));
-            for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
-                float p[4];
-                dec.ReadPixel(src, p);
-                const std::uint8_t a8 = ToU8(Clamp01(p[3]));
-                if (a8 != 255) {
-                    transparent = true;
+        auto runSlow = [&](std::uint32_t y0, std::uint32_t y1) {
+            bool localTrans = false;
+            for (std::uint32_t y = y0; y < y1; ++y) {
+                const std::uint8_t* src = base + static_cast<std::size_t>(y) * v.stride;
+                auto* dst = reinterpret_cast<std::uint8_t*>(frame.Row(y));
+                for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
+                    float p[4];
+                    dec.ReadPixel(src, p);
+                    const std::uint8_t a8 = ToU8(Clamp01(p[3]));
+                    if (a8 != 255) {
+                        localTrans = true;
+                    }
+                    const float af = static_cast<float>(a8) * kInv255;
+                    dst[0] = ToU8(LinearToSrgb(Clamp01(p[2] * scale)) * af);
+                    dst[1] = ToU8(LinearToSrgb(Clamp01(p[1] * scale)) * af);
+                    dst[2] = ToU8(LinearToSrgb(Clamp01(p[0] * scale)) * af);
+                    dst[3] = a8;
                 }
-                const float af = static_cast<float>(a8) * kInv255;
-                dst[0] = ToU8(LinearToSrgb(Clamp01(p[2] * scale)) * af);
-                dst[1] = ToU8(LinearToSrgb(Clamp01(p[1] * scale)) * af);
-                dst[2] = ToU8(LinearToSrgb(Clamp01(p[0] * scale)) * af);
-                dst[3] = a8;
+            }
+            if (localTrans) {
+                transparent.store(true, std::memory_order_relaxed);
+            }
+        };
+        if (threads <= 1) {
+            runSlow(0, v.height);
+        } else {
+            std::vector<std::thread> workers;
+            workers.reserve(threads - 1);
+            for (unsigned th = 1; th < threads; ++th) {
+                const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * th) / threads);
+                const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (th + 1)) / threads);
+                workers.emplace_back(runSlow, b, e);
+            }
+            runSlow(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
+            for (auto& w : workers) {
+                w.join();
             }
         }
     }
     result.frame = std::move(frame);
-    result.hasTransparency = transparent;
+    result.hasTransparency = transparent.load(std::memory_order_relaxed);
     return result;
 }
 
@@ -388,30 +437,54 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
     const auto* base = static_cast<const std::uint8_t*>(v.data);
     const LinearRowReader dec(v, o);
     const std::size_t pxBytes = v.Channels() * SampleBytes(v.type);
-    bool transparent = false;
-    for (std::uint32_t y = 0; y < v.height; ++y) {
-        const std::uint8_t* src = base + y * v.stride;
-        auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
-        for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
-            float p[4];
-            dec.ReadPixel(src, p);
-            const float a = Clamp01(p[3]);
-            if (a < 1.0f) {
-                transparent = true;
-            }
-            for (int c = 0; c < 3; ++c) {
-                float value = p[c] * a;
-                if (!std::isfinite(value)) {
-                    value = 0.0f;
+    std::atomic<bool> transparent{false};
+    auto runBand = [&](std::uint32_t y0, std::uint32_t y1) {
+        bool localTrans = false;
+        for (std::uint32_t y = y0; y < y1; ++y) {
+            const std::uint8_t* src = base + static_cast<std::size_t>(y) * v.stride;
+            auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
+            for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
+                float p[4];
+                dec.ReadPixel(src, p);
+                const float a = Clamp01(p[3]);
+                if (a < 1.0f) {
+                    localTrans = true;
                 }
-                dst[c] = FloatToHalf(value);
+                for (int c = 0; c < 3; ++c) {
+                    float value = p[c] * a;
+                    if (!std::isfinite(value)) {
+                        value = 0.0f;
+                    }
+                    dst[c] = FloatToHalf(value);
+                }
+                dst[3] = FloatToHalf(a);
             }
-            dst[3] = FloatToHalf(a);
+        }
+        if (localTrans) {
+            transparent.store(true, std::memory_order_relaxed);
+        }
+    };
+    const std::uint64_t totalPx = static_cast<std::uint64_t>(v.width) * v.height;
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned threads = (totalPx >= 1'000'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
+    if (threads <= 1) {
+        runBand(0, v.height);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(threads - 1);
+        for (unsigned t = 1; t < threads; ++t) {
+            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
+            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
+            workers.emplace_back(runBand, b, e);
+        }
+        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
+        for (auto& w : workers) {
+            w.join();
         }
     }
     result.contentPeakNits = MeasureContentPeakNits(frame);
     result.frame = std::move(frame);
-    result.hasTransparency = transparent;
+    result.hasTransparency = transparent.load(std::memory_order_relaxed);
     return result;
 }
 
@@ -460,54 +533,74 @@ FrameBuffer ResampleArea(const FrameBuffer& source, std::uint32_t width, std::ui
 
     const bool half = format == PixelFormat::Rgba16FloatPremultiplied;
     const float* halfTable = half ? HalfTable() : nullptr;
-    std::vector<float> rowH(static_cast<std::size_t>(width) * 4);
-    std::vector<float> acc(static_cast<std::size_t>(width) * 4);
 
-    auto horizontal = [&](std::uint32_t sy) {
-        const std::byte* row = source.Row(sy);
-        for (std::uint32_t dx = 0; dx < width; ++dx) {
-            const Tap& t = xTaps[dx];
-            float s[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            for (std::uint32_t k = 0; k < t.count; ++k) {
-                const float w = xWeights[t.weightIndex + k];
-                const std::uint32_t sx = t.first + k;
-                if (half) {
-                    const auto* p = reinterpret_cast<const std::uint16_t*>(row) + static_cast<std::size_t>(sx) * 4;
-                    for (int c = 0; c < 4; ++c) {
-                        s[c] += w * halfTable[p[c]];
-                    }
-                } else {
-                    const auto* p = reinterpret_cast<const std::uint8_t*>(row) + static_cast<std::size_t>(sx) * 4;
-                    for (int c = 0; c < 4; ++c) {
-                        s[c] += w * static_cast<float>(p[c]);
+    auto runBand = [&](std::uint32_t yBegin, std::uint32_t yEnd) {
+        std::vector<float> rowH(static_cast<std::size_t>(width) * 4);
+        std::vector<float> acc(static_cast<std::size_t>(width) * 4);
+        auto horizontal = [&](std::uint32_t sy) {
+            const std::byte* row = source.Row(sy);
+            for (std::uint32_t dx = 0; dx < width; ++dx) {
+                const Tap& t = xTaps[dx];
+                float s[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+                for (std::uint32_t k = 0; k < t.count; ++k) {
+                    const float w = xWeights[t.weightIndex + k];
+                    const std::uint32_t sx = t.first + k;
+                    if (half) {
+                        const auto* p = reinterpret_cast<const std::uint16_t*>(row) + static_cast<std::size_t>(sx) * 4;
+                        for (int c = 0; c < 4; ++c) {
+                            s[c] += w * halfTable[p[c]];
+                        }
+                    } else {
+                        const auto* p = reinterpret_cast<const std::uint8_t*>(row) + static_cast<std::size_t>(sx) * 4;
+                        for (int c = 0; c < 4; ++c) {
+                            s[c] += w * static_cast<float>(p[c]);
+                        }
                     }
                 }
+                std::memcpy(&rowH[static_cast<std::size_t>(dx) * 4], s, sizeof(s));
             }
-            std::memcpy(&rowH[static_cast<std::size_t>(dx) * 4], s, sizeof(s));
+        };
+        for (std::uint32_t dy = yBegin; dy < yEnd; ++dy) {
+            std::fill(acc.begin(), acc.end(), 0.0f);
+            const Tap& t = yTaps[dy];
+            for (std::uint32_t k = 0; k < t.count; ++k) {
+                horizontal(t.first + k);
+                const float w = yWeights[t.weightIndex + k];
+                for (std::size_t i = 0; i < acc.size(); ++i) {
+                    acc[i] += w * rowH[i];
+                }
+            }
+            if (half) {
+                auto* dst = reinterpret_cast<std::uint16_t*>(out.Row(dy));
+                for (std::size_t i = 0; i < acc.size(); ++i) {
+                    dst[i] = FloatToHalf(acc[i]);
+                }
+            } else {
+                auto* dst = reinterpret_cast<std::uint8_t*>(out.Row(dy));
+                for (std::size_t i = 0; i < acc.size(); ++i) {
+                    const float v = acc[i] + 0.5f;
+                    dst[i] = static_cast<std::uint8_t>(v <= 0.0f ? 0.0f : (v >= 255.0f ? 255.0f : v));
+                }
+            }
         }
     };
 
-    for (std::uint32_t dy = 0; dy < height; ++dy) {
-        std::fill(acc.begin(), acc.end(), 0.0f);
-        const Tap& t = yTaps[dy];
-        for (std::uint32_t k = 0; k < t.count; ++k) {
-            horizontal(t.first + k);
-            const float w = yWeights[t.weightIndex + k];
-            for (std::size_t i = 0; i < acc.size(); ++i) {
-                acc[i] += w * rowH[i];
-            }
+    const std::uint64_t srcPx = static_cast<std::uint64_t>(source.Width()) * source.Height();
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned threads = (srcPx >= 1'000'000 && height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
+    if (threads <= 1) {
+        runBand(0, height);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(threads - 1);
+        for (unsigned t = 1; t < threads; ++t) {
+            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(height) * t) / threads);
+            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(height) * (t + 1)) / threads);
+            workers.emplace_back(runBand, b, e);
         }
-        if (half) {
-            auto* dst = reinterpret_cast<std::uint16_t*>(out.Row(dy));
-            for (std::size_t i = 0; i < acc.size(); ++i) {
-                dst[i] = FloatToHalf(acc[i]);
-            }
-        } else {
-            auto* dst = reinterpret_cast<std::uint8_t*>(out.Row(dy));
-            for (std::size_t i = 0; i < acc.size(); ++i) {
-                const float v = acc[i] + 0.5f;
-                dst[i] = static_cast<std::uint8_t>(v <= 0.0f ? 0.0f : (v >= 255.0f ? 255.0f : v));
-            }
+        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(height) / threads));
+        for (auto& w : workers) {
+            w.join();
         }
     }
     return out;

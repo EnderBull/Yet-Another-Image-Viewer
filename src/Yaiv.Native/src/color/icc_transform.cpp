@@ -2,9 +2,14 @@
 #include "color/icc_transform.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <thread>
+#include <vector>
 
 #include "codecs/codec_common.h"
 #include "yaiv/core/color_transfer.h"
@@ -31,6 +36,170 @@ bool ModelMatches(core::IccColorSpace space, core::ColorModel model) noexcept {
         case core::IccColorSpace::Cmyk: return model == core::ColorModel::Cmyk;
         default: return false;
     }
+}
+
+// Multi-threaded fast path for ANY RGB matrix-shaper ICC profile (Adobe RGB,
+// ProPhoto RGB, Display P3, ColorMatch, custom monitor profiles without A2B0).
+DecodeStatus MatrixShaperConvert(core::DecodedImage& image, const ConvertRequest& r, bool toScRgb,
+                                 const core::IccMatrixShaper& ms) {
+    const core::PixelView& v = r.view;
+    core::FrameBuffer frame = core::FrameBuffer::Allocate(
+        v.width, v.height, toScRgb ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied);
+    if (!frame.Valid()) {
+        return DecodeStatus::OutOfMemory;
+    }
+
+    constexpr int kSrgbLutSize = 4096;
+    std::array<std::uint8_t, kSrgbLutSize + 1> srgbEnc{};
+    if (!toScRgb) {
+        for (int i = 0; i <= kSrgbLutSize; ++i) {
+            const float e = core::LinearToSrgb(static_cast<float>(i) / static_cast<float>(kSrgbLutSize));
+            const float c = e <= 0.0f ? 0.0f : (e >= 1.0f ? 1.0f : e);
+            srgbEnc[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(c * 255.0f + 0.5f);
+        }
+    }
+
+    const float* lutR = ms.trcLut[0].data();
+    const float* lutG = ms.trcLut[1].data();
+    const float* lutB = ms.trcLut[2].data();
+    const core::Matrix3 m = ms.toBt709;
+    const auto* base = static_cast<const std::uint8_t*>(v.data);
+    const bool is16 = v.type == core::SampleType::U16;
+    const bool hasAlpha = v.hasAlpha;
+    const std::size_t pxBytes = v.Channels() * (is16 ? 2u : 1u);
+    const std::uint16_t halfOne = core::FloatToHalf(1.0f);
+
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> transparent{false};
+
+    auto runBand = [&](std::uint32_t yBegin, std::uint32_t yEnd) {
+        bool localTrans = false;
+        for (std::uint32_t y = yBegin; y < yEnd; ++y) {
+            if ((y & 63u) == 0 && (cancelled.load(std::memory_order_relaxed) || r.cancel.IsCancelled())) {
+                cancelled.store(true, std::memory_order_relaxed);
+                return;
+            }
+            const std::uint8_t* src = base + static_cast<std::size_t>(y) * v.stride;
+            if (toScRgb) {
+                auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
+                if (is16 && !hasAlpha) {
+                    const auto* s16 = reinterpret_cast<const std::uint16_t*>(src);
+                    for (std::uint32_t x = 0; x < v.width; ++x, s16 += 3, dst += 4) {
+                        const float lr = lutR[s16[0]];
+                        const float lg = lutG[s16[1]];
+                        const float lb = lutB[s16[2]];
+                        dst[0] = core::FloatToHalf(m[0] * lr + m[1] * lg + m[2] * lb);
+                        dst[1] = core::FloatToHalf(m[3] * lr + m[4] * lg + m[5] * lb);
+                        dst[2] = core::FloatToHalf(m[6] * lr + m[7] * lg + m[8] * lb);
+                        dst[3] = halfOne;
+                    }
+                } else {
+                    for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
+                        float lr, lg, lb, a = 1.0f;
+                        if (is16) {
+                            const auto* s16 = reinterpret_cast<const std::uint16_t*>(src);
+                            lr = lutR[s16[0]];
+                            lg = lutG[s16[1]];
+                            lb = lutB[s16[2]];
+                            if (hasAlpha) {
+                                a = static_cast<float>(s16[3]) * (1.0f / 65535.0f);
+                                localTrans |= a < 1.0f;
+                            }
+                        } else {
+                            lr = lutR[src[0]];
+                            lg = lutG[src[1]];
+                            lb = lutB[src[2]];
+                            if (hasAlpha) {
+                                a = static_cast<float>(src[3]) * (1.0f / 255.0f);
+                                localTrans |= a < 1.0f;
+                            }
+                        }
+                        dst[0] = core::FloatToHalf((m[0] * lr + m[1] * lg + m[2] * lb) * a);
+                        dst[1] = core::FloatToHalf((m[3] * lr + m[4] * lg + m[5] * lb) * a);
+                        dst[2] = core::FloatToHalf((m[6] * lr + m[7] * lg + m[8] * lb) * a);
+                        dst[3] = core::FloatToHalf(a);
+                    }
+                }
+            } else {
+                auto* dst = reinterpret_cast<std::uint8_t*>(frame.Row(y));
+                auto enc8 = [&](float lin) noexcept {
+                    const float c = lin <= 0.0f ? 0.0f : (lin >= 1.0f ? 1.0f : lin);
+                    return srgbEnc[static_cast<std::size_t>(c * static_cast<float>(kSrgbLutSize) + 0.5f)];
+                };
+                for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
+                    float lr, lg, lb;
+                    std::uint32_t a8 = 255u;
+                    if (is16) {
+                        const auto* s16 = reinterpret_cast<const std::uint16_t*>(src);
+                        lr = lutR[s16[0]];
+                        lg = lutG[s16[1]];
+                        lb = lutB[s16[2]];
+                        if (hasAlpha) {
+                            a8 = (static_cast<std::uint32_t>(s16[3]) * 255u + 32767u) / 65535u;
+                        }
+                    } else {
+                        lr = lutR[src[0]];
+                        lg = lutG[src[1]];
+                        lb = lutB[src[2]];
+                        if (hasAlpha) {
+                            a8 = src[3];
+                        }
+                    }
+                    const std::uint32_t r8 = enc8(m[0] * lr + m[1] * lg + m[2] * lb);
+                    const std::uint32_t g8 = enc8(m[3] * lr + m[4] * lg + m[5] * lb);
+                    const std::uint32_t b8 = enc8(m[6] * lr + m[7] * lg + m[8] * lb);
+                    if (a8 != 255u) {
+                        localTrans = true;
+                        dst[0] = static_cast<std::uint8_t>((b8 * a8 + 127u) / 255u);
+                        dst[1] = static_cast<std::uint8_t>((g8 * a8 + 127u) / 255u);
+                        dst[2] = static_cast<std::uint8_t>((r8 * a8 + 127u) / 255u);
+                    } else {
+                        dst[0] = static_cast<std::uint8_t>(b8);
+                        dst[1] = static_cast<std::uint8_t>(g8);
+                        dst[2] = static_cast<std::uint8_t>(r8);
+                    }
+                    dst[3] = static_cast<std::uint8_t>(a8);
+                }
+            }
+        }
+        if (localTrans) {
+            transparent.store(true, std::memory_order_relaxed);
+        }
+    };
+
+    const std::uint64_t pixels = static_cast<std::uint64_t>(v.width) * v.height;
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned threads = (pixels >= 500'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
+    if (threads <= 1) {
+        runBand(0, v.height);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(threads - 1);
+        for (unsigned t = 1; t < threads; ++t) {
+            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
+            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
+            workers.emplace_back(runBand, b, e);
+        }
+        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
+        for (auto& w : workers) {
+            w.join();
+        }
+    }
+    if (cancelled.load(std::memory_order_relaxed)) {
+        return DecodeStatus::Cancelled;
+    }
+    if (transparent.load(std::memory_order_relaxed)) {
+        image.flags |= core::kImageFlagHasAlpha;
+    }
+    if (is16) {
+        image.flags |= core::kImageFlagHighBitDepth;
+    }
+    if (toScRgb && r.hdr) {
+        image.flags |= core::kImageFlagHdr;
+        image.contentPeakNits = core::MeasureContentPeakNits(frame);
+    }
+    image.frame = std::move(frame);
+    return DecodeStatus::Ok;
 }
 
 #if defined(YAIV_HAVE_LCMS2)
@@ -135,84 +304,157 @@ cmsUInt32Number InputFormat(const core::PixelView& v) noexcept {
 }
 
 // Converts the view through lcms2 into `image` (sRGB BGRA8 or linear RGBA16F).
-DecodeStatus LcmsConvert(core::DecodedImage& image, const ConvertRequest& r, bool toScRgb, cmsHPROFILE source) {
-    ThreadLcms& lcms = Lcms();
+// Parallelises across worker threads (each using its own thread-local lcms2
+// context) on large images so CMYK / CLUT PSDs and TIFFs scale across cores.
+DecodeStatus LcmsConvert(core::DecodedImage& image, const ConvertRequest& r, bool toScRgb) {
     const core::PixelView& v = r.view;
     const bool rgbSource = v.model == core::ColorModel::Rgb;
     const cmsUInt32Number intent = rgbSource ? INTENT_RELATIVE_COLORIMETRIC : INTENT_PERCEPTUAL;
     const cmsUInt32Number outFormat = toScRgb ? TYPE_RGB_FLT : TYPE_RGB_8;
-    TransformHandle xf;
-    xf.t = cmsCreateTransformTHR(lcms.Context(), source, InputFormat(v), toScRgb ? lcms.Linear() : lcms.Srgb(),
-                                 outFormat, intent, cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_NOCACHE);
-    if (xf.t == nullptr) {
-        return DecodeStatus::Unsupported;
+    const cmsUInt32Number inFormat = InputFormat(v);
+
+    {
+        ThreadLcms& lcms = Lcms();
+        if (!lcms.Ready()) {
+            return DecodeStatus::Unsupported;
+        }
+        ProfileHandle probeProf;
+        probeProf.h = cmsOpenProfileFromMemTHR(lcms.Context(), r.icc.data(), static_cast<cmsUInt32Number>(r.icc.size()));
+        if (probeProf.h == nullptr) {
+            return DecodeStatus::Unsupported;
+        }
+        TransformHandle probeXf;
+        probeXf.t = cmsCreateTransformTHR(lcms.Context(), probeProf.h, inFormat, toScRgb ? lcms.Linear() : lcms.Srgb(),
+                                          outFormat, intent, cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_NOCACHE);
+        if (probeXf.t == nullptr) {
+            return DecodeStatus::Unsupported;
+        }
     }
+
     core::FrameBuffer frame = core::FrameBuffer::Allocate(
         v.width, v.height, toScRgb ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied);
     if (!frame.Valid()) {
         return DecodeStatus::OutOfMemory;
     }
+
     constexpr std::uint32_t kStrip = 64;
     const std::size_t outPixel = toScRgb ? 12u : 3u;
     const std::size_t outStride = static_cast<std::size_t>(v.width) * outPixel;
-    std::vector<std::uint8_t> strip;
-    try {
-        strip.resize(outStride * kStrip);
-    } catch (const std::bad_alloc&) {
-        return DecodeStatus::OutOfMemory;
-    }
     const std::size_t sampleBytes = core::SampleBytes(v.type);
     const std::size_t pxBytes = v.Channels() * sampleBytes;
     const std::size_t alphaOffset = core::ColorChannels(v.model) * sampleBytes;
     const auto* base = static_cast<const std::uint8_t*>(v.data);
-    bool transparent = false;
-    for (std::uint32_t y0 = 0; y0 < v.height; y0 += kStrip) {
-        if (r.cancel.IsCancelled()) {
-            return DecodeStatus::Cancelled;
-        }
-        const std::uint32_t rows = std::min(kStrip, v.height - y0);
-        cmsDoTransformLineStride(xf.t, base + static_cast<std::size_t>(y0) * v.stride, strip.data(), v.width, rows,
-                                 static_cast<cmsUInt32Number>(v.stride), static_cast<cmsUInt32Number>(outStride), 0, 0);
-        for (std::uint32_t k = 0; k < rows; ++k) {
-            const std::uint8_t* src = base + static_cast<std::size_t>(y0 + k) * v.stride;
-            const std::uint8_t* conv = strip.data() + static_cast<std::size_t>(k) * outStride;
-            if (toScRgb) {
-                auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y0 + k));
-                for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
-                    const float a = v.hasAlpha ? LoadAlpha(src + alphaOffset, v.type) : 1.0f;
-                    transparent |= a < 1.0f;
-                    float rgb[3];
-                    std::memcpy(rgb, conv + static_cast<std::size_t>(x) * 12, sizeof(rgb));
-                    for (int c = 0; c < 3; ++c) {
-                        const float value = rgb[c] * a;
-                        dst[c] = core::FloatToHalf(value == value ? value : 0.0f);
-                    }
-                    dst[3] = core::FloatToHalf(a);
+
+    std::atomic<bool> cancelled{false};
+    std::atomic<bool> oom{false};
+    std::atomic<bool> failed{false};
+    std::atomic<bool> transparent{false};
+
+    auto runBand = [&](std::uint32_t yBegin, std::uint32_t yEnd) {
+        try {
+            ThreadLcms& lcms = Lcms();
+            if (!lcms.Ready()) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+            }
+            ProfileHandle prof;
+            prof.h = cmsOpenProfileFromMemTHR(lcms.Context(), r.icc.data(), static_cast<cmsUInt32Number>(r.icc.size()));
+            if (prof.h == nullptr) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+            }
+            TransformHandle xf;
+            xf.t = cmsCreateTransformTHR(lcms.Context(), prof.h, inFormat, toScRgb ? lcms.Linear() : lcms.Srgb(),
+                                         outFormat, intent, cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_NOCACHE);
+            if (xf.t == nullptr) {
+                failed.store(true, std::memory_order_relaxed);
+                return;
+            }
+            std::vector<std::uint8_t> strip(outStride * kStrip);
+            bool localTrans = false;
+            for (std::uint32_t y0 = yBegin; y0 < yEnd; y0 += kStrip) {
+                if (cancelled.load(std::memory_order_relaxed) || r.cancel.IsCancelled()) {
+                    cancelled.store(true, std::memory_order_relaxed);
+                    return;
                 }
-            } else {
-                auto* dst = reinterpret_cast<std::uint8_t*>(frame.Row(y0 + k));
-                for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
-                    const std::uint8_t* c = conv + static_cast<std::size_t>(x) * 3;
-                    std::uint32_t a = 255;
-                    if (v.hasAlpha) {
-                        a = static_cast<std::uint32_t>(LoadAlpha(src + alphaOffset, v.type) * 255.0f + 0.5f);
-                    }
-                    if (a != 255) {
-                        transparent = true;
-                        dst[0] = static_cast<std::uint8_t>((c[2] * a + 127u) / 255u);
-                        dst[1] = static_cast<std::uint8_t>((c[1] * a + 127u) / 255u);
-                        dst[2] = static_cast<std::uint8_t>((c[0] * a + 127u) / 255u);
+                const std::uint32_t rows = std::min(kStrip, yEnd - y0);
+                cmsDoTransformLineStride(xf.t, base + static_cast<std::size_t>(y0) * v.stride, strip.data(), v.width, rows,
+                                         static_cast<cmsUInt32Number>(v.stride), static_cast<cmsUInt32Number>(outStride), 0, 0);
+                for (std::uint32_t k = 0; k < rows; ++k) {
+                    const std::uint8_t* src = base + static_cast<std::size_t>(y0 + k) * v.stride;
+                    const std::uint8_t* conv = strip.data() + static_cast<std::size_t>(k) * outStride;
+                    if (toScRgb) {
+                        auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y0 + k));
+                        for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
+                            const float a = v.hasAlpha ? LoadAlpha(src + alphaOffset, v.type) : 1.0f;
+                            localTrans |= a < 1.0f;
+                            float rgb[3];
+                            std::memcpy(rgb, conv + static_cast<std::size_t>(x) * 12, sizeof(rgb));
+                            for (int c = 0; c < 3; ++c) {
+                                const float value = rgb[c] * a;
+                                dst[c] = core::FloatToHalf(value == value ? value : 0.0f);
+                            }
+                            dst[3] = core::FloatToHalf(a);
+                        }
                     } else {
-                        dst[0] = c[2];
-                        dst[1] = c[1];
-                        dst[2] = c[0];
+                        auto* dst = reinterpret_cast<std::uint8_t*>(frame.Row(y0 + k));
+                        for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
+                            const std::uint8_t* c = conv + static_cast<std::size_t>(x) * 3;
+                            std::uint32_t a = 255;
+                            if (v.hasAlpha) {
+                                a = static_cast<std::uint32_t>(LoadAlpha(src + alphaOffset, v.type) * 255.0f + 0.5f);
+                            }
+                            if (a != 255) {
+                                localTrans = true;
+                                dst[0] = static_cast<std::uint8_t>((c[2] * a + 127u) / 255u);
+                                dst[1] = static_cast<std::uint8_t>((c[1] * a + 127u) / 255u);
+                                dst[2] = static_cast<std::uint8_t>((c[0] * a + 127u) / 255u);
+                            } else {
+                                dst[0] = c[2];
+                                dst[1] = c[1];
+                                dst[2] = c[0];
+                            }
+                            dst[3] = static_cast<std::uint8_t>(a);
+                        }
                     }
-                    dst[3] = static_cast<std::uint8_t>(a);
                 }
             }
+            if (localTrans) {
+                transparent.store(true, std::memory_order_relaxed);
+            }
+        } catch (const std::bad_alloc&) {
+            oom.store(true, std::memory_order_relaxed);
+        }
+    };
+
+    const std::uint64_t pixels = static_cast<std::uint64_t>(v.width) * v.height;
+    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned threads = (pixels >= 500'000 && v.height >= 128 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
+    if (threads <= 1) {
+        runBand(0, v.height);
+    } else {
+        std::vector<std::thread> workers;
+        workers.reserve(threads - 1);
+        for (unsigned t = 1; t < threads; ++t) {
+            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
+            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
+            workers.emplace_back(runBand, b, e);
+        }
+        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
+        for (auto& w : workers) {
+            w.join();
         }
     }
-    if (transparent) {
+    if (oom.load(std::memory_order_relaxed)) {
+        return DecodeStatus::OutOfMemory;
+    }
+    if (cancelled.load(std::memory_order_relaxed)) {
+        return DecodeStatus::Cancelled;
+    }
+    if (failed.load(std::memory_order_relaxed)) {
+        return DecodeStatus::Unsupported;
+    }
+    if (transparent.load(std::memory_order_relaxed)) {
         image.flags |= core::kImageFlagHasAlpha;
     }
     if (v.type != core::SampleType::U8) {
@@ -257,19 +499,28 @@ DecodeStatus ConvertToImage(core::DecodedImage& image, const ConvertRequest& r, 
         if (note != nullptr) *note = "icc:builtin";
         return codecs::PackInto(image, r.view, o, scRgb, r.hdr);
     }
+    // General RGB matrix-shaper ICC fast path (Adobe RGB, ProPhoto RGB, etc.):
+    // exact D50->D65 Bradford matrix + 1D TRC LUT, multi-threaded across cores.
+    if (summary.valid && summary.matrixShaper && r.view.model == core::ColorModel::Rgb &&
+        (r.view.type == core::SampleType::U8 || r.view.type == core::SampleType::U16) &&
+        !(r.view.hasAlpha && r.view.alphaPremultiplied)) {
+        const std::size_t lutSize = r.view.type == core::SampleType::U16 ? 65536u : 256u;
+        const std::optional<core::IccMatrixShaper> ms = core::ExtractIccMatrixShaper(r.icc.data(), r.icc.size(), lutSize);
+        if (ms) {
+            const bool scRgb = r.forceScRgb || r.allowWideGamut;
+            if (note != nullptr) *note = "icc:matrix-shaper";
+            return MatrixShaperConvert(image, r, scRgb, *ms);
+        }
+    }
 #if defined(YAIV_HAVE_LCMS2)
     const bool lcmsUsable = summary.valid && !(r.view.type == core::SampleType::F32 && r.view.model == core::ColorModel::Cmyk) &&
                             !(r.view.hasAlpha && r.view.alphaPremultiplied) && r.view.stride <= std::numeric_limits<cmsUInt32Number>::max();
     if (lcmsUsable && Lcms().Ready()) {
-        ProfileHandle profile;
-        profile.h = cmsOpenProfileFromMemTHR(Lcms().Context(), r.icc.data(), static_cast<cmsUInt32Number>(r.icc.size()));
-        if (profile.h != nullptr) {
-            const bool wide = r.view.model == core::ColorModel::Rgb && r.allowWideGamut;
-            const DecodeStatus s = LcmsConvert(image, r, r.forceScRgb || wide, profile.h);
-            if (s != DecodeStatus::Unsupported) {
-                if (note != nullptr) *note = "icc:lcms2";
-                return s;
-            }
+        const bool wide = r.view.model == core::ColorModel::Rgb && r.allowWideGamut;
+        const DecodeStatus s = LcmsConvert(image, r, r.forceScRgb || wide);
+        if (s != DecodeStatus::Unsupported) {
+            if (note != nullptr) *note = "icc:lcms2";
+            return s;
         }
     }
 #endif

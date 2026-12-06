@@ -259,4 +259,85 @@ bool IccIsBuiltinEquivalent(const IccSummary& s) noexcept {
     return s.colorSpace == IccColorSpace::Rgb && s.primaries != ColorPrimaries::Unknown;
 }
 
+std::optional<IccMatrixShaper> ExtractIccMatrixShaper(const std::uint8_t* data, std::size_t size,
+                                                      std::size_t lutSize) noexcept {
+    if (data == nullptr || size < 132 || lutSize < 2 || lutSize > 65536 ||
+        Be32(data + 36) != Sig('a', 'c', 's', 'p') || Be32(data + 16) != Sig('R', 'G', 'B', ' ')) {
+        return std::nullopt;
+    }
+    const std::uint32_t declared = Be32(data);
+    if (declared < 132 || declared > size) {
+        return std::nullopt;
+    }
+    size = declared;
+    const std::uint32_t tagCount = Be32(data + 128);
+    if (tagCount > 1024 || 132 + static_cast<std::size_t>(tagCount) * 12 > size) {
+        return std::nullopt;
+    }
+    const Profile p{data, size, tagCount};
+    // CLUT tags (A2B0) take precedence over matrix-shaper tags in CMMs.
+    if (p.Find(Sig('A', '2', 'B', '0'))) {
+        return std::nullopt;
+    }
+    const std::optional<Xyz> r = p.ReadXyz(Sig('r', 'X', 'Y', 'Z'));
+    const std::optional<Xyz> g = p.ReadXyz(Sig('g', 'X', 'Y', 'Z'));
+    const std::optional<Xyz> b = p.ReadXyz(Sig('b', 'X', 'Y', 'Z'));
+    const std::optional<Tag> rt = p.Find(Sig('r', 'T', 'R', 'C'));
+    const std::optional<Tag> gt = p.Find(Sig('g', 'T', 'R', 'C'));
+    const std::optional<Tag> bt = p.Find(Sig('b', 'T', 'R', 'C'));
+    if (!r || !g || !b || !rt || !gt || !bt) {
+        return std::nullopt;
+    }
+    const std::optional<Curve> rc = Curve::Read(*rt);
+    const std::optional<Curve> gc = Curve::Read(*gt);
+    const std::optional<Curve> bc = Curve::Read(*bt);
+    if (!rc || !gc || !bc) {
+        return std::nullopt;
+    }
+    // Non-zero black points need lcms2 black-point compensation.
+    if (rc->Eval(0.0) > 0.01 || gc->Eval(0.0) > 0.01 || bc->Eval(0.0) > 0.01) {
+        return std::nullopt;
+    }
+
+    // CIE XYZ (D50 PCS) -> linear BT.709 / sRGB (D65, Bradford adapted).
+    static constexpr double kD50ToBt709[3][3] = {
+        {3.1338561, -1.6168667, -0.4906146},
+        {-0.9787684, 1.9161415, 0.0334540},
+        {0.0719453, -0.2289914, 1.4052427},
+    };
+    const Xyz cols[3] = {*r, *g, *b};
+    IccMatrixShaper out;
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            const double v = kD50ToBt709[row][0] * cols[col][0] + kD50ToBt709[row][1] * cols[col][1] +
+                             kD50ToBt709[row][2] * cols[col][2];
+            if (!std::isfinite(v) || std::fabs(v) > 8.0) {
+                return std::nullopt;
+            }
+            out.toBt709[static_cast<std::size_t>(row * 3 + col)] = static_cast<float>(v);
+        }
+    }
+
+    try {
+        const auto buildLut = [lutSize](const Curve& curve) {
+            std::vector<float> lut(lutSize);
+            const double inv = 1.0 / static_cast<double>(lutSize - 1);
+            for (std::size_t i = 0; i < lutSize; ++i) {
+                const double v = curve.Eval(static_cast<double>(i) * inv);
+                lut[i] = std::isfinite(v) ? static_cast<float>(v) : 0.0f;
+            }
+            return lut;
+        };
+        const bool sameRG = rt->size == gt->size && (rt->data == gt->data || std::memcmp(rt->data, gt->data, rt->size) == 0);
+        const bool sameRB = rt->size == bt->size && (rt->data == bt->data || std::memcmp(rt->data, bt->data, rt->size) == 0);
+        const bool sameGB = gt->size == bt->size && (gt->data == bt->data || std::memcmp(gt->data, bt->data, gt->size) == 0);
+        out.trcLut[0] = buildLut(*rc);
+        out.trcLut[1] = sameRG ? out.trcLut[0] : buildLut(*gc);
+        out.trcLut[2] = sameRB ? out.trcLut[0] : sameGB ? out.trcLut[1] : buildLut(*bc);
+    } catch (...) {
+        return std::nullopt;
+    }
+    return out;
+}
+
 }  // namespace yaiv::core
