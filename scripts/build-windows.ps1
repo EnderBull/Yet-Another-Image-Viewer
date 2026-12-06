@@ -120,7 +120,7 @@ Assert-Tool 'cmake'
 Assert-Tool 'ninja'
 
 Write-Step 'Configuring CMake (Ninja)'
-Invoke-Checked 'cmake' @(
+$cmakeArgs = @(
     '-S', $RepoRoot,
     '-B', $BuildDir,
     '-G', 'Ninja',
@@ -128,6 +128,18 @@ Invoke-Checked 'cmake' @(
     '-DYAIV_BUILD_TESTS=ON',
     '-DYAIV_BUILD_NATIVE=ON'
 )
+$vcpkgToolchain = Join-Path $RepoRoot '.cache\vcpkg\scripts\buildsystems\vcpkg.cmake'
+$vcpkgInstalled = Join-Path $RepoRoot '.cache\vcpkg-installed'
+if ((Test-Path $vcpkgToolchain) -and (Test-Path (Join-Path $vcpkgInstalled 'x64-windows-static'))) {
+    Write-Host "    vcpkg static codecs: $vcpkgInstalled (x64-windows-static)" -ForegroundColor DarkGray
+    $cmakeArgs += @(
+        "-DCMAKE_TOOLCHAIN_FILE=$vcpkgToolchain",
+        '-DVCPKG_TARGET_TRIPLET=x64-windows-static',
+        '-DVCPKG_MANIFEST_INSTALL=OFF',
+        "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled"
+    )
+}
+Invoke-Checked 'cmake' $cmakeArgs
 
 Write-Step 'Building Yaiv.Core / Yaiv.Native.dll / unit tests'
 Invoke-Checked 'cmake' @('--build', $BuildDir, '--config', $Configuration)

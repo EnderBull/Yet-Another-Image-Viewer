@@ -1,0 +1,60 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "yet-another-image-viewer",
+  "version-string": "0.3.0",
+  "description": "Native C++20 image codecs and ICC color management for Yet Another Image Viewer (Windows x64 static).",
+  "builtin-baseline": "0e54c56a29db185d784a3afeb864b8ca822c1866",
+  "dependencies": [
+    {
+      "name": "libjpeg-turbo",
+      "features": [
+        "turbojpeg"
+      ]
+    },
+    "libraw",
+    "libjxl",
+    {
+      "name": "libavif",
+      "default-features": false,
+      "features": [
+        "dav1d"
+      ]
+    },
+    {
+      "name": "libheif",
+      "default-features": false,
+      "features": [
+        "libde265",
+        "dav1d",
+        "jpeg"
+      ]
+    },
+    "cfitsio",
+    {
+      "name": "tiff",
+      "features": [
+        "jpeg",
+        "zip",
+        "lzma",
+        "zstd",
+        "libdeflate"
+      ]
+    },
+    "libpng",
+    {
+      "name": "libwebp",
+      "features": [
+        "anim",
+        "libwebpmux",
+        "nearlossless",
+        "simd"
+      ]
+    },
+    {
+      "name": "lcms",
+      "features": [
+        "fastfloat"
+      ]
+    }
+  ]
+}

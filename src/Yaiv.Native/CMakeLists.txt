@@ -36,6 +36,125 @@ target_compile_definitions(Yaiv.Native PRIVATE YAIV_NATIVE_BUILD)
 # Direct2D SVG, QueryDisplayConfig / MonitorFromWindow (user32), SHCreateMemStream.
 target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler d2d1 shlwapi user32)
 
+# Phase 3B: Optional vcpkg static codec & ICC libraries (x64-windows-static).
+# Every library is detected via QUIET find_package / find_library and exposed as a
+# YAIV_HAVE_* compile definition so builds without vcpkg (e.g. MinGW static checks)
+# keep working seamlessly.
+set(_yaiv_codecs_enabled "")
+
+find_package(libjpeg-turbo CONFIG QUIET)
+if(TARGET libjpeg-turbo::turbojpeg-static)
+    target_link_libraries(Yaiv.Native PRIVATE libjpeg-turbo::turbojpeg-static)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_TURBOJPEG=1)
+    list(APPEND _yaiv_codecs_enabled "TURBOJPEG")
+elseif(TARGET libjpeg-turbo::turbojpeg)
+    target_link_libraries(Yaiv.Native PRIVATE libjpeg-turbo::turbojpeg)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_TURBOJPEG=1)
+    list(APPEND _yaiv_codecs_enabled "TURBOJPEG")
+endif()
+
+find_package(libraw CONFIG QUIET)
+if(TARGET libraw::raw_r)
+    target_link_libraries(Yaiv.Native PRIVATE libraw::raw_r)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBRAW=1 LIBRAW_NODLL)
+    list(APPEND _yaiv_codecs_enabled "LIBRAW")
+endif()
+
+find_package(libavif CONFIG QUIET)
+if(TARGET avif)
+    target_link_libraries(Yaiv.Native PRIVATE avif)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBAVIF=1)
+    list(APPEND _yaiv_codecs_enabled "LIBAVIF")
+endif()
+
+find_package(libheif CONFIG QUIET)
+if(TARGET heif)
+    target_link_libraries(Yaiv.Native PRIVATE heif)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBHEIF=1 LIBHEIF_STATIC_BUILD)
+    list(APPEND _yaiv_codecs_enabled "LIBHEIF")
+endif()
+
+find_package(cfitsio CONFIG QUIET)
+if(TARGET CFITSIO::cfitsio)
+    target_link_libraries(Yaiv.Native PRIVATE CFITSIO::cfitsio)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_CFITSIO=1)
+    list(APPEND _yaiv_codecs_enabled "CFITSIO")
+endif()
+
+find_package(TIFF QUIET)
+if(TARGET TIFF::TIFF)
+    target_link_libraries(Yaiv.Native PRIVATE TIFF::TIFF)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBTIFF=1)
+    list(APPEND _yaiv_codecs_enabled "LIBTIFF")
+endif()
+
+find_package(PNG QUIET)
+if(TARGET PNG::PNG)
+    target_link_libraries(Yaiv.Native PRIVATE PNG::PNG)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBPNG=1)
+    list(APPEND _yaiv_codecs_enabled "LIBPNG")
+endif()
+
+find_package(WebP CONFIG QUIET)
+if(TARGET WebP::webp AND TARGET WebP::webpdemux)
+    target_link_libraries(Yaiv.Native PRIVATE WebP::webp WebP::webpdecoder WebP::webpdemux)
+    if(TARGET WebP::libwebpmux)
+        target_link_libraries(Yaiv.Native PRIVATE WebP::libwebpmux)
+    endif()
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBWEBP=1)
+    list(APPEND _yaiv_codecs_enabled "LIBWEBP")
+endif()
+
+find_package(lcms2 CONFIG QUIET)
+if(TARGET lcms2::lcms2)
+    target_link_libraries(Yaiv.Native PRIVATE lcms2::lcms2)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LCMS2=1)
+    find_library(YAIV_LCMS2_FASTFLOAT_LIB NAMES lcms2_fast_float)
+    if(YAIV_LCMS2_FASTFLOAT_LIB)
+        target_link_libraries(Yaiv.Native PRIVATE "${YAIV_LCMS2_FASTFLOAT_LIB}")
+        target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
+    endif()
+    list(APPEND _yaiv_codecs_enabled "LCMS2")
+endif()
+
+# libjxl ships pkg-config files rather than CMake config targets in vcpkg.
+find_path(YAIV_JXL_INCLUDE_DIR NAMES jxl/decode.h)
+find_library(YAIV_JXL_LIB NAMES jxl)
+find_library(YAIV_JXL_CMS_LIB NAMES jxl_cms)
+find_library(YAIV_JXL_THREADS_LIB NAMES jxl_threads)
+find_library(YAIV_HWY_LIB NAMES hwy)
+find_library(YAIV_BROTLIDEC_LIB NAMES brotlidec)
+find_library(YAIV_BROTLIENC_LIB NAMES brotlienc)
+find_library(YAIV_BROTLICOMMON_LIB NAMES brotlicommon)
+if(YAIV_JXL_INCLUDE_DIR AND YAIV_JXL_LIB AND YAIV_JXL_CMS_LIB AND YAIV_JXL_THREADS_LIB AND YAIV_HWY_LIB AND YAIV_BROTLIDEC_LIB AND YAIV_BROTLICOMMON_LIB)
+    target_include_directories(Yaiv.Native PRIVATE "${YAIV_JXL_INCLUDE_DIR}")
+    target_link_libraries(Yaiv.Native PRIVATE
+        "${YAIV_JXL_LIB}"
+        "${YAIV_JXL_CMS_LIB}"
+        "${YAIV_JXL_THREADS_LIB}"
+        "${YAIV_HWY_LIB}"
+        "${YAIV_BROTLIDEC_LIB}"
+        "${YAIV_BROTLICOMMON_LIB}"
+    )
+    if(YAIV_BROTLIENC_LIB)
+        target_link_libraries(Yaiv.Native PRIVATE "${YAIV_BROTLIENC_LIB}")
+    endif()
+    target_compile_definitions(Yaiv.Native PRIVATE
+        YAIV_HAVE_LIBJXL=1
+        JXL_STATIC_DEFINE
+        JXL_THREADS_STATIC_DEFINE
+        JXL_CMS_STATIC_DEFINE
+    )
+    list(APPEND _yaiv_codecs_enabled "LIBJXL")
+endif()
+
+if(_yaiv_codecs_enabled)
+    string(JOIN ", " _yaiv_codecs_str ${_yaiv_codecs_enabled})
+    message(STATUS "Yaiv.Native vcpkg codecs enabled: ${_yaiv_codecs_str}")
+else()
+    message(STATUS "Yaiv.Native vcpkg codecs enabled: (none - WIC/D2D baseline)")
+endif()
+
 set_target_properties(Yaiv.Native PROPERTIES
     OUTPUT_NAME "Yaiv.Native"
     PREFIX ""
