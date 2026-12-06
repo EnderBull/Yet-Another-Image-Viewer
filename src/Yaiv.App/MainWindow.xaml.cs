@@ -35,6 +35,9 @@ namespace Yaiv.App;
 /// Phase 2: navigation is served by the native multi-threaded prefetch cache;
 /// holding an arrow key enters burst read-ahead and a ~30 fps frame stepper shows
 /// every frame in order (it waits for the next frame instead of skipping ahead).
+/// Phase 3A: Direct3D 11 FP16 HDR canvas (in <see cref="ImageViewer"/>) and
+/// conditional status-bar micro controls: animation playback (Space, ',' / '.'),
+/// multi-size ICO picker, HDR / SDR comparison and the transparency background.
 /// </summary>
 public sealed partial class MainWindow : Window
 {
@@ -56,6 +59,7 @@ public sealed partial class MainWindow : Window
     private static readonly long PlaybackStepSlackTicks = Stopwatch.Frequency / 500;
 
     private const VirtualKey CommaKey = (VirtualKey)188;  // VK_OEM_COMMA
+    private const VirtualKey PeriodKey = (VirtualKey)190; // VK_OEM_PERIOD
 
     private readonly ImageLoader _loader;
     private readonly DispatcherQueueTimer _dwellTimer;
@@ -80,6 +84,15 @@ public sealed partial class MainWindow : Window
     private int _heldDirection;
     private bool _settingsOpen;
     private bool _rawFallbackHintShown;
+
+    // Phase 3A: animation, ICO sizes, SVG re-rasterisation (UI thread only).
+    private NativeAnimation? _animation;
+    private DecodeCancellation? _animationCancel;
+    private bool _animationHooked;
+    private long _animationLastTicks;
+    private IReadOnlyList<NativeSubImage> _icoSizes = Array.Empty<NativeSubImage>();
+    private int _vectorRequestId;
+    private bool _viewerSettingsApplied;
 
     private NativeImageList? _list;
     private bool _nativeVerified;
@@ -118,6 +131,16 @@ public sealed partial class MainWindow : Window
         Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
         Viewer.SizeChanged += (_, _) => UpdateCacheViewport();
+        Viewer.WindowHandle = WindowNative.GetWindowHandle(this);
+        Viewer.DisplayChanged += (_, _) => UpdateImageTools();
+        Viewer.VectorRasterWanted += OnVectorRasterWanted;
+        AppWindow.Changed += (_, args) =>
+        {
+            if (args.DidPositionChange)
+            {
+                Viewer.RefreshDisplay();  // dragged to another monitor: HDR state / SDR white may differ
+            }
+        };
 
         Activated += (_, args) =>
         {
@@ -131,6 +154,7 @@ public sealed partial class MainWindow : Window
         {
             ReleaseHeldKey();
             UnhookPump();
+            StopAnimationPlayback();
             _dwellTimer.Stop();
             _hintTimer.Stop();
             _holdTimer.Stop();
@@ -236,7 +260,7 @@ public sealed partial class MainWindow : Window
         {
             NativeImageInfo info = image.Info;
             string fmt = FormatDisplayLabel(image.FormatName, path);
-            FormatText.Text = fmt;
+            FormatText.Text = image.IsHdr ? fmt + " · HDR" : fmt;
             ResolutionText.Text = $"{info.SourceWidth} × {info.SourceHeight}";
         }
         else
@@ -407,6 +431,7 @@ public sealed partial class MainWindow : Window
 
             // New target: stop playback and give the old folder's frames back to the OS now.
             ReleaseHeldKey();
+            StopAnimationPlayback();
             _awaitIndex = -1;
             _awaitFullIndex = -1;
             _cache?.Clear();
@@ -501,6 +526,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _viewerMode = true;
+        ApplyViewerSettings();
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
         Viewer.Visibility = Visibility.Visible;
@@ -556,6 +582,7 @@ public sealed partial class MainWindow : Window
         }
         _currentIndex = index;
         _currentPath = path;
+        StopAnimationPlayback();  // the old animation must not draw over the next picture
         if (_cache is null)
         {
             RequestPreview(path, index);
@@ -643,13 +670,15 @@ public sealed partial class MainWindow : Window
             {
                 Viewer.ShowError(DescribeStatus(status), path);
                 UpdateStatusBarMetadata(path, null, readColorProfile: false);
+                OnImageShown(path, null, playback);
                 SyncZoomControls();
                 return;
             }
             NativeImageInfo info = image.Info;
             Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
-            Viewer.SetPreview(image);  // copied into the reused WriteableBitmap
+            Viewer.SetPreview(image);  // uploaded to the GPU (shared pixels, no UI-thread bitmap copy)
             UpdateStatusBarMetadata(path, image, readColorProfile: !playback);
+            OnImageShown(path, image, playback);
         }
     }
 
@@ -723,7 +752,7 @@ public sealed partial class MainWindow : Window
         _awaitFullIndex = -1;
         using (image)
         {
-            if (status != NativeStatus.Ok || image is null || _shownSequence != _sequence)
+            if (status != NativeStatus.Ok || image is null || _shownSequence != _sequence || _animation is not null)
             {
                 return;
             }
@@ -927,6 +956,7 @@ public sealed partial class MainWindow : Window
             {
                 Viewer.ShowError(DescribeStatus(frame.Status), frame.Path);
                 UpdateStatusBarMetadata(frame.Path, null);
+                OnImageShown(frame.Path, null, playback: false);
                 SyncZoomControls();
                 return;
             }
@@ -934,6 +964,7 @@ public sealed partial class MainWindow : Window
             Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
             Viewer.SetPreview(frame.Image);
             UpdateStatusBarMetadata(frame.Path, frame.Image);
+            OnImageShown(frame.Path, frame.Image, playback: false);
         }
     }
 
@@ -972,9 +1003,9 @@ public sealed partial class MainWindow : Window
     private void RequestFullIfNeeded()
     {
         if (_currentPath is null || _shownSequence != _sequence || _fullRequestedSequence == _sequence ||
-            !Viewer.NeedsFullResolution)
+            !Viewer.NeedsFullResolution || _animation is not null)
         {
-            return;
+            return;  // animations already show full-resolution canvas frames
         }
         _fullRequestedSequence = _sequence;
         if (_cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
@@ -1051,6 +1082,30 @@ public sealed partial class MainWindow : Window
                 }
                 e.Handled = true;
                 break;
+            case VirtualKey.Space:
+                if (_animation is not null)
+                {
+                    if (!repeat)
+                    {
+                        ToggleAnimationPlayback();
+                    }
+                    e.Handled = true;
+                }
+                break;
+            case CommaKey:  // Ctrl+, was handled above
+                if (_animation is not null)
+                {
+                    StepAnimation(-1);
+                    e.Handled = true;
+                }
+                break;
+            case PeriodKey:
+                if (_animation is not null)
+                {
+                    StepAnimation(+1);
+                    e.Handled = true;
+                }
+                break;
         }
     }
 
@@ -1059,6 +1114,372 @@ public sealed partial class MainWindow : Window
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.PageUp or VirtualKey.PageDown)
         {
             OnArrowKeyUp(e.Key);
+        }
+    }
+
+    // ================================================================== Phase 3A: conditional image tools
+
+    private void ApplyViewerSettings()
+    {
+        if (_viewerSettingsApplied)
+        {
+            return;
+        }
+        _viewerSettingsApplied = true;
+        Viewer.Background = AppConfig.Viewer.TransparencyBackground;
+        Viewer.HdrOutputEnabled = AppConfig.Viewer.HdrOutput;
+    }
+
+    /// <summary>
+    /// A new picture is on screen: stop the previous animation and, outside held-key
+    /// playback, start the extras it needs (animation frames, ICO size list).
+    /// </summary>
+    private void OnImageShown(string path, NativeImage? image, bool playback)
+    {
+        StopAnimationPlayback();
+        _icoSizes = Array.Empty<NativeSubImage>();
+        if (image is not null && !playback)
+        {
+            if (image.IsAnimated)
+            {
+                StartAnimationLoad(path);
+            }
+            if (image.IsMultiSize)
+            {
+                LoadIcoSizes(path, image.Info.SourceWidth, image.Info.SourceHeight);
+            }
+        }
+        UpdateImageTools();
+    }
+
+    private void UpdateImageTools()
+    {
+        bool animation = _animation is not null;
+        bool ico = _icoSizes.Count > 1;
+        bool hdr = Viewer.ImageIsHdr;
+        bool alpha = Viewer.ImageHasAlpha;
+        AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
+        IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
+        HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
+        BackgroundButton.Visibility = alpha ? Visibility.Visible : Visibility.Collapsed;
+        ImageToolsPanel.Visibility = animation || ico || hdr || alpha ? Visibility.Visible : Visibility.Collapsed;
+
+        if (hdr)
+        {
+            bool hdrOut = Viewer.HdrOutputEnabled;
+            HdrButtonText.Text = hdrOut ? "HDR" : "SDR";
+            string key = hdrOut && Viewer.DisplayIsHdr ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush";
+            if (Application.Current.Resources.TryGetValue(key, out object? brush) && brush is Brush b)
+            {
+                HdrButtonText.Foreground = b;
+            }
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(HdrButton, Viewer.DisplayIsHdr
+                ? (hdrOut ? "HDR 输出中，点击切换 SDR 对比" : "SDR 对比中（色调映射），点击恢复 HDR")
+                : "当前显示器未开启 HDR：以 SDR 色调映射显示");
+        }
+        if (alpha)
+        {
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(BackgroundButton, $"透明底色：{BackgroundName(Viewer.Background)}（点击切换）");
+        }
+        if (animation)
+        {
+            UpdateAnimationStatus();
+        }
+    }
+
+    private static string BackgroundName(BackgroundMode mode) => mode switch
+    {
+        BackgroundMode.Black => "纯黑",
+        BackgroundMode.White => "纯白",
+        BackgroundMode.DarkGray => "深灰",
+        _ => "棋盘格",
+    };
+
+    private void BackgroundButton_Click(object sender, RoutedEventArgs e)
+    {
+        BackgroundMode next = (BackgroundMode)(((int)Viewer.Background + 1) % 4);
+        Viewer.Background = next;
+        AppConfig.Viewer.TransparencyBackground = next;
+        AppConfig.TrySave(out _);
+        ShowHint($"透明底色：{BackgroundName(next)}");
+        UpdateImageTools();
+    }
+
+    private void HdrButton_Click(object sender, RoutedEventArgs e)
+    {
+        bool hdrOut = !Viewer.HdrOutputEnabled;
+        Viewer.HdrOutputEnabled = hdrOut;
+        AppConfig.Viewer.HdrOutput = hdrOut;
+        AppConfig.TrySave(out _);
+        ShowHint(!Viewer.DisplayIsHdr
+            ? "当前显示器未开启 HDR，始终以 SDR 色调映射显示"
+            : (hdrOut ? "HDR 输出" : "SDR 预览（色调映射对比）"));
+        UpdateImageTools();
+    }
+
+    // ---- animation (GIF / animated WebP) -------------------------------------
+
+    private async void StartAnimationLoad(string path)
+    {
+        int sequence = _shownSequence;
+        var cancellation = new DecodeCancellation();
+        _animationCancel?.Cancel();
+        _animationCancel = cancellation;
+        int status;
+        NativeAnimation? animation;
+        try
+        {
+            // Decodes every frame once (bounded by NativeAnimation.MaxRawBytes) off the UI thread.
+            (status, animation) = await Task.Run(() =>
+            {
+                int s = NativeAnimation.Open(path, cancellation, out NativeAnimation? a);
+                return (s, a);
+            });
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            status = NativeStatus.Failed;
+            animation = null;
+        }
+        bool stale = cancellation.IsCancelled || sequence != _shownSequence || _playing || !ReferenceEquals(_animationCancel, cancellation);
+        if (ReferenceEquals(_animationCancel, cancellation))
+        {
+            _animationCancel = null;
+        }
+        cancellation.Dispose();  // the native call has returned
+        if (stale || status != NativeStatus.Ok || animation is null)
+        {
+            animation?.Dispose();
+            return;  // keeps showing the still first frame (e.g. larger than 1 GiB of frames)
+        }
+
+        _animation = animation;
+        NativeAnimInfo info = animation.Info;
+        if (Math.Abs(info.CanvasWidth - Viewer.SourceWidth) > 0.5 || Math.Abs(info.CanvasHeight - Viewer.SourceHeight) > 0.5)
+        {
+            // First frame smaller than the logical screen: re-fit to the canvas.
+            Viewer.BeginImage(info.CanvasWidth, info.CanvasHeight);
+        }
+        PresentAnimationFrame();
+        _animationLastTicks = _clock.ElapsedTicks;
+        HookAnimation();
+        UpdateImageTools();
+    }
+
+    private void PresentAnimationFrame()
+    {
+        if (_animation is null)
+        {
+            return;
+        }
+        using NativeImage? frame = _animation.RenderFrame();
+        if (frame is not null)
+        {
+            Viewer.SetAnimationFrame(frame);
+        }
+        UpdateAnimationStatus();
+    }
+
+    private void UpdateAnimationStatus()
+    {
+        if (_animation is null)
+        {
+            return;
+        }
+        NativeAnimState state = _animation.State;
+        AnimFrameText.Text = $"帧 {state.FrameIndex + 1} / {_animation.Info.FrameCount}";
+        AnimPlayIcon.Glyph = state.Playing != 0 ? "" : "";  // Pause : Play
+    }
+
+    private void HookAnimation()
+    {
+        if (!_animationHooked)
+        {
+            _animationHooked = true;
+            CompositionTarget.Rendering += OnAnimationRendering;
+        }
+    }
+
+    private void UnhookAnimation()
+    {
+        if (_animationHooked)
+        {
+            _animationHooked = false;
+            CompositionTarget.Rendering -= OnAnimationRendering;
+        }
+    }
+
+    /// <summary>Per-vsync clock of the native player; draws only when the frame changes.</summary>
+    private void OnAnimationRendering(object? sender, object e)
+    {
+        if (_animation is null)
+        {
+            UnhookAnimation();
+            return;
+        }
+        long now = _clock.ElapsedTicks;
+        double elapsedMs = (now - _animationLastTicks) * 1000.0 / Stopwatch.Frequency;
+        _animationLastTicks = now;
+        if (_animation.Tick(elapsedMs))
+        {
+            PresentAnimationFrame();
+        }
+        if (_animation.State.Playing == 0)
+        {
+            UnhookAnimation();  // paused / finished: no per-frame work
+            UpdateAnimationStatus();
+        }
+    }
+
+    private void ToggleAnimationPlayback()
+    {
+        if (_animation is null)
+        {
+            return;
+        }
+        _animation.TogglePlaying();
+        if (_animation.State.Playing != 0)
+        {
+            _animationLastTicks = _clock.ElapsedTicks;
+            HookAnimation();
+            PresentAnimationFrame();  // a finished animation restarts at frame 1
+        }
+        UpdateAnimationStatus();
+    }
+
+    private void StepAnimation(int delta)
+    {
+        if (_animation is null)
+        {
+            return;
+        }
+        _animation.Step(delta);
+        UnhookAnimation();
+        PresentAnimationFrame();
+    }
+
+    private void StopAnimationPlayback()
+    {
+        UnhookAnimation();
+        _animationCancel?.Cancel();
+        _animationCancel = null;
+        if (_animation is not null)
+        {
+            _animation.Dispose();
+            _animation = null;
+            AnimationControls.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    private void AnimPlayButton_Click(object sender, RoutedEventArgs e) => ToggleAnimationPlayback();
+
+    private void AnimPrevButton_Click(object sender, RoutedEventArgs e) => StepAnimation(-1);
+
+    private void AnimNextButton_Click(object sender, RoutedEventArgs e) => StepAnimation(+1);
+
+    // ---- multi-size ICO -------------------------------------------------------------
+
+    private async void LoadIcoSizes(string path, uint shownWidth, uint shownHeight)
+    {
+        int sequence = _shownSequence;
+        IReadOnlyList<NativeSubImage> sizes;
+        try
+        {
+            sizes = await Task.Run(() => NativeImage.ProbeSubImages(path, out _));
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return;
+        }
+        if (sequence != _shownSequence || sizes.Count < 2)
+        {
+            return;
+        }
+        _icoSizes = sizes;
+        IcoSizeFlyout.Items.Clear();
+        foreach (NativeSubImage item in sizes.OrderByDescending(s => (long)s.Width * s.Height).ThenByDescending(s => s.BitsPerPixel))
+        {
+            string label = item.BitsPerPixel > 0
+                ? $"{item.Width} × {item.Height}  ·  {item.BitsPerPixel} 位"
+                : $"{item.Width} × {item.Height}";
+            var menuItem = new Microsoft.UI.Xaml.Controls.MenuFlyoutItem { Text = label };
+            NativeSubImage captured = item;
+            menuItem.Click += (_, _) => SelectIcoSize(captured);
+            IcoSizeFlyout.Items.Add(menuItem);
+        }
+        IcoSizeText.Text = $"{shownWidth} × {shownHeight}";
+        UpdateImageTools();
+    }
+
+    private async void SelectIcoSize(NativeSubImage item)
+    {
+        string? path = _currentPath;
+        int sequence = _shownSequence;
+        if (path is null)
+        {
+            return;
+        }
+        int status;
+        NativeImage? image;
+        try
+        {
+            (status, image) = await Task.Run(() =>
+            {
+                int s = NativeImage.DecodeEx(path, 0, 0, (int)item.Index, 0f, null, null, out NativeImage? i);
+                return (s, i);
+            });
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return;
+        }
+        using (image)
+        {
+            if (sequence != _shownSequence || status != NativeStatus.Ok || image is null)
+            {
+                return;
+            }
+            NativeImageInfo info = image.Info;
+            Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
+            Viewer.SetPreview(image);
+            ResolutionText.Text = $"{info.SourceWidth} × {info.SourceHeight}";
+            IcoSizeText.Text = $"{item.Width} × {item.Height}";
+            UpdateImageTools();
+        }
+    }
+
+    // ---- SVG re-rasterisation ---------------------------------------------------------
+
+    private async void OnVectorRasterWanted(object? sender, VectorRasterRequest request)
+    {
+        string? path = _currentPath;
+        int sequence = _shownSequence;
+        int id = ++_vectorRequestId;
+        if (path is null || _playing)
+        {
+            return;
+        }
+        int status;
+        NativeImage? image;
+        try
+        {
+            (status, image) = await Task.Run(() =>
+            {
+                int s = NativeImage.DecodeEx(path, 0, 0, -1, (float)request.Scale, request.Region, null, out NativeImage? i);
+                return (s, i);
+            });
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return;
+        }
+        using (image)
+        {
+            if (id != _vectorRequestId || sequence != _shownSequence || status != NativeStatus.Ok || image is null)
+            {
+                return;  // superseded by a newer zoom / picture
+            }
+            Viewer.SetVectorDetail(image, request.Region, request.Scale, request.Generation);
         }
     }
 

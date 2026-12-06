@@ -18,6 +18,7 @@ internal static class NativeStatus
     public const int IoError = 9;
     public const int Failed = 10;
     public const int Pending = 11;
+    public const int DeviceLost = 12;
 }
 
 internal enum NavCommand : int
@@ -58,6 +59,25 @@ internal enum NativeImageFlags : uint
     Animated = 1u << 2,
     Downscaled = 1u << 3,
     EmbeddedPreview = 1u << 4,
+    Vector = 1u << 5,
+    HighBitDepth = 1u << 6,
+    MultiSize = 1u << 7,
+}
+
+[Flags]
+internal enum NativeDecodeFlags : uint
+{
+    None = 0,
+    NoHdrPromotion = 1u << 0,
+}
+
+/// <summary>Transparency background drawn behind alpha &lt; 1 pixels (decision Q15).</summary>
+internal enum BackgroundMode : int
+{
+    Checkerboard = 0,
+    Black = 1,
+    White = 2,
+    DarkGray = 3,
 }
 
 internal enum QualityTier : int
@@ -88,7 +108,7 @@ internal struct NativeViewport
     public int Reserved;
 }
 
-/// <summary>Mirror of <c>yaiv_decode_options</c> (32 bytes).</summary>
+/// <summary>Mirror of <c>yaiv_decode_options</c> (64 bytes, ABI v3).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal unsafe struct NativeDecodeOptions
 {
@@ -99,6 +119,14 @@ internal unsafe struct NativeDecodeOptions
     public int ApplyOrientation;
     public int PreferEmbeddedPreview;
     public int* CancelFlag;
+    public int SubImageIndex;          // -1 = default (ICO: largest)
+    public NativeDecodeFlags DecodeFlags;
+    public float VectorScale;          // SVG: raster scale vs. intrinsic size, 0 = 1.0
+    public float RegionX;              // SVG: region (intrinsic units), width/height 0 = whole
+    public float RegionY;
+    public float RegionWidth;
+    public float RegionHeight;
+    public int Reserved;
 }
 
 /// <summary>Mirror of <c>yaiv_image_info</c> (48 bytes).</summary>
@@ -114,8 +142,112 @@ internal struct NativeImageInfo
     public uint FrameCount;
     public NativeImageFlags Flags;
     public int ExifOrientation;
-    public int Reserved;
+    public float ContentPeakNits;      // v3: HDR frames, robust brightest level (nits)
     public ulong PixelsSize;
+}
+
+/// <summary>Mirror of <c>yaiv_sub_image</c> (16 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeSubImage
+{
+    public uint Index;
+    public uint Width;
+    public uint Height;
+    public uint BitsPerPixel;
+}
+
+/// <summary>Mirror of <c>yaiv_anim_info</c> (40 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeAnimInfo
+{
+    public uint StructSize;
+    public uint CanvasWidth;
+    public uint CanvasHeight;
+    public uint FrameCount;
+    public uint TotalPlays;
+    public NativeImageFlags Flags;
+    public ulong TotalDurationMs;
+    public ulong RawBytes;
+}
+
+/// <summary>Mirror of <c>yaiv_anim_state</c> (32 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeAnimState
+{
+    public uint StructSize;
+    public int FrameIndex;
+    public int Playing;
+    public int Finished;
+    public uint CompletedPlays;
+    public uint FrameDelayMs;
+    public double ElapsedInFrameMs;
+}
+
+/// <summary>Mirror of <c>yaiv_renderer_config</c> (16 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRendererConfig
+{
+    public uint StructSize;
+    public int ForceWarp;
+    public int DebugLayer;
+    public int Reserved;
+}
+
+/// <summary>Mirror of <c>yaiv_renderer_info</c> (24 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRendererInfo
+{
+    public uint StructSize;
+    public int IsWarp;
+    public uint FeatureLevel;
+    public uint MaxTextureDimension;
+    public uint DeviceResets;
+    public int PanelAttached;
+}
+
+/// <summary>Mirror of <c>yaiv_display_info</c> (32 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeDisplayInfo
+{
+    public uint StructSize;
+    public int HdrEnabled;
+    public float MaxLuminanceNits;
+    public float MinLuminanceNits;
+    public float MaxFullFrameLuminanceNits;
+    public float SdrWhiteNits;
+    public uint BitsPerColor;
+    public int ColorSpace;
+}
+
+/// <summary>Mirror of <c>yaiv_rect_f</c> (16 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRectF
+{
+    public float X;
+    public float Y;
+    public float Width;
+    public float Height;
+}
+
+/// <summary>Mirror of <c>yaiv_render_params</c> (80 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeRenderParams
+{
+    public uint StructSize;
+    public BackgroundMode Background;
+    public double Scale;
+    public double OffsetX;
+    public double OffsetY;
+    public double ImageWidth;
+    public double ImageHeight;
+    public int DarkTheme;
+    public int HdrOutput;
+    public float CheckerSizePx;
+    public float NearestMagnification;
+    public int HdrContent;
+    public float ContentPeakNits;
+    public int ToneMapOperator;
+    public int Reserved;
 }
 
 /// <summary>Mirror of <c>yaiv_cache_config</c> (40 bytes).</summary>
@@ -153,7 +285,10 @@ internal struct NativeCacheStats
 internal static unsafe partial class NativeMethods
 {
     public const string LibraryName = "Yaiv.Native";
-    public const uint ExpectedAbiVersion = 2;
+    public const uint ExpectedAbiVersion = 3;
+
+    public const int LayerBase = 0;
+    public const int LayerDetail = 1;
 
     // ---- general -------------------------------------------------------
     [LibraryImport(LibraryName, EntryPoint = "yaiv_native_abi_version")]
@@ -248,6 +383,90 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_release")]
     public static partial void ImageRelease(nint image);
+
+    // ---- image helpers (ABI v3) ------------------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_image_retain")]
+    public static partial nint ImageRetain(nint image);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_image_convert_to_bgra8")]
+    public static partial int ImageConvertToBgra8(nint image, out nint converted);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_probe_sub_images", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int ProbeSubImages(string utf8Path, NativeSubImage* items, int capacity, out int count, out int defaultIndex);
+
+    // ---- animation (ABI v3) ----------------------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_open", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int AnimOpen(string utf8Path, ulong maxRawBytes, int* cancelFlag, out nint anim);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_destroy")]
+    public static partial void AnimDestroy(nint anim);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_get_info")]
+    public static partial int AnimGetInfo(nint anim, ref NativeAnimInfo info);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_get_state")]
+    public static partial int AnimGetState(nint anim, ref NativeAnimState state);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_tick")]
+    public static partial int AnimTick(nint anim, double elapsedMs, out int changed);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_set_playing")]
+    public static partial int AnimSetPlaying(nint anim, int playing);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_toggle_playing")]
+    public static partial int AnimTogglePlaying(nint anim);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_step")]
+    public static partial int AnimStep(nint anim, int delta);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_seek")]
+    public static partial int AnimSeek(nint anim, int frameIndex);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_render_frame")]
+    public static partial int AnimRenderFrame(nint anim, out nint image);
+
+    // ---- renderer (ABI v3) -----------------------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_create")]
+    public static partial int RendererCreate(in NativeRendererConfig config, out nint renderer);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_destroy")]
+    public static partial void RendererDestroy(nint renderer);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_get_info")]
+    public static partial int RendererGetInfo(nint renderer, ref NativeRendererInfo info);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_get_last_error")]
+    public static partial int RendererGetLastError(nint renderer, byte* buffer, int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_attach_panel")]
+    public static partial int RendererAttachPanel(nint renderer, nint swapChainPanel);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_detach_panel")]
+    public static partial int RendererDetachPanel(nint renderer);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_resize")]
+    public static partial int RendererResize(nint renderer, uint width, uint height, float compositionScaleX, float compositionScaleY);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_create_texture")]
+    public static partial int RendererCreateTexture(nint renderer, nint image, out nint texture);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_texture_release")]
+    public static partial void TextureRelease(nint texture);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_set_layer")]
+    public static partial int RendererSetLayer(nint renderer, int layer, nint texture, NativeRectF* imageRect, int isVector);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_set_layer_visible")]
+    public static partial int RendererSetLayerVisible(nint renderer, int layer, int visible);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_render")]
+    public static partial int RendererRender(nint renderer, in NativeRenderParams parameters);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_update_display")]
+    public static partial int RendererUpdateDisplay(nint renderer, nint hwnd, ref NativeDisplayInfo info, out int changed);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_trim")]
+    public static partial int RendererTrim(nint renderer);
 
     // ---- system memory (ABI v2) ----------------------------------------
     [LibraryImport(LibraryName, EntryPoint = "yaiv_query_system_memory")]

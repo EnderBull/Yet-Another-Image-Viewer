@@ -15,6 +15,13 @@ add_library(Yaiv.Core STATIC
     src/prefetch_cache.cpp
     src/prefetch_engine.cpp
     src/raw_preview_extractor.cpp
+    # Phase 3A: HDR colour math, animation, container probes, renderer model
+    src/color_transfer.cpp
+    src/pixel_convert.cpp
+    src/image_probe.cpp
+    src/webp_container.cpp
+    src/animation.cpp
+    src/render_model.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC

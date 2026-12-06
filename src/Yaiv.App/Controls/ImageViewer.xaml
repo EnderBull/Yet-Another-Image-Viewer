@@ -8,9 +8,16 @@
     UseSystemFocusVisuals="False">
 
     <Grid x:Name="Host" Background="Transparent">
-        <!-- The picture: logical size = source size (DIP units), the CompositeTransform
-             carries the zoom/pan computed by Yaiv.Core (physical px / rasterization scale). -->
-        <Canvas x:Name="PictureCanvas" IsHitTestVisible="False">
+        <!-- Phase 3A: Direct3D 11 FP16 scRGB swap chain (primary canvas). The picture,
+             zoom / pan (Yaiv.Core viewport, physical pixels), sampling, HDR output and the
+             transparency background are all drawn on the GPU; the transparent clear lets
+             the window's Mica show around the picture. Input stays on Host. -->
+        <SwapChainPanel x:Name="RenderPanel" IsHitTestVisible="False" />
+
+        <!-- Software fallback (no Direct3D 11 device at all, not even WARP): the Phase 1
+             WriteableBitmap path. Logical size = source size (DIP units), the
+             CompositeTransform carries the zoom/pan (physical px / rasterization scale). -->
+        <Canvas x:Name="PictureCanvas" IsHitTestVisible="False" Visibility="Collapsed">
             <Image x:Name="PictureImage"
                    Stretch="Fill"
                    RenderTransformOrigin="0,0">

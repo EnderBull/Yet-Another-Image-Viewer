@@ -6,10 +6,11 @@ using Yaiv.App.Interop;
 namespace Yaiv.App.Imaging;
 
 /// <summary>
-/// Phase 1 pixel bridge: native BGRA8 premultiplied frame -> XAML WriteableBitmap.
+/// Software fallback pixel bridge (Phase 1 path): native BGRA8 premultiplied frame -> XAML WriteableBitmap.
 /// Must run on the UI thread. Reuses the previous bitmap when the size matches
 /// (typical for time-lapse sequences), avoiding a new GPU surface per frame.
-/// Phase 3 replaces this path with a Direct3D 11 / Direct2D FP16 SwapChainPanel renderer.
+/// Phase 3A: only used when no Direct3D 11 device (not even WARP) is available; the
+/// primary path is the native FP16 SwapChainPanel renderer (Rendering/D3DRenderer.cs).
 /// </summary>
 internal static unsafe class BitmapBridge
 {

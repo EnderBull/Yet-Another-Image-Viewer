@@ -28,6 +28,86 @@ internal sealed unsafe class NativeImage : SafeHandle
     /// <summary>True when the pixels come from a JPEG preview embedded in a RAW file.</summary>
     public bool IsEmbeddedPreview => (Info.Flags & NativeImageFlags.EmbeddedPreview) != 0;
 
+    public bool IsHdr => (Info.Flags & NativeImageFlags.Hdr) != 0;
+
+    public bool HasAlpha => (Info.Flags & NativeImageFlags.HasAlpha) != 0;
+
+    public bool IsAnimated => (Info.Flags & NativeImageFlags.Animated) != 0 && Info.FrameCount > 1;
+
+    public bool IsVector => (Info.Flags & NativeImageFlags.Vector) != 0;
+
+    public bool IsMultiSize => (Info.Flags & NativeImageFlags.MultiSize) != 0;
+
+    /// <summary>Raw <c>yaiv_image*</c> for native calls; valid while this handle is alive.</summary>
+    internal nint RawHandle => handle;
+
+    /// <summary>New handle sharing the same immutable pixels (ABI v3 yaiv_image_retain).</summary>
+    public NativeImage? Retain()
+    {
+        nint raw = NativeMethods.ImageRetain(handle);
+        return raw != nint.Zero && Adopt(raw, out NativeImage? image) == NativeStatus.Ok ? image : null;
+    }
+
+    /// <summary>SDR BGRA8 rendition (tone mapped when HDR); shares the pixels when already BGRA8.</summary>
+    public NativeImage? ConvertToBgra8()
+    {
+        return NativeMethods.ImageConvertToBgra8(handle, out nint raw) == NativeStatus.Ok &&
+               Adopt(raw, out NativeImage? image) == NativeStatus.Ok ? image : null;
+    }
+
+    /// <summary>
+    /// Phase 3A decode (off the UI thread): ICO sub-image and SVG raster scale / region.
+    /// <paramref name="region"/> is in intrinsic (source) units; null = whole image.
+    /// </summary>
+    public static int DecodeEx(string path, uint maxWidth, uint maxHeight, int subImageIndex, float vectorScale,
+                               NativeRectF? region, DecodeCancellation? cancellation, out NativeImage? image)
+    {
+        image = null;
+        NativeRectF r = region ?? default;
+        var options = new NativeDecodeOptions
+        {
+            StructSize = (uint)sizeof(NativeDecodeOptions),
+            PixelFormat = NativePixelFormat.Bgra8Premultiplied,
+            MaxWidth = maxWidth,
+            MaxHeight = maxHeight,
+            ApplyOrientation = 1,
+            PreferEmbeddedPreview = 0,
+            CancelFlag = cancellation is null ? null : cancellation.FlagPointer,
+            SubImageIndex = subImageIndex,
+            DecodeFlags = NativeDecodeFlags.None,
+            VectorScale = vectorScale,
+            RegionX = r.X,
+            RegionY = r.Y,
+            RegionWidth = r.Width,
+            RegionHeight = r.Height,
+        };
+        int status = NativeMethods.DecodeFile(path, in options, out nint raw);
+        if (status != NativeStatus.Ok || raw == nint.Zero)
+        {
+            return status == NativeStatus.Ok ? NativeStatus.Failed : status;
+        }
+        return Adopt(raw, out image);
+    }
+
+    /// <summary>Embedded sizes of a multi-size icon (empty for single images). Off the UI thread.</summary>
+    public static IReadOnlyList<NativeSubImage> ProbeSubImages(string path, out int defaultIndex)
+    {
+        defaultIndex = -1;
+        const int Capacity = 64;
+        var items = new NativeSubImage[Capacity];
+        int status;
+        int count;
+        fixed (NativeSubImage* p = items)
+        {
+            status = NativeMethods.ProbeSubImages(path, p, Capacity, out count, out defaultIndex);
+        }
+        if ((status != NativeStatus.Ok && status != NativeStatus.BufferTooSmall) || count <= 0)
+        {
+            return Array.Empty<NativeSubImage>();
+        }
+        return items.AsSpan(0, Math.Min(count, Capacity)).ToArray();
+    }
+
     /// <summary>
     /// Decodes on the calling thread (never call on the UI thread).
     /// <paramref name="preferEmbeddedPreview"/> selects the fast Preview tier (RAW: embedded JPEG).
@@ -45,6 +125,7 @@ internal sealed unsafe class NativeImage : SafeHandle
             ApplyOrientation = 1,
             PreferEmbeddedPreview = preferEmbeddedPreview ? 1 : 0,
             CancelFlag = cancellation is null ? null : cancellation.FlagPointer,
+            SubImageIndex = -1,
         };
         int status = NativeMethods.DecodeFile(path, in options, out nint raw);
         if (status != NativeStatus.Ok || raw == nint.Zero)

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -6,16 +7,30 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
+using WinRT;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
+using Yaiv.App.Rendering;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace Yaiv.App.Controls;
+
+/// <summary>Request to re-rasterise a vector image (SVG) at a higher density.</summary>
+/// <param name="Generation">Image generation the request belongs to (stale results are dropped).</param>
+/// <param name="Scale">Raster scale relative to the intrinsic size.</param>
+/// <param name="Region">Region in intrinsic units, or null for the whole image.</param>
+internal sealed record VectorRasterRequest(int Generation, double Scale, NativeRectF? Region);
 
 /// <summary>
 /// Zoom / pan canvas. All math (fit, 100 %, pointer-anchored zoom, pan clamping,
 /// wheel snapping) lives in Yaiv.Core and is reached through the C ABI; this
-/// control only feeds it physical-pixel coordinates and maps the result onto a
-/// XAML CompositeTransform.
+/// control only feeds it physical-pixel coordinates.
+/// Phase 3A: the picture is drawn by the native Direct3D 11 FP16 scRGB renderer
+/// into a SwapChainPanel (no per-frame UI-thread bitmap copies): base layer =
+/// screen-sized preview / animation frame, detail layer = full resolution or a
+/// re-rasterised SVG region; HDR output, tone mapping, nearest-neighbour from
+/// 200 % and the transparency background run in the pixel shader. When no D3D11
+/// device can be created at all the Phase 1 WriteableBitmap path takes over.
 /// </summary>
 public sealed partial class ImageViewer : UserControl
 {
@@ -25,18 +40,62 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>Duration of the non-linear ease-out transition for double-click / Fit / 100% (seconds).</summary>
     private const double TransitionDuration = 0.24;
 
+    /// <summary>Checkerboard cell size in DIPs.</summary>
+    private const double CheckerSizeDips = 8.0;
+
+    /// <summary>Largest whole-image SVG raster before switching to visible-region rasterisation.</summary>
+    private const double VectorWholeImageMaxPixels = 4096.0 * 4096.0;
+
+    private static readonly TimeSpan VectorDwell = TimeSpan.FromMilliseconds(120);
+    private static readonly TimeSpan DisplayPollInterval = TimeSpan.FromSeconds(2);
+
     private readonly InputCursor _handCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
     private readonly InputCursor _arrowCursor = InputSystemCursor.Create(InputSystemCursorShape.Arrow);
+    private readonly object _rendererGate = new();
 
     private NativeViewport _viewport;
     private bool _hasImage;
     private double _sourceWidth;
     private double _sourceHeight;
+    private bool _fullWantedRaised;
 
+    // Per-image properties (both paths).
+    private double _previewPixelWidth;   // width of the base layer (0 = none yet)
+    private bool _fullLoaded;
+    private bool _isVector;
+    private bool _hasAlpha;
+    private bool _hdrContent;
+    private float _contentPeakNits;
+    private int _imageGeneration;
+
+    // Direct3D 11 renderer (Phase 3A).
+    private D3DRenderer? _renderer;
+    private bool _rendererStarting;
+    private bool _useFallback;
+    private bool _unloaded;
+    private bool _renderHooked;
+    private bool _renderDirty;
+    private float _compositionScaleX = 1f;
+    private float _compositionScaleY = 1f;
+    private RendererTexture? _baseTexture;
+    private RendererTexture? _detailTexture;
+    private NativeRectF? _detailRect;    // image space; null = whole image
+    private bool _detailIsVector;
+    private double _detailScale;         // detail texels per image pixel
+    private bool _detailVisible;
+    private NativeImage? _pendingBase;   // waiting for the renderer to come up
+    private NativeImage? _pendingFull;
+    private NativeImage? _baseSource;    // shared pixels of the base layer (re-shown by the software fallback)
+    private NativeDisplayInfo _display;
+    private BackgroundMode _background = BackgroundMode.Checkerboard;
+    private bool _hdrOutput = true;
+    private DispatcherQueueTimer? _displayTimer;
+    private DispatcherQueueTimer? _vectorTimer;
+
+    // Software fallback (Phase 1 path).
     private WriteableBitmap? _previewBitmap;
     private WriteableBitmap? _fullBitmap;
     private WriteableBitmap? _recycledPreview;
-    private bool _fullWantedRaised;
 
     private bool _animating;
     private bool _transitionActive;
@@ -64,20 +123,27 @@ public sealed partial class ImageViewer : UserControl
         Host.PointerReleased += OnPointerReleased;
         Host.PointerCaptureLost += OnPointerCaptureLost;
         Host.DoubleTapped += OnDoubleTapped;
+        RenderPanel.SizeChanged += (_, _) => ResizeRenderer();
+        RenderPanel.CompositionScaleChanged += (_, _) => ResizeRenderer();
+        ActualThemeChanged += (_, _) => RequestRender();
         Loaded += (_, _) =>
         {
+            _unloaded = false;
             if (XamlRoot is not null)
             {
                 XamlRoot.Changed += OnXamlRootChanged;
             }
+            EnsureRenderer();  // warm up D3D11 + shaders off the UI thread
         };
         Unloaded += (_, _) =>
         {
+            _unloaded = true;
             StopAnimation();
             if (XamlRoot is not null)
             {
                 XamlRoot.Changed -= OnXamlRootChanged;
             }
+            ShutdownRenderer();
         };
     }
 
@@ -90,21 +156,75 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>Mouse side buttons: -1 = back (previous image), +1 = forward (next image).</summary>
     public event EventHandler<int>? NavigateRequested;
 
+    /// <summary>Monitor HDR state / SDR white level changed (window moved, HDR toggled).</summary>
+    public event EventHandler? DisplayChanged;
+
+    /// <summary>The SVG on screen needs a sharper raster for the current zoom (after a short dwell).</summary>
+    internal event EventHandler<VectorRasterRequest>? VectorRasterWanted;
+
     public bool HasImage => _hasImage;
 
     public double ZoomScale => _hasImage ? _viewport.Scale : 1.0;
+
+    /// <summary>Logical (source) size of the picture on screen, 0 when none.</summary>
+    public double SourceWidth => _hasImage ? _sourceWidth : 0;
+
+    public double SourceHeight => _hasImage ? _sourceHeight : 0;
 
     public double FitScale => _hasImage ? NativeMethods.ViewportFitScale(in _viewport) : 1.0;
 
     internal Interop.ZoomMode Mode => _viewport.Mode;
 
-    public bool HasFullResolution => _fullBitmap is not null || !PreviewIsDownscaled;
+    public bool HasFullResolution => _fullLoaded || !PreviewIsDownscaled;
 
-    /// <summary>True while only a reduced-size preview is loaded for the current image.</summary>
-    public bool NeedsFullResolution => _hasImage && _fullBitmap is null && PreviewIsDownscaled;
+    /// <summary>True while only a reduced-size raster preview is loaded for the current image.</summary>
+    public bool NeedsFullResolution => _hasImage && !_fullLoaded && !_isVector && PreviewIsDownscaled;
 
-    private bool PreviewIsDownscaled =>
-        _previewBitmap is not null && _previewBitmap.PixelWidth + 0.5 < _sourceWidth;
+    /// <summary>Generation of the image on screen (bumped by every <see cref="BeginImage"/>).</summary>
+    public int ImageGeneration => _imageGeneration;
+
+    /// <summary>Window handle used to find the monitor (HDR state). Set by the window.</summary>
+    public nint WindowHandle { get; set; }
+
+    public bool ImageHasAlpha => _hasImage && _hasAlpha;
+
+    public bool ImageIsHdr => _hasImage && _hdrContent;
+
+    public bool DisplayIsHdr => _display.HdrEnabled != 0;
+
+    public float DisplaySdrWhiteNits => _display.SdrWhiteNits;
+
+    /// <summary>True when the GPU renderer is active (false: software fallback / starting).</summary>
+    public bool IsGpuRendering => _renderer is not null && !_useFallback;
+
+    internal BackgroundMode Background
+    {
+        get => _background;
+        set
+        {
+            if (_background != value)
+            {
+                _background = value;
+                RequestRender();
+            }
+        }
+    }
+
+    /// <summary>User HDR / SDR comparison toggle (HDR images on an HDR display).</summary>
+    public bool HdrOutputEnabled
+    {
+        get => _hdrOutput;
+        set
+        {
+            if (_hdrOutput != value)
+            {
+                _hdrOutput = value;
+                RequestRender();
+            }
+        }
+    }
+
+    private bool PreviewIsDownscaled => _previewPixelWidth > 0 && _previewPixelWidth + 0.5 < _sourceWidth;
 
     private double RasterScale => XamlRoot?.RasterizationScale ?? 1.0;
 
@@ -124,16 +244,16 @@ public sealed partial class ImageViewer : UserControl
     public void BeginImage(double sourceWidth, double sourceHeight)
     {
         StopAnimation();
+        ResetImageContent();
         _recycledPreview = _previewBitmap ?? _recycledPreview;
         _previewBitmap = null;
         _fullBitmap = null;
-        _fullWantedRaised = false;
 
         _sourceWidth = sourceWidth;
         _sourceHeight = sourceHeight;
         _hasImage = true;
         ErrorPanel.Visibility = Visibility.Collapsed;
-        PictureCanvas.Visibility = Visibility.Visible;
+        PictureCanvas.Visibility = _useFallback ? Visibility.Visible : Visibility.Collapsed;
 
         double r = RasterScale;
         NativeMethods.ViewportInit(ref _viewport, sourceWidth, sourceHeight, Host.ActualWidth * r, Host.ActualHeight * r);
@@ -144,32 +264,83 @@ public sealed partial class ImageViewer : UserControl
         ApplyView();
     }
 
+    /// <summary>Screen-sized preview (base layer). Copies / uploads immediately; the caller keeps ownership.</summary>
     internal void SetPreview(NativeImage image)
     {
         if (!_hasImage)
         {
             return;
         }
-        WriteableBitmap? reuse = _previewBitmap ?? _recycledPreview;
-        _recycledPreview = null;
-        _previewBitmap = BitmapBridge.ToWriteableBitmap(image, reuse);
+        NativeImageInfo info = image.Info;
+        _previewPixelWidth = info.Width;
+        _hasAlpha = image.HasAlpha;
+        _isVector = image.IsVector;
+        _hdrContent = image.IsHdr;
+        _contentPeakNits = info.ContentPeakNits;
+        SetBaseImage(image);
         UpdateSource();
+        RequestRender();
     }
 
+    /// <summary>Next composited animation frame (replaces the base layer, keeps the view).</summary>
+    internal void SetAnimationFrame(NativeImage frame)
+    {
+        if (!_hasImage)
+        {
+            return;
+        }
+        _previewPixelWidth = frame.Info.Width;
+        _hasAlpha = frame.HasAlpha;
+        if (_detailTexture is not null && !_detailIsVector)
+        {
+            ClearDetailLayer();  // a static full-resolution frame must not cover the animation
+        }
+        SetBaseImage(frame);
+        RequestRender();
+    }
+
+    /// <summary>Full-resolution raster (detail layer). Uploaded off the UI thread.</summary>
     internal void SetFull(NativeImage image)
     {
         if (!_hasImage)
         {
             return;
         }
-        _fullBitmap = BitmapBridge.ToWriteableBitmap(image, null);
-        UpdateSource();
+        if (_useFallback)
+        {
+            using NativeImage? sdr = ToBgra8(image);
+            _fullBitmap = BitmapBridge.ToWriteableBitmap(sdr ?? image, null);
+            _fullLoaded = _fullBitmap is not null;
+            UpdateSource();
+            return;
+        }
+        if (_renderer is null)
+        {
+            _pendingFull?.Dispose();
+            _pendingFull = image.Retain();
+            return;
+        }
+        UploadDetailAsync(image, null, isVector: false, scale: 0);
+    }
+
+    /// <summary>Re-rasterised SVG (whole image or a region, intrinsic units) at <paramref name="scale"/>.</summary>
+    internal void SetVectorDetail(NativeImage image, NativeRectF? region, double scale, int generation)
+    {
+        if (!_hasImage || generation != _imageGeneration || _useFallback || _renderer is null)
+        {
+            return;
+        }
+        // Actual density (the decoder may cap huge rasters below the requested scale).
+        double covered = region is NativeRectF r ? r.Width : _sourceWidth;
+        double actual = covered > 0 ? image.Info.Width / covered : scale;
+        UploadDetailAsync(image, region, isVector: true, Math.Min(scale, actual));
     }
 
     public void ShowError(string title, string detail)
     {
         StopAnimation();
         _hasImage = false;
+        ResetImageContent();
         _recycledPreview = _previewBitmap ?? _recycledPreview;
         _previewBitmap = null;
         _fullBitmap = null;
@@ -179,6 +350,7 @@ public sealed partial class ImageViewer : UserControl
         ErrorDetail.Text = detail;
         ErrorPanel.Visibility = Visibility.Visible;
         ProtectedCursor = _arrowCursor;
+        RequestRender();
         ViewChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -186,12 +358,155 @@ public sealed partial class ImageViewer : UserControl
     {
         StopAnimation();
         _hasImage = false;
+        ResetImageContent();
         _previewBitmap = null;
         _fullBitmap = null;
         _recycledPreview = null;
         PictureImage.Source = null;
         ErrorPanel.Visibility = Visibility.Collapsed;
+        RequestRender();
         ViewChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void ResetImageContent()
+    {
+        _imageGeneration++;
+        _fullWantedRaised = false;
+        _previewPixelWidth = 0;
+        _fullLoaded = false;
+        _isVector = false;
+        _hasAlpha = false;
+        _hdrContent = false;
+        _contentPeakNits = 0;
+        _vectorTimer?.Stop();
+        _pendingBase?.Dispose();
+        _pendingBase = null;
+        _pendingFull?.Dispose();
+        _pendingFull = null;
+        _baseSource?.Dispose();
+        _baseSource = null;
+        ClearDetailLayer();
+        if (_renderer is not null)
+        {
+            _renderer.SetLayer(NativeMethods.LayerBase, null, null, false);
+        }
+        _baseTexture?.Dispose();
+        _baseTexture = null;
+    }
+
+    private void ClearDetailLayer()
+    {
+        _renderer?.SetLayer(NativeMethods.LayerDetail, null, null, false);
+        _detailTexture?.Dispose();
+        _detailTexture = null;
+        _detailRect = null;
+        _detailIsVector = false;
+        _detailScale = 0;
+        _detailVisible = false;
+    }
+
+    private static NativeImage? ToBgra8(NativeImage image) =>
+        image.Info.PixelFormat == NativePixelFormat.Bgra8Premultiplied ? null : image.ConvertToBgra8();
+
+    private void SetBaseImage(NativeImage image)
+    {
+        if (_useFallback)
+        {
+            using NativeImage? sdr = ToBgra8(image);
+            WriteableBitmap? reuse = _previewBitmap ?? _recycledPreview;
+            _recycledPreview = null;
+            _previewBitmap = BitmapBridge.ToWriteableBitmap(sdr ?? image, reuse);
+            return;
+        }
+        if (_renderer is null)
+        {
+            _pendingBase?.Dispose();
+            _pendingBase = image.Retain();
+            EnsureRenderer();
+            return;
+        }
+        // Screen-sized frames upload synchronously (a few ms, like the old bitmap copy).
+        RendererTexture? texture = _renderer.CreateTexture(image, out int status);
+        if (texture is null)
+        {
+            Debug.WriteLine($"[ImageViewer] texture upload failed: {NativeMethods.StatusMessage(status)} {_renderer.LastError}");
+            if (status == NativeStatus.DeviceLost)
+            {
+                SwitchToFallback("device lost");
+                SetBaseImage(image);
+            }
+            return;
+        }
+        _renderer.SetLayer(NativeMethods.LayerBase, texture, null, _isVector);
+        _baseTexture?.Dispose();
+        _baseTexture = texture;
+        NativeImage? retained = image.Retain();  // retain before releasing the previous handle
+        _baseSource?.Dispose();
+        _baseSource = retained;
+    }
+
+    private void UploadDetailAsync(NativeImage image, NativeRectF? region, bool isVector, double scale)
+    {
+        NativeImage? clone = image.Retain();
+        D3DRenderer? renderer = _renderer;
+        if (clone is null || renderer is null)
+        {
+            clone?.Dispose();
+            return;
+        }
+        int generation = _imageGeneration;
+        NativeImage source = clone;
+        D3DRenderer target = renderer;
+        _ = Task.Run(() =>
+        {
+            RendererTexture? texture = null;
+            try
+            {
+                // Full-resolution uploads (up to 16K) happen here, never on the UI thread.
+                lock (_rendererGate)
+                {
+                    if (!target.IsDisposed)
+                    {
+                        texture = target.CreateTexture(source, out _);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is ObjectDisposedException or DllNotFoundException or EntryPointNotFoundException)
+            {
+                texture = null;
+            }
+            finally
+            {
+                source.Dispose();
+            }
+            if (texture is not null &&
+                !DispatcherQueue.TryEnqueue(() => ApplyDetail(texture, generation, region, isVector, scale)))
+            {
+                texture.Dispose();
+            }
+        });
+    }
+
+    private void ApplyDetail(RendererTexture texture, int generation, NativeRectF? region, bool isVector, double scale)
+    {
+        if (generation != _imageGeneration || _renderer is null || !_hasImage)
+        {
+            texture.Dispose();
+            return;
+        }
+        ClearDetailLayer();
+        _detailTexture = texture;
+        _detailRect = region;
+        _detailIsVector = isVector;
+        _detailScale = isVector ? scale : texture.Width / Math.Max(_sourceWidth, 1.0);
+        _renderer.SetLayer(NativeMethods.LayerDetail, texture, region, isVector);
+        _detailVisible = true;
+        if (!isVector)
+        {
+            _fullLoaded = true;
+        }
+        UpdateSource();
+        RequestRender();
     }
 
     // ------------------------------------------------------------------ commands
@@ -280,7 +595,7 @@ public sealed partial class ImageViewer : UserControl
         StartAnimation();
     }
 
-    // ------------------------------------------------------------------ rendering
+    // ------------------------------------------------------------------ view
 
     private void ApplyView()
     {
@@ -288,36 +603,390 @@ public sealed partial class ImageViewer : UserControl
         {
             return;
         }
-        double r = RasterScale;
-        PictureTransform.ScaleX = _viewport.Scale / r;
-        PictureTransform.ScaleY = _viewport.Scale / r;
-        PictureTransform.TranslateX = _viewport.OffsetX / r;
-        PictureTransform.TranslateY = _viewport.OffsetY / r;
+        if (_useFallback)
+        {
+            double r = RasterScale;
+            PictureTransform.ScaleX = _viewport.Scale / r;
+            PictureTransform.ScaleY = _viewport.Scale / r;
+            PictureTransform.TranslateX = _viewport.OffsetX / r;
+            PictureTransform.TranslateY = _viewport.OffsetY / r;
+        }
         UpdateSource();
+        RequestRender();
         ProtectedCursor = NativeMethods.ViewportCanPan(in _viewport) != 0 ? _handCursor : _arrowCursor;
         ViewChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <summary>
     /// The screen-sized preview (high quality WIC down-scale) is used while it has
-    /// enough resolution; the full-resolution bitmap only when zoomed in further.
+    /// enough resolution; the full-resolution layer only when zoomed in further.
+    /// SVG: schedules a sharper raster of the visible area after a short dwell.
     /// </summary>
     private void UpdateSource()
     {
-        WriteableBitmap? choice = _previewBitmap;
-        bool beyondPreview = _previewBitmap is not null && _viewport.Scale * _sourceWidth > _previewBitmap.PixelWidth * 1.01;
-        if (_fullBitmap is not null && (_previewBitmap is null || beyondPreview))
+        bool beyondPreview = _previewPixelWidth > 0 && _viewport.Scale * _sourceWidth > _previewPixelWidth * 1.01;
+        if (_useFallback)
         {
-            choice = _fullBitmap;
+            WriteableBitmap? choice = _previewBitmap;
+            if (_fullBitmap is not null && (_previewBitmap is null || beyondPreview))
+            {
+                choice = _fullBitmap;
+            }
+            if (!ReferenceEquals(PictureImage.Source, choice))
+            {
+                PictureImage.Source = choice;
+            }
         }
-        if (!ReferenceEquals(PictureImage.Source, choice))
+        else if (_detailTexture is not null && !_detailIsVector)
         {
-            PictureImage.Source = choice;
+            bool show = _previewPixelWidth <= 0 || beyondPreview;
+            if (show != _detailVisible)
+            {
+                _detailVisible = show;
+                _renderer?.SetLayerVisible(NativeMethods.LayerDetail, show);
+            }
+        }
+        if (_isVector)
+        {
+            UpdateVectorRaster();
+            return;
         }
         if (beyondPreview && NeedsFullResolution && !_fullWantedRaised)
         {
             _fullWantedRaised = true;
             FullResolutionWanted?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    // ------------------------------------------------------------------ SVG re-rasterisation
+
+    private Rect VisibleImageRect()
+    {
+        double s = Math.Max(_viewport.Scale, 1e-9);
+        double x0 = Math.Max(0, -_viewport.OffsetX / s);
+        double y0 = Math.Max(0, -_viewport.OffsetY / s);
+        double x1 = Math.Min(_sourceWidth, (_viewport.ViewWidth - _viewport.OffsetX) / s);
+        double y1 = Math.Min(_sourceHeight, (_viewport.ViewHeight - _viewport.OffsetY) / s);
+        return new Rect(x0, y0, Math.Max(0, x1 - x0), Math.Max(0, y1 - y0));
+    }
+
+    private bool DetailCovers(Rect visible, double neededScale)
+    {
+        if (_detailTexture is null || !_detailIsVector || _detailScale < neededScale * 0.99)
+        {
+            return false;
+        }
+        if (_detailRect is not NativeRectF r)
+        {
+            return true;
+        }
+        return visible.X >= r.X - 0.5 && visible.Y >= r.Y - 0.5 &&
+               visible.X + visible.Width <= r.X + r.Width + 0.5 && visible.Y + visible.Height <= r.Y + r.Height + 0.5;
+    }
+
+    private void UpdateVectorRaster()
+    {
+        if (_useFallback || _renderer is null || _sourceWidth <= 0 || _previewPixelWidth <= 0)
+        {
+            return;
+        }
+        double needed = _viewport.Scale;
+        double baseDensity = _previewPixelWidth / _sourceWidth;
+        if (baseDensity >= needed * 0.99 || DetailCovers(VisibleImageRect(), needed))
+        {
+            _vectorTimer?.Stop();
+            return;
+        }
+        if (_vectorTimer is null)
+        {
+            _vectorTimer = DispatcherQueue.CreateTimer();
+            _vectorTimer.Interval = VectorDwell;
+            _vectorTimer.IsRepeating = false;
+            _vectorTimer.Tick += (_, _) => OnVectorDwell();
+        }
+        _vectorTimer.Stop();
+        _vectorTimer.Start();  // re-rasterise once the zoom settles
+    }
+
+    private void OnVectorDwell()
+    {
+        if (!_hasImage || !_isVector || _animating)
+        {
+            if (_animating && _hasImage && _isVector)
+            {
+                _vectorTimer?.Start();  // still zooming: wait for it to settle
+            }
+            return;
+        }
+        double scale = _viewport.Scale;
+        Rect visible = VisibleImageRect();
+        if (DetailCovers(visible, scale) || visible.Width <= 0 || visible.Height <= 0)
+        {
+            return;
+        }
+        NativeRectF? region = null;
+        if (_sourceWidth * scale * _sourceHeight * scale > VectorWholeImageMaxPixels)
+        {
+            // Visible area plus a 25 % margin so short pans stay sharp.
+            double mx = visible.Width * 0.25;
+            double my = visible.Height * 0.25;
+            double x0 = Math.Max(0, visible.X - mx);
+            double y0 = Math.Max(0, visible.Y - my);
+            double x1 = Math.Min(_sourceWidth, visible.X + visible.Width + mx);
+            double y1 = Math.Min(_sourceHeight, visible.Y + visible.Height + my);
+            region = new NativeRectF { X = (float)x0, Y = (float)y0, Width = (float)(x1 - x0), Height = (float)(y1 - y0) };
+        }
+        VectorRasterWanted?.Invoke(this, new VectorRasterRequest(_imageGeneration, scale, region));
+    }
+
+    // ------------------------------------------------------------------ renderer lifecycle
+
+    private void EnsureRenderer()
+    {
+        if (_renderer is not null || _rendererStarting || _useFallback || _unloaded)
+        {
+            return;
+        }
+        _rendererStarting = true;
+        _ = Task.Run(() =>
+        {
+            D3DRenderer? renderer = null;
+            string? error = null;
+            try
+            {
+                // Device creation + HLSL compile (tens of ms) never touch the UI thread.
+                renderer = D3DRenderer.TryCreate(forceWarp: false, out error);
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+            {
+                error = ex.Message;
+            }
+            if (!DispatcherQueue.TryEnqueue(() => OnRendererCreated(renderer, error)))
+            {
+                renderer?.Dispose();
+            }
+        });
+    }
+
+    private void OnRendererCreated(D3DRenderer? renderer, string? error)
+    {
+        _rendererStarting = false;
+        if (renderer is null)
+        {
+            SwitchToFallback(error);
+            return;
+        }
+        if (_unloaded)
+        {
+            renderer.Dispose();
+            return;
+        }
+        // WinUI 3 SwapChainPanel -> native ISwapChainPanelNative {63AAD0B8-...} (QI in Yaiv.Native).
+        nint panel = ((IWinRTObject)RenderPanel).NativeObject.ThisPtr;
+        int status = renderer.AttachPanel(panel);
+        if (status != NativeStatus.Ok)
+        {
+            string message = renderer.LastError;
+            renderer.Dispose();
+            SwitchToFallback(message);
+            return;
+        }
+        _renderer = renderer;
+        NativeRendererInfo info = renderer.Info;
+        Debug.WriteLine($"[ImageViewer] D3D11 renderer ready (feature level 0x{info.FeatureLevel:X}, WARP={info.IsWarp != 0})");
+        ResizeRenderer();
+        RefreshDisplay();
+        StartDisplayPolling();
+
+        if (_pendingBase is NativeImage pendingBase)
+        {
+            _pendingBase = null;
+            using (pendingBase)
+            {
+                if (_hasImage)
+                {
+                    SetBaseImage(pendingBase);
+                }
+            }
+        }
+        if (_pendingFull is NativeImage pendingFull)
+        {
+            _pendingFull = null;
+            using (pendingFull)
+            {
+                if (_hasImage)
+                {
+                    UploadDetailAsync(pendingFull, null, isVector: false, scale: 0);
+                }
+            }
+        }
+        UpdateSource();
+        RequestRender();
+    }
+
+    /// <summary>No Direct3D 11 device (not even WARP): Phase 1 WriteableBitmap path.</summary>
+    private void SwitchToFallback(string? reason)
+    {
+        Debug.WriteLine($"[ImageViewer] software fallback: {reason}");
+        _useFallback = true;
+        ShutdownRenderer();
+        RenderPanel.Visibility = Visibility.Collapsed;
+        PictureCanvas.Visibility = _hasImage ? Visibility.Visible : Visibility.Collapsed;
+        NativeImage? current = _pendingBase ?? _baseSource;
+        if (ReferenceEquals(current, _pendingBase))
+        {
+            _baseSource?.Dispose();
+        }
+        _pendingBase = null;
+        _baseSource = null;
+        if (current is not null)
+        {
+            using (current)
+            {
+                if (_hasImage)
+                {
+                    SetBaseImage(current);  // the picture on screen survives the switch
+                }
+            }
+        }
+        if (_pendingFull is NativeImage pendingFull)
+        {
+            _pendingFull = null;
+            using (pendingFull)
+            {
+                SetFull(pendingFull);
+            }
+        }
+        ApplyView();
+    }
+
+    private void ShutdownRenderer()
+    {
+        _displayTimer?.Stop();
+        _vectorTimer?.Stop();
+        UnhookRender();
+        _baseTexture?.Dispose();
+        _baseTexture = null;
+        _detailTexture?.Dispose();
+        _detailTexture = null;
+        _detailVisible = false;
+        D3DRenderer? renderer = _renderer;
+        _renderer = null;
+        if (renderer is not null)
+        {
+            lock (_rendererGate)  // waits for an in-flight background upload
+            {
+                renderer.DetachPanel();
+                renderer.Dispose();
+            }
+        }
+    }
+
+    private void ResizeRenderer()
+    {
+        if (_renderer is null)
+        {
+            return;
+        }
+        _compositionScaleX = RenderPanel.CompositionScaleX > 0 ? RenderPanel.CompositionScaleX : 1f;
+        _compositionScaleY = RenderPanel.CompositionScaleY > 0 ? RenderPanel.CompositionScaleY : 1f;
+        uint width = (uint)Math.Max(1, Math.Round(RenderPanel.ActualWidth * _compositionScaleX));
+        uint height = (uint)Math.Max(1, Math.Round(RenderPanel.ActualHeight * _compositionScaleY));
+        _renderer.Resize(width, height, _compositionScaleX, _compositionScaleY);
+        RequestRender();
+    }
+
+    private void StartDisplayPolling()
+    {
+        if (_displayTimer is null)
+        {
+            _displayTimer = DispatcherQueue.CreateTimer();
+            _displayTimer.Interval = DisplayPollInterval;
+            _displayTimer.IsRepeating = true;
+            _displayTimer.Tick += (_, _) => RefreshDisplay();
+        }
+        _displayTimer.Start();
+    }
+
+    /// <summary>Re-reads the monitor HDR state (call after the window moved).</summary>
+    public void RefreshDisplay()
+    {
+        if (_renderer is null)
+        {
+            return;
+        }
+        bool changed = _renderer.UpdateDisplay(WindowHandle, out NativeDisplayInfo info);
+        _display = info;
+        if (changed)
+        {
+            RequestRender();
+            DisplayChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    // ------------------------------------------------------------------ rendering
+
+    private void RequestRender()
+    {
+        _renderDirty = true;
+        if (_renderer is not null && !_renderHooked)
+        {
+            _renderHooked = true;
+            CompositionTarget.Rendering += OnRenderTick;
+        }
+    }
+
+    private void UnhookRender()
+    {
+        if (_renderHooked)
+        {
+            _renderHooked = false;
+            CompositionTarget.Rendering -= OnRenderTick;
+        }
+    }
+
+    /// <summary>One GPU frame per UI frame at most, then idle (no continuous rendering).</summary>
+    private void OnRenderTick(object? sender, object e)
+    {
+        if (_renderDirty)
+        {
+            RenderNow();
+        }
+        UnhookRender();
+    }
+
+    private void RenderNow()
+    {
+        _renderDirty = false;
+        if (_renderer is null || _useFallback)
+        {
+            return;
+        }
+        // Viewport math is in XAML physical pixels; the swap chain uses the panel's composition scale.
+        double r = RasterScale;
+        double f = r > 0 ? _compositionScaleX / r : 1.0;
+        var parameters = new NativeRenderParams
+        {
+            StructSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeRenderParams>(),
+            Background = _background,
+            Scale = _hasImage && _viewport.Scale > 0 ? _viewport.Scale * f : 1.0,
+            OffsetX = _hasImage ? _viewport.OffsetX * f : 0,
+            OffsetY = _hasImage ? _viewport.OffsetY * f : 0,
+            ImageWidth = _hasImage ? _sourceWidth : 0,
+            ImageHeight = _hasImage ? _sourceHeight : 0,
+            DarkTheme = ActualTheme == ElementTheme.Dark ? 1 : 0,
+            HdrOutput = _hdrOutput ? 1 : 0,
+            CheckerSizePx = (float)(CheckerSizeDips * _compositionScaleX),
+            NearestMagnification = 2.0f,
+            HdrContent = _hdrContent ? 1 : 0,
+            ContentPeakNits = _contentPeakNits,
+        };
+        int status = _renderer.Render(in parameters);
+        if (status == NativeStatus.DeviceLost)
+        {
+            // The native side already tried to recreate the device once.
+            Debug.WriteLine($"[ImageViewer] render failed: {_renderer.LastError}");
+            SwitchToFallback("device lost");
         }
     }
 
@@ -369,6 +1038,7 @@ public sealed partial class ImageViewer : UserControl
                 _viewport = _transTargetViewport;
                 StopAnimation();
                 ApplyView();
+                RenderNowIfDirty();
                 return;
             }
 
@@ -383,6 +1053,7 @@ public sealed partial class ImageViewer : UserControl
             _viewport.OffsetY = _transStartOffsetY + (_transTargetViewport.OffsetY - _transStartOffsetY) * tLin;
             _viewport.Mode = _transTargetViewport.Mode;
             ApplyView();
+            RenderNowIfDirty();
             return;
         }
 
@@ -396,6 +1067,16 @@ public sealed partial class ImageViewer : UserControl
         }
         NativeMethods.ViewportZoomTo(ref _viewport, next, _zoomAnchor.X, _zoomAnchor.Y);
         ApplyView();
+        RenderNowIfDirty();
+    }
+
+    /// <summary>Animation ticks draw in the same UI frame (no one-frame lag behind the transform).</summary>
+    private void RenderNowIfDirty()
+    {
+        if (_renderDirty)
+        {
+            RenderNow();
+        }
     }
 
     // ------------------------------------------------------------------ input
@@ -422,6 +1103,7 @@ public sealed partial class ImageViewer : UserControl
         double r = sender.RasterizationScale;
         NativeMethods.ViewportSetViewSize(ref _viewport, Host.ActualWidth * r, Host.ActualHeight * r);
         ApplyView();
+        RefreshDisplay();
     }
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)

@@ -23,8 +23,13 @@
 #include <stdint.h>
 
 /* v2 (Phase 2): yaiv_cache prefetch engine, YAIV_E_PENDING,
- * YAIV_IMAGE_EMBEDDED_PREVIEW, yaiv_decode_options.prefer_embedded_preview. */
-#define YAIV_NATIVE_ABI_VERSION 2u
+ * YAIV_IMAGE_EMBEDDED_PREVIEW, yaiv_decode_options.prefer_embedded_preview.
+ * v3 (Phase 3A): Direct3D 11 FP16 scRGB renderer (yaiv_renderer_*), animation
+ * player (yaiv_anim_*), ICO sub-images, SVG rasterisation options, HDR
+ * promotion, yaiv_image_info.content_peak_nits, yaiv_image_retain and
+ * yaiv_image_convert_to_bgra8. yaiv_decode_options grew to 64 bytes (the
+ * 32-byte v2 layout is still accepted). */
+#define YAIV_NATIVE_ABI_VERSION 3u
 
 #if defined(YAIV_NATIVE_STATIC)
 #  define YAIV_API
@@ -63,7 +68,8 @@ enum {
     YAIV_E_BUFFER_TOO_SMALL = 8,
     YAIV_E_IO = 9,
     YAIV_E_FAILED = 10,
-    YAIV_E_PENDING = 11   /* cache: frame not decoded yet (queued / in flight) */
+    YAIV_E_PENDING = 11,  /* cache: frame not decoded yet (queued / in flight) */
+    YAIV_E_DEVICE_LOST = 12 /* renderer: GPU device lost and could not be recreated */
 };
 
 YAIV_API uint32_t YAIV_CALL yaiv_native_abi_version(void);
@@ -158,7 +164,18 @@ enum {
     YAIV_IMAGE_DOWNSCALED = 1u << 3,
     /* Pixels come from the JPEG preview embedded in a RAW file (stage one), or a
      * full-quality request fell back to it because no RAW codec is installed. */
-    YAIV_IMAGE_EMBEDDED_PREVIEW = 1u << 4
+    YAIV_IMAGE_EMBEDDED_PREVIEW = 1u << 4,
+    /* v3 */
+    YAIV_IMAGE_VECTOR = 1u << 5,         /* SVG: re-rasterise (vector_scale / region) when zooming */
+    YAIV_IMAGE_HIGH_BIT_DEPTH = 1u << 6, /* > 8 bits per channel in the source */
+    YAIV_IMAGE_MULTI_SIZE = 1u << 7      /* several embedded sizes (ICO): yaiv_probe_sub_images */
+};
+
+/* yaiv_decode_options.decode_flags (v3) */
+enum {
+    /* Keep BGRA8 even for HDR sources (default: HDR sources are returned as
+     * RGBA16F linear scRGB with YAIV_IMAGE_HDR so they can be shown in HDR). */
+    YAIV_DECODE_NO_HDR_PROMOTION = 1u << 0
 };
 
 typedef struct yaiv_decode_options {
@@ -169,6 +186,15 @@ typedef struct yaiv_decode_options {
     int32_t apply_orientation;    /* non-zero: apply EXIF orientation */
     int32_t prefer_embedded_preview; /* non-zero: Preview tier (RAW: embedded JPEG, milliseconds) */
     int32_t* cancel_flag;         /* optional; set *cancel_flag != 0 to cancel */
+    /* ---- v3 (struct_size >= 64) ---- */
+    int32_t sub_image_index;      /* -1 = default (ICO: largest size) */
+    uint32_t decode_flags;        /* YAIV_DECODE_* */
+    float vector_scale;           /* SVG: raster scale vs. intrinsic size, 0 = 1.0 */
+    float region_x;               /* SVG: region (intrinsic units) to rasterise; */
+    float region_y;               /*      width / height 0 = whole image        */
+    float region_width;
+    float region_height;
+    int32_t reserved;
 } yaiv_decode_options;
 
 typedef struct yaiv_image yaiv_image;
@@ -183,7 +209,7 @@ typedef struct yaiv_image_info {
     uint32_t frame_count;
     uint32_t flags;          /* YAIV_IMAGE_* */
     int32_t exif_orientation;
-    int32_t reserved;
+    float content_peak_nits; /* v3: HDR frames, robust brightest level in nits (0 = SDR / unknown) */
     uint64_t pixels_size;    /* bytes */
 } yaiv_image_info;
 
@@ -197,6 +223,74 @@ YAIV_API const uint8_t* YAIV_CALL yaiv_image_get_pixels(const yaiv_image* image)
 YAIV_API yaiv_status YAIV_CALL yaiv_image_get_format_name(const yaiv_image* image, char* buffer,
                                                           int32_t buffer_size, int32_t* required_size);
 YAIV_API void YAIV_CALL yaiv_image_release(yaiv_image* image);
+/* v3: new handle sharing the same immutable pixels (release both). NULL on failure. */
+YAIV_API yaiv_image* YAIV_CALL yaiv_image_retain(const yaiv_image* image);
+/* v3: SDR BGRA8 rendition of an RGBA16F image (tone mapped when HDR); a BGRA8
+ * image is simply retained. Used by the software fallback path. */
+YAIV_API yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_image** out_image);
+
+/* ---- sub-images (v3): ICO embedded sizes ------------------------------ */
+
+typedef struct yaiv_sub_image {
+    uint32_t index;          /* pass as yaiv_decode_options.sub_image_index */
+    uint32_t width;
+    uint32_t height;
+    uint32_t bits_per_pixel; /* 0 = unknown */
+} yaiv_sub_image;
+
+/* Lists the embedded sizes. *out_count receives the total; up to `capacity`
+ * entries are copied (YAIV_E_BUFFER_TOO_SMALL when capacity < total).
+ * *out_default_index (optional) receives the index decoded by default.
+ * A single-image file returns YAIV_OK with *out_count == 0. */
+YAIV_API yaiv_status YAIV_CALL yaiv_probe_sub_images(const char* utf8_path, yaiv_sub_image* items, int32_t capacity,
+                                                     int32_t* out_count, int32_t* out_default_index);
+
+/* ---- animation (v3): GIF / animated WebP ------------------------------ */
+/*
+ * yaiv_anim decodes every frame once (raw sub-rectangles, bounded by
+ * max_raw_bytes) and composites on demand (disposal methods 0-3, blend modes),
+ * with a playback state machine: delays < 20 ms play as 100 ms, loop counts,
+ * play / pause, single-frame stepping. Internally synchronised.
+ */
+typedef struct yaiv_anim yaiv_anim;
+
+typedef struct yaiv_anim_info {
+    uint32_t struct_size;       /* in: sizeof(yaiv_anim_info) */
+    uint32_t canvas_width;
+    uint32_t canvas_height;
+    uint32_t frame_count;
+    uint32_t total_plays;       /* 0 = loop forever */
+    uint32_t flags;             /* YAIV_IMAGE_ANIMATED | YAIV_IMAGE_HAS_ALPHA */
+    uint64_t total_duration_ms; /* one play, effective (clamped) delays */
+    uint64_t raw_bytes;         /* memory held by the decoded frames */
+} yaiv_anim_info;
+
+typedef struct yaiv_anim_state {
+    uint32_t struct_size;       /* in: sizeof(yaiv_anim_state) */
+    int32_t frame_index;
+    int32_t playing;
+    int32_t finished;           /* all plays done: resting on the last frame */
+    uint32_t completed_plays;
+    uint32_t frame_delay_ms;    /* effective delay of the current frame */
+    double elapsed_in_frame_ms;
+} yaiv_anim_state;
+
+/* Blocking (decodes all frames): call off the UI thread. max_raw_bytes 0 = 1 GiB.
+ * YAIV_E_UNSUPPORTED when the file is not animated. */
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_open(const char* utf8_path, uint64_t max_raw_bytes, int32_t* cancel_flag,
+                                              yaiv_anim** out_anim);
+YAIV_API void YAIV_CALL yaiv_anim_destroy(yaiv_anim* anim);
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_get_info(const yaiv_anim* anim, yaiv_anim_info* out_info);
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_get_state(const yaiv_anim* anim, yaiv_anim_state* out_state);
+/* Advances the playback clock; *out_changed (optional) = 1 when the frame changed. */
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_tick(yaiv_anim* anim, double elapsed_ms, int32_t* out_changed);
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_set_playing(yaiv_anim* anim, int32_t playing);
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_toggle_playing(yaiv_anim* anim);
+/* Pauses and moves by delta frames (wraps around). */
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_step(yaiv_anim* anim, int32_t delta);
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_seek(yaiv_anim* anim, int32_t frame_index);
+/* Composites the current frame into a new immutable image (canvas size, BGRA8). */
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_render_frame(yaiv_anim* anim, yaiv_image** out_image);
 
 /* ---- system memory -------------------------------------------------- */
 
@@ -282,6 +376,116 @@ YAIV_API yaiv_status YAIV_CALL yaiv_cache_release_burst(yaiv_cache* cache);
 /* Drops every cached frame now; prefetching pauses until the next navigation call. */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_clear(yaiv_cache* cache);
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_get_stats(const yaiv_cache* cache, yaiv_cache_stats* out_stats);
+
+/* ---- renderer (v3): Direct3D 11 FP16 scRGB SwapChainPanel ------------ */
+/*
+ * R16G16B16A16_FLOAT flip-model composition swap chain, colour space
+ * DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709 (scRGB), premultiplied alpha (the
+ * window's Mica shows around the picture). Hardware device with automatic
+ * WARP fallback; device-removed / reset is recovered transparently.
+ *
+ * Threading: yaiv_renderer_create and yaiv_renderer_create_texture may run on
+ * any thread; every other yaiv_renderer_* call belongs to the UI thread that
+ * owns the SwapChainPanel. On non-Windows builds every call returns
+ * YAIV_E_UNSUPPORTED unless a test backend is linked in.
+ */
+typedef struct yaiv_renderer yaiv_renderer;
+typedef struct yaiv_texture yaiv_texture;
+
+typedef struct yaiv_renderer_config {
+    uint32_t struct_size;   /* sizeof(yaiv_renderer_config) */
+    int32_t force_warp;     /* non-zero: WARP software rasteriser */
+    int32_t debug_layer;    /* non-zero: D3D11 debug layer when installed */
+    int32_t reserved;
+} yaiv_renderer_config;
+
+typedef struct yaiv_renderer_info {
+    uint32_t struct_size;   /* in: sizeof(yaiv_renderer_info) */
+    int32_t is_warp;
+    uint32_t feature_level; /* D3D_FEATURE_LEVEL value, e.g. 0xb000 = 11_0 */
+    uint32_t max_texture_dimension;
+    uint32_t device_resets; /* device-lost recoveries so far */
+    int32_t panel_attached;
+} yaiv_renderer_info;
+
+typedef struct yaiv_display_info {
+    uint32_t struct_size;   /* in: sizeof(yaiv_display_info) */
+    int32_t hdr_enabled;    /* Windows HDR on for the monitor showing the window */
+    float max_luminance_nits;
+    float min_luminance_nits;
+    float max_full_frame_luminance_nits;
+    float sdr_white_nits;   /* "SDR content brightness" white level (80 = default) */
+    uint32_t bits_per_color;
+    int32_t color_space;    /* DXGI_COLOR_SPACE_TYPE of the output */
+} yaiv_display_info;
+
+typedef struct yaiv_rect_f {
+    float x;
+    float y;
+    float width;
+    float height;
+} yaiv_rect_f;
+
+typedef int32_t yaiv_background;
+enum {
+    YAIV_BACKGROUND_CHECKERBOARD = 0, /* soft, follows the light / dark theme */
+    YAIV_BACKGROUND_BLACK = 1,
+    YAIV_BACKGROUND_WHITE = 2,
+    YAIV_BACKGROUND_DARK_GRAY = 3
+};
+
+enum { YAIV_LAYER_BASE = 0, YAIV_LAYER_DETAIL = 1 };
+
+typedef struct yaiv_render_params {
+    uint32_t struct_size;          /* sizeof(yaiv_render_params) */
+    yaiv_background background;
+    double scale;                  /* swap chain pixels: view = offset + image * scale */
+    double offset_x;
+    double offset_y;
+    double image_width;            /* logical (source) size of the picture */
+    double image_height;
+    int32_t dark_theme;
+    int32_t hdr_output;            /* user toggle: 1 = HDR, 0 = SDR comparison (tone mapped) */
+    float checker_size_px;         /* checkerboard cell, swap chain pixels */
+    float nearest_magnification;   /* 0 = 2.0: from 200 % texels are drawn as sharp blocks */
+    int32_t hdr_content;           /* picture is HDR (YAIV_IMAGE_HDR); also inferred from layers */
+    float content_peak_nits;       /* 0 = from the textures / 1000 */
+    int32_t tone_map_operator;     /* 0 = Reinhard-Jodie shoulder, 1 = ACES fitted */
+    int32_t reserved;
+} yaiv_render_params;
+
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_create(const yaiv_renderer_config* config, yaiv_renderer** out_renderer);
+YAIV_API void YAIV_CALL yaiv_renderer_destroy(yaiv_renderer* renderer);
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_get_info(const yaiv_renderer* renderer, yaiv_renderer_info* out_info);
+/* Last diagnostic message (UTF-8), e.g. a shader compile error or HRESULT. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_get_last_error(const yaiv_renderer* renderer, char* buffer,
+                                                            int32_t buffer_size, int32_t* required_size);
+/* swap_chain_panel: IUnknown / IInspectable of a Microsoft.UI.Xaml.Controls.SwapChainPanel
+ * (WinUI 3 ISwapChainPanelNative {63AAD0B8-7C24-40FF-85A8-640D944CC325}). */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_attach_panel(yaiv_renderer* renderer, void* swap_chain_panel);
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_detach_panel(yaiv_renderer* renderer);
+/* Physical pixel size + SwapChainPanel.CompositionScaleX/Y (DPI inverse transform). */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_resize(yaiv_renderer* renderer, uint32_t width, uint32_t height,
+                                                    float composition_scale_x, float composition_scale_y);
+/* Uploads a decoded image to the GPU. Any thread. The texture keeps the image's
+ * pixels alive (shared) so it can be re-uploaded after a device reset. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_create_texture(yaiv_renderer* renderer, const yaiv_image* image,
+                                                            yaiv_texture** out_texture);
+YAIV_API void YAIV_CALL yaiv_texture_release(yaiv_texture* texture);
+/* texture NULL clears the layer; image_rect NULL = the whole picture.
+ * is_vector: rasterised vector art (never drawn with nearest-neighbour). */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_layer(yaiv_renderer* renderer, int32_t layer,
+                                                       const yaiv_texture* texture, const yaiv_rect_f* image_rect,
+                                                       int32_t is_vector);
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_layer_visible(yaiv_renderer* renderer, int32_t layer, int32_t visible);
+/* Draws and presents one frame (Present(0, 0): never blocks the UI thread on vsync). */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_render_params* params);
+/* Re-reads the HDR state / peak luminance / SDR white level of the monitor
+ * showing `hwnd` (window moved, HDR toggled). *out_changed = 1 on change. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void* hwnd,
+                                                            yaiv_display_info* out_info, int32_t* out_changed);
+/* Releases driver-internal memory while the window is hidden / minimised. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_trim(yaiv_renderer* renderer);
 
 #ifdef __cplusplus
 }  /* extern "C" */

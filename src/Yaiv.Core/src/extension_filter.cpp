@@ -55,6 +55,10 @@ ExtensionFilter ExtensionFilter::RawDefaults() {
     };
 }
 
+ExtensionFilter ExtensionFilter::VectorDefaults() {
+    return ExtensionFilter{"svg"};
+}
+
 void ExtensionFilter::Add(std::string_view extension) {
     if (!extension.empty() && extension.front() == '.') {
         extension.remove_prefix(1);

@@ -23,6 +23,11 @@ public:
     // Returns Unsupported if no decoder claims the extension.
     DecodeResult Decode(std::string_view utf8Path, const DecodeRequest& request) const;
 
+    // First non-empty sub-image list among the candidates.
+    std::vector<SubImageInfo> ListSubImages(std::string_view utf8Path) const;
+    // Same fallback rule as Decode for animations.
+    AnimationDecodeResult DecodeAnimation(std::string_view utf8Path, const AnimationRequest& request) const;
+
     const ExtensionFilter& SupportedExtensions() const noexcept { return extensions_; }
     std::size_t DecoderCount() const noexcept { return decoders_.size(); }
 
