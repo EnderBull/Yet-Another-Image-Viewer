@@ -24,6 +24,7 @@ using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
 using Yaiv.App.Settings;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
+using SortKey = Yaiv.App.Interop.SortKey;
 
 namespace Yaiv.App;
 
