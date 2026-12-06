@@ -212,7 +212,7 @@
             <Grid x:Name="StatusBarGrid" ColumnSpacing="8">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="StatusLeftCol" Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition x:Name="StatusCenterCol" Width="Auto" />
                     <ColumnDefinition x:Name="StatusRightCol" Width="*" />
                 </Grid.ColumnDefinitions>
 
@@ -276,7 +276,8 @@
                            Text="—" />
 
                 <!-- Right zoom strip: enlarged Fit & 100%, zoom %, minus, slider, plus -->
-                <StackPanel Grid.Column="2"
+                <StackPanel x:Name="RightControlsPanel"
+                            Grid.Column="2"
                             HorizontalAlignment="Right"
                             Orientation="Horizontal"
                             VerticalAlignment="Center"

@@ -25,18 +25,17 @@
             <Border.RenderTransform>
                 <CompositeTransform x:Name="ShellTransform" />
             </Border.RenderTransform>
+            <!-- True semi-transparent tint so underlying SwapChainPanel photo colors shine through
+                 (WinUI 3 AcrylicBrush cannot sample pixels behind a Direct3D SwapChainPanel). -->
             <Border.Background>
-                <AcrylicBrush TintColor="#181A20"
-                              TintOpacity="0.20"
-                              TintLuminosityOpacity="0.24"
-                              FallbackColor="#7A202228" />
+                <SolidColorBrush Color="#47181A20" />
             </Border.Background>
 
             <Grid>
                 <!-- Subtle hover brighten overlay (borderless) -->
                 <Border x:Name="HoverOverlay"
                         CornerRadius="23"
-                        Background="#1EFFFFFF"
+                        Background="#1AFFFFFF"
                         Opacity="0"
                         IsHitTestVisible="False" />
 

@@ -284,6 +284,7 @@ public sealed partial class MainWindow : Window
         {
             RefreshColorProfile(path);
         }
+        UpdateStatusBarLayout();
     }
 
     /// <summary>Reads the embedded ICC profile name in the background (skipped per frame during playback).</summary>
@@ -1190,8 +1191,9 @@ public sealed partial class MainWindow : Window
     }
 
     /// <summary>
-    /// Progressively collapses lower-priority status bar items as the window narrows
-    /// so metadata, the centred index and right-hand controls never overlap.
+    /// Allocates status-bar columns by real required width and progressively collapses
+    /// lower-priority items as the window narrows so HDR / tool buttons and the index
+    /// label can never clip or overlap at any width.
     /// </summary>
     private void UpdateStatusBarLayout()
     {
@@ -1200,48 +1202,109 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        double avail = Math.Max(0, w - 30.0); // StatusBar padding (14 + 12) + safety
+
         bool anim = _animation is not null;
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
+        bool hasTools = anim || ico || hdr || alpha;
 
-        // Animation frame counter collapses first when narrow while keeping Prev/Play/Next buttons.
-        bool showAnimCounter = anim && w >= 620;
+        double formatW = Math.Max(34.0, (FormatText.Text?.Length ?? 3) * 7.2 + 6.0);
+        const double resW = 108.0;
+        const double sizeW = 80.0;
+        const double profileW = 108.0;
+        double indexW = Math.Max(46.0, (IndexText.Text?.Length ?? 3) * 7.5 + 18.0) + 16.0; // + ColumnSpacing*2
+
+        bool showProfile = true;
+        bool showSize = true;
+        bool showRes = true;
+        bool showAnimCounter = anim;
+        bool showSlider = true;
+        bool showStepZoom = true;
+        bool showFormat = true;
+        bool showFitActual = true;
+
+        double CalcLeftWidth()
+        {
+            double total = 0;
+            int count = 0;
+            void Add(double itemW)
+            {
+                if (count > 0) total += 14.0;
+                total += itemW;
+                count++;
+            }
+            if (showFormat) Add(formatW);
+            if (showRes) Add(resW);
+            if (showSize) Add(sizeW);
+            if (showProfile) Add(profileW);
+            return total;
+        }
+
+        double CalcRightWidth()
+        {
+            double toolsW = 0;
+            if (hasTools)
+            {
+                if (anim) toolsW += showAnimCounter ? 186.0 : 108.0;
+                if (ico) toolsW += 98.0;
+                if (hdr) toolsW += 50.0;
+                if (alpha) toolsW += 38.0;
+                toolsW += 16.0; // divider + spacing
+            }
+            double total = toolsW;
+            if (showFitActual) total += 98.0; // Fit + 1:1 + divider
+            total += 48.0;                    // ZoomText
+            if (showStepZoom) total += 74.0;  // ZoomOut + ZoomIn
+            if (showSlider) total += 130.0;   // ZoomSlider
+            total += 52.0;                    // divider + CacheSettingsButton
+            return total;
+        }
+
+        // Collapse lowest-priority items one at a time until left + index + right fits cleanly.
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showProfile = false;
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showSize = false;
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showRes = false;
+        if (anim && CalcLeftWidth() + indexW + CalcRightWidth() > avail) showAnimCounter = false;
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showSlider = false;
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showStepZoom = false;
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showFormat = false;
+        if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showFitActual = false;
+
         AnimFrameText.Visibility = showAnimCounter ? Visibility.Visible : Visibility.Collapsed;
-
-        double extraTools = (anim ? (showAnimCounter ? 185 : 110) : 0) +
-                            (ico ? 96 : 0) +
-                            (hdr ? 52 : 0) +
-                            (alpha ? 40 : 0);
-        double effective = w - extraTools;
-
-        ColorProfilePanel.Visibility = effective >= 920 ? Visibility.Visible : Visibility.Collapsed;
-        FileSizePanel.Visibility = effective >= 780 ? Visibility.Visible : Visibility.Collapsed;
-        ResolutionPanel.Visibility = effective >= 660 ? Visibility.Visible : Visibility.Collapsed;
-        ZoomSlider.Visibility = effective >= 580 ? Visibility.Visible : Visibility.Collapsed;
-
-        bool showStepZoom = effective >= 480;
+        ColorProfilePanel.Visibility = showProfile ? Visibility.Visible : Visibility.Collapsed;
+        FileSizePanel.Visibility = showSize ? Visibility.Visible : Visibility.Collapsed;
+        ResolutionPanel.Visibility = showRes ? Visibility.Visible : Visibility.Collapsed;
+        ZoomSlider.Visibility = showSlider ? Visibility.Visible : Visibility.Collapsed;
         ZoomOutButton.Visibility = showStepZoom ? Visibility.Visible : Visibility.Collapsed;
         ZoomInButton.Visibility = showStepZoom ? Visibility.Visible : Visibility.Collapsed;
-
-        FormatText.Visibility = effective >= 430 ? Visibility.Visible : Visibility.Collapsed;
-
-        bool showFitActual = effective >= 350;
+        FormatText.Visibility = showFormat ? Visibility.Visible : Visibility.Collapsed;
         FitButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
         ActualSizeButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
         ZoomDivider.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
 
-        bool hasLeftMeta = FormatText.Visibility == Visibility.Visible ||
-                           ResolutionPanel.Visibility == Visibility.Visible ||
-                           FileSizePanel.Visibility == Visibility.Visible ||
-                           ColorProfilePanel.Visibility == Visibility.Visible;
+        bool hasLeftMeta = showFormat || showRes || showSize || showProfile;
         LeftMetaPanel.Visibility = hasLeftMeta ? Visibility.Visible : Visibility.Collapsed;
 
-        // Keep IndexText truly centred on spacious windows; switch left column to Auto
-        // when cramped so the right controls never collide with the index label.
-        bool balancedCenter = effective >= 560 && hasLeftMeta;
-        StatusLeftCol.Width = balancedCenter ? new GridLength(1, GridUnitType.Star) : GridLength.Auto;
-        StatusRightCol.Width = new GridLength(1, GridUnitType.Star);
+        double leftW = CalcLeftWidth();
+        double rightW = CalcRightWidth();
+        double halfAvail = (avail - indexW) * 0.5;
+
+        // When both sides fit inside their halves, keep IndexText strictly centred in the window;
+        // otherwise give left/right their exact Auto widths and centre IndexText in the gap between them.
+        if (leftW <= halfAvail && rightW <= halfAvail)
+        {
+            StatusLeftCol.Width = new GridLength(1, GridUnitType.Star);
+            StatusCenterCol.Width = GridLength.Auto;
+            StatusRightCol.Width = new GridLength(1, GridUnitType.Star);
+        }
+        else
+        {
+            StatusLeftCol.Width = GridLength.Auto;
+            StatusCenterCol.Width = new GridLength(1, GridUnitType.Star);
+            StatusRightCol.Width = GridLength.Auto;
+        }
     }
 
     private static string BackgroundName(BackgroundMode mode) => mode switch
