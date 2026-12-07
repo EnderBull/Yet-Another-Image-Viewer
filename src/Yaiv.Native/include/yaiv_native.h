@@ -34,7 +34,11 @@
  * Phase 4 (still v3, additive only: every existing signature and struct is
  * unchanged): folder sort orders, yaiv_list_remove / yaiv_list_index_of,
  * yaiv_cache_sync_list, yaiv_read_image_metadata, yaiv_image_compute_histogram
- * and yaiv_dock_layout. */
+ * and yaiv_dock_layout.
+ * Phase 5 (still v3, additive only): secondary editor — yaiv_edit_* preview /
+ * export / inscribed crop / trim, yaiv_is_overwritable_path,
+ * yaiv_export_format_supported and the
+ * status codes YAIV_E_PROTECTED_SOURCE / YAIV_E_FILE_EXISTS. */
 #define YAIV_NATIVE_ABI_VERSION 3u
 
 #if defined(YAIV_NATIVE_STATIC)
@@ -75,7 +79,10 @@ enum {
     YAIV_E_IO = 9,
     YAIV_E_FAILED = 10,
     YAIV_E_PENDING = 11,  /* cache: frame not decoded yet (queued / in flight) */
-    YAIV_E_DEVICE_LOST = 12 /* renderer: GPU device lost and could not be recreated */
+    YAIV_E_DEVICE_LOST = 12, /* renderer: GPU device lost and could not be recreated */
+    /* Phase 5 */
+    YAIV_E_PROTECTED_SOURCE = 13, /* export: would overwrite a read-only professional source (RAW, PSD, ...) */
+    YAIV_E_FILE_EXISTS = 14       /* export: destination exists and allow_overwrite is 0 */
 };
 
 YAIV_API uint32_t YAIV_CALL yaiv_native_abi_version(void);
@@ -632,6 +639,148 @@ typedef struct yaiv_dock_result {
  * any thread. out_result may be NULL; items may be NULL when item_count is 0. */
 YAIV_API yaiv_status YAIV_CALL yaiv_dock_layout(const yaiv_dock_params* params, int32_t first, yaiv_dock_item* items,
                                                 int32_t item_count, yaiv_dock_result* out_result);
+
+/* ---- Phase 5: secondary editor (decisions Q6 / Q13 / Q14) ---------------- */
+/*
+ * Non-destructive edits are described by plain structs and rendered by the
+ * pure C++20 pipeline of Yaiv.Core (edit_model.h / edit_pipeline.h) in linear
+ * scRGB float: HDR highlights above SDR white are never clipped by an edit.
+ *
+ * Coordinates: the crop rectangle and every annotation point are normalised
+ * [0, 1] coordinates of the "canvas" — the decoded picture after the quarter
+ * turn (clockwise), the mirrors (left/right, then top/bottom) and the
+ * straighten rotation (canvas keeps the oriented size). Annotation sizes are
+ * fractions of the long edge of the oriented picture.
+ *
+ * All functions are thread-safe and stateless; call them off the UI thread.
+ */
+
+typedef int32_t yaiv_crop_aspect;
+enum {
+    YAIV_CROP_FREE = 0,
+    YAIV_CROP_ORIGINAL = 1,
+    YAIV_CROP_1_1 = 2,
+    YAIV_CROP_4_3 = 3,   /* portrait pictures use 3:4 (same for 3:2, 16:9) */
+    YAIV_CROP_3_2 = 4,
+    YAIV_CROP_16_9 = 5
+};
+
+typedef int32_t yaiv_annotation_type;
+enum {
+    YAIV_ANNOT_BRUSH = 0,     /* polyline, >= 1 point */
+    YAIV_ANNOT_ARROW = 1,     /* 2 points: tail, tip */
+    YAIV_ANNOT_RECTANGLE = 2, /* 2 points: opposite corners */
+    YAIV_ANNOT_ELLIPSE = 3,   /* 2 points: bounding box corners */
+    YAIV_ANNOT_TEXT = 4,      /* 1 point: top-left anchor; utf8_text */
+    YAIV_ANNOT_MOSAIC = 5,    /* 2 points rectangle, or a stroke (YAIV_ANNOT_FLAG_STROKE_REGION) */
+    YAIV_ANNOT_BLUR = 6       /* same as mosaic */
+};
+
+/* yaiv_edit_annotation.flags */
+enum {
+    YAIV_ANNOT_FLAG_FILLED = 1u << 0,          /* rectangle / ellipse: filled */
+    YAIV_ANNOT_FLAG_STROKE_REGION = 1u << 1,   /* mosaic / blur: brush stroke of width `size` */
+    YAIV_ANNOT_FLAG_TEXT_OUTLINE = 1u << 2,    /* text: thin contrasting outline */
+    YAIV_ANNOT_FLAG_TEXT_BACKGROUND = 1u << 3  /* text: box in `background` behind it */
+};
+
+typedef struct yaiv_edit_point {
+    float x;
+    float y;
+} yaiv_edit_point;
+
+typedef struct yaiv_edit_params {
+    uint32_t struct_size;        /* sizeof(yaiv_edit_params) == 64 */
+    int32_t rotate_quarter;      /* 0..3 clockwise quarter turns */
+    int32_t flip_h;              /* non-zero: mirror left/right (after the turn) */
+    int32_t flip_v;              /* non-zero: mirror top/bottom */
+    float straighten_deg;        /* -45..+45, positive = clockwise */
+    float crop_x;                /* canvas space; 0,0,1,1 = no crop */
+    float crop_y;
+    float crop_width;
+    float crop_height;
+    float brightness;            /* -1..+1 (exposure, +-2 stops) */
+    float contrast;              /* -1..+1 (mid-grey pivot) */
+    float saturation;            /* -1..+1 */
+    uint32_t preview_max_edge;   /* render_preview: bound of the output long edge, 0 = full size */
+    yaiv_crop_aspect crop_aspect;/* informational (the UI's preset) */
+    int32_t skip_annotations;    /* render_preview: non-zero = geometry + colour only */
+    int32_t reserved;
+} yaiv_edit_params;
+
+typedef struct yaiv_edit_annotation {
+    yaiv_annotation_type type;
+    uint8_t color[4];            /* sRGB r, g, b, a (straight) */
+    uint8_t background[4];       /* text box colour (YAIV_ANNOT_FLAG_TEXT_BACKGROUND) */
+    float size;                  /* stroke width, fraction of the long edge */
+    float strength;              /* mosaic block size / blur radius, fraction of the long edge */
+    int32_t first_point;         /* index into the points array */
+    int32_t point_count;
+    uint32_t flags;              /* YAIV_ANNOT_FLAG_* */
+    float font_size;             /* text em size, fraction of the long edge */
+    int32_t reserved;
+    const char* utf8_text;       /* text only, NUL-terminated (may be NULL) */
+} yaiv_edit_annotation;
+
+typedef int32_t yaiv_export_format;
+enum {
+    YAIV_EXPORT_JPEG = 0,  /* SDR JPEG; HDR: Ultra HDR JPEG (gain map, ISO 21496-1 + hdrgm XMP + MPF) */
+    YAIV_EXPORT_PNG = 1,   /* SDR 8-bit; HDR: 16-bit BT.2100 PQ, cICP 9/16/0/1 */
+    YAIV_EXPORT_WEBP = 2,  /* SDR only */
+    YAIV_EXPORT_TIFF = 3,  /* SDR only */
+    YAIV_EXPORT_BMP = 4,   /* SDR only */
+    YAIV_EXPORT_JXL = 5,   /* SDR 8-bit; HDR: 16-bit PQ BT.2020 */
+    YAIV_EXPORT_AVIF = 6   /* reserved: never supported by the current build (no AV1 encoder) */
+};
+
+typedef struct yaiv_export_options {
+    uint32_t struct_size;        /* sizeof(yaiv_export_options) == 32 */
+    yaiv_export_format format;
+    int32_t hdr;                 /* non-zero: keep HDR; 0: SDR (HDR sources are tone mapped) */
+    int32_t quality;             /* lossy formats 1..100 (100 = lossless WebP / JPEG XL), 0 = 90 */
+    int32_t keep_exif;           /* non-zero: copy the source EXIF, Orientation -> 1 */
+    int32_t gainmap_downscale;   /* Ultra HDR gain map size divisor 1..8, 0 = 2 */
+    int32_t allow_overwrite;     /* destination may exist (replacing the source itself additionally
+                                    requires an overwritable source format) */
+    int32_t reserved;
+} yaiv_export_options;
+
+/* 1 when the file's format may be overwritten by the editor (jpg / jpeg /
+ * png / webp / bmp / tif / tiff), 0 for export-only professional sources
+ * (RAW, PSD / PSB, FITS, SVG, ICO, GIF, HEIC / HEIF, AVIF, JXL, JXR, unknown). */
+YAIV_API int32_t YAIV_CALL yaiv_is_overwritable_path(const char* utf8_path);
+/* 1 when this build can write `format` in the given mode (hdr non-zero = HDR). */
+YAIV_API int32_t YAIV_CALL yaiv_export_format_supported(yaiv_export_format format, int32_t hdr);
+/* Largest crop (canvas space) of the preset aspect that leaves no transparent
+ * corner after straightening a width x height (decoded, before the quarter
+ * turn) picture. */
+YAIV_API yaiv_status YAIV_CALL yaiv_edit_inscribed_crop(uint32_t width, uint32_t height, int32_t rotate_quarter,
+                                                        float straighten_deg, yaiv_crop_aspect aspect,
+                                                        yaiv_rect_f* out_crop);
+/* Renders the edit of `source` for display: an RGBA16F scRGB image (HDR
+ * source: YAIV_IMAGE_HDR + content_peak_nits, so the D3D11 viewer shows real
+ * HDR while editing) or BGRA8 (SDR source). Annotations reference
+ * points[first_point .. first_point + point_count). Release with yaiv_image_release. */
+YAIV_API yaiv_status YAIV_CALL yaiv_edit_render_preview(const yaiv_image* source, const yaiv_edit_params* params,
+                                                        const yaiv_edit_annotation* annotations,
+                                                        int32_t annotation_count, const yaiv_edit_point* points,
+                                                        int32_t point_count, int32_t* cancel_flag,
+                                                        yaiv_image** out_image);
+/* Renders the edit at full resolution and writes it to utf8_dest_path
+ * atomically (temporary file in the destination folder, flushed, then moved
+ * over the destination: the original is never left half written).
+ * utf8_source_path (optional) supplies the EXIF block and guards the original:
+ * writing onto it fails with YAIV_E_PROTECTED_SOURCE unless its format is
+ * overwritable, the source is not animated and allow_overwrite is set. */
+YAIV_API yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char* utf8_source_path,
+                                                     const char* utf8_dest_path, const yaiv_edit_params* params,
+                                                     const yaiv_edit_annotation* annotations,
+                                                     int32_t annotation_count, const yaiv_edit_point* points,
+                                                     int32_t point_count, const yaiv_export_options* options,
+                                                     int32_t* cancel_flag);
+/* Releases the preview proxy kept between yaiv_edit_render_preview calls
+ * (call when the editor closes; previews keep working afterwards). */
+YAIV_API void YAIV_CALL yaiv_edit_trim(void);
 
 #ifdef __cplusplus
 }  /* extern "C" */

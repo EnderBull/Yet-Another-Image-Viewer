@@ -49,6 +49,15 @@ add_library(Yaiv.Native SHARED
     src/codecs/fits_decoder.cpp
     src/codecs/psd_native_decoder.h
     src/codecs/psd_native_decoder.cpp
+    # Phase 5: secondary editor — C ABI, export encoders (same YAIV_HAVE_* switches
+    # as the decoders), atomic file replacement, DirectWrite text annotations.
+    src/native_edit_abi.cpp
+    src/edit/atomic_file.h
+    src/edit/atomic_file.cpp
+    src/edit/edit_encoders.h
+    src/edit/edit_encoders.cpp
+    src/edit/text_rasterizer.h
+    src/edit/text_rasterizer.cpp
 )
 
 target_include_directories(Yaiv.Native
@@ -59,6 +68,8 @@ target_compile_definitions(Yaiv.Native PRIVATE YAIV_NATIVE_BUILD)
 # Phase 3A: Direct3D 11 / DXGI renderer (runtime HLSL compile via d3dcompiler_47),
 # Direct2D SVG, QueryDisplayConfig / MonitorFromWindow (user32), SHCreateMemStream.
 target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler d2d1 shlwapi user32)
+# Phase 5: DirectWrite text annotations (rendered through Direct2D into WIC bitmaps).
+target_link_libraries(Yaiv.Native PRIVATE dwrite)
 
 # Phase 3B: Optional vcpkg static codec & ICC libraries (x64-windows-static).
 # Every library is detected via QUIET find_package / find_library and exposed as a
@@ -124,6 +135,8 @@ if(TARGET WebP::webp AND TARGET WebP::webpdemux)
     target_link_libraries(Yaiv.Native PRIVATE WebP::webp WebP::webpdecoder WebP::webpdemux)
     if(TARGET WebP::libwebpmux)
         target_link_libraries(Yaiv.Native PRIVATE WebP::libwebpmux)
+        # Phase 5: EXIF chunk of WebP exports.
+        target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBWEBPMUX=1)
     endif()
     target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBWEBP=1)
     list(APPEND _yaiv_codecs_enabled "LIBWEBP")

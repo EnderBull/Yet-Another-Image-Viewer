@@ -181,7 +181,7 @@ uint32_t YAIV_CALL yaiv_native_abi_version(void) {
 }
 
 const char* YAIV_CALL yaiv_native_version_string(void) {
-    return "Yaiv.Native 0.4.0 (Phase 4)";
+    return "Yaiv.Native 0.5.0 (Phase 5)";
 }
 
 const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
@@ -198,6 +198,8 @@ const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
         case YAIV_E_IO: return "I/O error";
         case YAIV_E_PENDING: return "not decoded yet";
         case YAIV_E_DEVICE_LOST: return "graphics device lost";
+        case YAIV_E_PROTECTED_SOURCE: return "the original is a protected source format (export only)";
+        case YAIV_E_FILE_EXISTS: return "destination already exists";
         default: return "failed";
     }
 }
