@@ -36,8 +36,10 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 chinesesimplified.DesktopShortcut=创建桌面快捷方式
 chinesesimplified.RegisterAssociations=注册图片右键「打开方式」与 Windows 默认应用候选
+chinesesimplified.InstallingDotNet10=正在安装 .NET 10 运行时（检测到系统尚未安装）…
 english.DesktopShortcut=Create a desktop shortcut
 english.RegisterAssociations=List Yaiv in Open with and Windows Default apps for supported images
+english.InstallingDotNet10=Installing .NET 10 Runtime...
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; Flags: unchecked
@@ -46,6 +48,7 @@ Name: "assoc"; Description: "{cm:RegisterAssociations}"
 [Files]
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#DotNetRuntimeInstaller}"; DestDir: "{tmp}"; DestName: "dotnet-runtime-10-win-x64.exe"; Flags: deleteafterinstall; Check: NeedsDotNet10Runtime
 
 [Icons]
 Name: "{group}\盯帧"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{app}"
@@ -79,4 +82,36 @@ Root: HKA; Subkey: "Software\Classes\{#Extensions[Index]}\OpenWithProgids"; Valu
 #for {Index = 0; Index < DimOf(Extensions); Index++} RegisterExt
 
 [Run]
-Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent
+Filename: "{tmp}\dotnet-runtime-10-win-x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "{cm:InstallingDotNet10}"; Flags: shellexec waituntilterminated; Check: NeedsDotNet10Runtime
+Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime
+
+[Code]
+function NeedsDotNet10Runtime(): Boolean;
+var
+  Names: TArrayOfString;
+  Index: Integer;
+  SharedDir: String;
+  FindRec: TFindRec;
+begin
+  Result := False;
+  if RegGetValueNames(HKLM64, 'SOFTWARE\dotnet\Setup\InstalledVersions\x64\sharedfx\Microsoft.NETCore.App', Names) then
+    for Index := 0 to GetArrayLength(Names) - 1 do
+      if Copy(Names[Index], 1, 3) = '10.' then
+        Exit;
+
+  SharedDir := ExpandConstant('{commonpf64}\dotnet\shared\Microsoft.NETCore.App');
+  if FindFirst(SharedDir + '\10.*', FindRec) then
+  begin
+    try
+      repeat
+        if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
+           FileExists(SharedDir + '\' + FindRec.Name + '\coreclr.dll') then
+          Exit;
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+
+  Result := True;
+end;

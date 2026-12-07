@@ -323,8 +323,6 @@ public sealed partial class MainWindow : Window
 
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
         titleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
 
         if (!MicaController.IsSupported() &&
             Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object? fallback) &&
@@ -372,21 +370,9 @@ public sealed partial class MainWindow : Window
     /// D3D11 canvas re-renders its background via ImageViewer.ActualThemeChanged.</summary>
     private void ApplyFrameTheme()
     {
-        UpdateCaptionButtonColors();
-        WindowChrome.SetImmersiveDarkMode(WindowNative.GetWindowHandle(this), RootGrid.ActualTheme == ElementTheme.Dark);
-    }
-
-    private void UpdateCaptionButtonColors()
-    {
         bool dark = RootGrid.ActualTheme == ElementTheme.Dark;
-        AppWindowTitleBar titleBar = AppWindow.TitleBar;
-        Color foreground = dark ? Colors.White : Colors.Black;
-        titleBar.ButtonForegroundColor = foreground;
-        titleBar.ButtonHoverForegroundColor = foreground;
-        titleBar.ButtonPressedForegroundColor = foreground;
-        titleBar.ButtonInactiveForegroundColor = dark ? Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x80, 0, 0, 0);
-        titleBar.ButtonHoverBackgroundColor = dark ? Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x12, 0, 0, 0);
-        titleBar.ButtonPressedBackgroundColor = dark ? Color.FromArgb(0x10, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x0C, 0, 0, 0);
+        WindowChrome.ApplyCaptionButtonColors(AppWindow.TitleBar, dark);
+        WindowChrome.SetImmersiveDarkMode(WindowNative.GetWindowHandle(this), dark);
     }
 
     private void UpdateTitleBarInsets()
@@ -2291,8 +2277,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowSettingsAsync()
     {
-        XamlRoot? root = RootGrid.XamlRoot;
-        if (_settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _editing || root is null)
+        if (_settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _editing || RootGrid.XamlRoot is null)
         {
             return;
         }
@@ -2304,10 +2289,7 @@ public sealed partial class MainWindow : Window
             ReleaseHeldKey();
             bool windowMode = AppSettings.Load().Browse.SingleInstance;
             AppConfig.Browse.SingleInstance = windowMode;
-            SettingsResult? updated = await SettingsDialog.ShowAsync(
-                root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue,
-                onDimChanged: active => ModalScrim.Opacity = active ? 1.0 : 0.0,
-                ownerHwnd: WindowNative.GetWindowHandle(this));
+            SettingsResult? updated = await SettingsDialog.ShowAsync(this, RootGrid.RequestedTheme, AppConfig, _cache, DispatcherQueue);
             if (updated is null)
             {
                 return;
@@ -2339,7 +2321,6 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
-            ModalScrim.Opacity = 0.0;
             UpdateGlassSuppression();
             if (_viewerMode)
             {

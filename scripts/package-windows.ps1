@@ -4,7 +4,8 @@ param(
     [string]$Version,
     [switch]$SkipNative,
     [switch]$SkipInno,
-    [string]$OutputDir
+    [string]$OutputDir,
+    [string]$DotNetRuntimeInstaller
 )
 
 Set-StrictMode -Version Latest
@@ -54,6 +55,64 @@ function Get-InnoCompiler {
     throw 'Inno Setup 6 (ISCC.exe) was not found.'
 }
 
+function Assert-DotNetRuntimeSignature([string]$Path) {
+    $file = Get-Item -LiteralPath $Path
+    if ($file.PSIsContainer -or $file.Length -le 0) {
+        throw "The .NET runtime installer is not a non-empty file: $Path"
+    }
+    $signature = Get-AuthenticodeSignature -LiteralPath $file.FullName
+    if ($signature.Status -ne 'Valid' -or $null -eq $signature.SignerCertificate -or
+        $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw "The .NET runtime installer must have a valid Microsoft signature: $Path ($($signature.Status))."
+    }
+    if ($file.VersionInfo.ProductName -notmatch '\.NET Runtime - 10\.[0-9]+\.[0-9]+ \(x64\)$') {
+        throw "The signed file is not a .NET 10 x64 runtime installer: $Path ($($file.VersionInfo.ProductName))."
+    }
+    Write-Host "Verified $($file.VersionInfo.ProductName), signed by $($signature.SignerCertificate.Subject): $($file.FullName)"
+}
+
+function Get-DotNetRuntimeInstaller([string]$Override, [string]$DownloadDirectory) {
+    if ($Override) {
+        $path = (Resolve-Path -LiteralPath $Override).Path
+        Assert-DotNetRuntimeSignature $path
+        return $path
+    }
+
+    $prereqs = Join-Path $cacheRoot 'prereqs'
+    $cached = Join-Path $prereqs 'dotnet-runtime-10-win-x64.exe'
+    if (-not (Test-Path -LiteralPath $cached)) {
+        $null = New-Item -ItemType Directory -Path $prereqs -Force
+        $download = Join-Path $DownloadDirectory 'dotnet-runtime-10-win-x64.exe'
+        $urls = @(
+            'https://aka.ms/dotnet/10.0/dotnet-runtime-win-x64.exe',
+            'https://download.microsoft.com/download/ffd45c1d-8bfb-4336-b17b-9b4d099046f1/820034e4-4b5b-422a-80a6-8b3ffafbf58d/dotnet-runtime-10.0.15-win-x64.exe'
+        )
+        foreach ($url in $urls) {
+            Write-Host "Downloading the .NET 10 x64 runtime from $url"
+            & curl.exe --fail --location --silent --connect-timeout 8 --max-time 120 --output $download $url
+            if ($LASTEXITCODE -eq 0) {
+                break
+            }
+        }
+        if ($LASTEXITCODE -ne 0) {
+            throw 'Could not download the Microsoft .NET 10 x64 runtime. Supply an official installer with -DotNetRuntimeInstaller.'
+        }
+
+        Assert-DotNetRuntimeSignature $download
+        try {
+            [IO.File]::Move($download, $cached)
+        }
+        catch [IO.IOException] {
+            if (-not (Test-Path -LiteralPath $cached -PathType Leaf)) {
+                throw
+            }
+        }
+    }
+
+    Assert-DotNetRuntimeSignature $cached
+    return $cached
+}
+
 # Each invocation builds into an empty staging folder, so old dependencies cannot leak into a new installer.
 $packageDir = Join-Path $cacheRoot ('package-stage\' + [Guid]::NewGuid().ToString('N'))
 $stageDir = Join-Path $packageDir 'app'
@@ -74,7 +133,7 @@ try {
     Invoke-Checked 'dotnet' @('build', $appProject, '-c', 'Release', '-p:Platform=x64', '--no-restore', '-o', $stageDir)
 
     foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
-        'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
+        'Controls\SettingsWindow.xbf', 'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir $name) -PathType Leaf)) {
             throw "The staged application is missing '$name'."
         }
@@ -89,13 +148,14 @@ try {
     }
 
     $iscc = Get-InnoCompiler
+    $runtimeInstaller = Get-DotNetRuntimeInstaller $DotNetRuntimeInstaller $tempDir
     $baseName = "Yaiv-Setup-$Version-x64"
     $buildOutput = Join-Path $packageDir 'installer'
     $null = New-Item -ItemType Directory -Path $buildOutput, $OutputDir -Force
     $innoScript = Join-Path $repoRoot 'installer\yaiv.iss'
     Write-Host "Compiling the installer with $iscc..."
     Invoke-Checked $iscc @("/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
-        "/DOutputBaseFilename=$baseName", $innoScript)
+        "/DOutputBaseFilename=$baseName", "/DDotNetRuntimeInstaller=$runtimeInstaller", $innoScript)
 
     $compiled = Get-Item -LiteralPath (Join-Path $buildOutput "$baseName.exe")
     if ($compiled.Length -le 0) {

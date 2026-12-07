@@ -27,9 +27,8 @@ internal sealed record SettingsResult(CacheSettings Cache, BrowseSettings Browse
 /// <summary>Category navigation keeps each page's controls alive until the dialog closes.</summary>
 internal static partial class SettingsDialog
 {
-    public static async Task<SettingsResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, AppSettings current,
-                                                        NativeFrameCache? cache, DispatcherQueue dispatcher,
-                                                        Action<bool>? onDimChanged = null, nint ownerHwnd = 0)
+    public static async Task<SettingsResult?> ShowAsync(Window owner, ElementTheme theme, AppSettings current,
+                                                        NativeFrameCache? cache, DispatcherQueue dispatcher)
     {
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
@@ -109,9 +108,11 @@ internal static partial class SettingsDialog
         dockSlider.ValueChanged += (_, _) => UpdateDockHeader();
         dockToggle.Toggled += (_, _) => dockSlider.IsEnabled = dockToggle.IsOn;
         var cacheSection = new CacheSettingsSection(current.Cache, cache);
-        var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, ownerHwnd);
+        BitmapImage? icon = LoadAppIcon();
+        using var window = new SettingsWindow(owner, theme, icon);
+        var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, window.Hwnd);
 
-        Grid layout = CreateLayout(xamlRoot,
+        Grid layout = CreateLayout(
             ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios),
                 CreateCard("系统文件关联与默认应用",
                     WrappedText("安装后可在 Windows 默认应用中将《盯帧》设为图片默认查看器，或通过右键「打开方式」打开。"), defaultApps)]),
@@ -120,35 +121,22 @@ internal static partial class SettingsDialog
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
             ("浏览与操控", "\uE962", [CreateCard("鼠标与 RAW 解码", wheelRadios, rawToggle),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
-            ("缓存管理", "\uE7F8", [CreateCard("内存与预读缓存", cacheSection.Element),
-                CreateCard("本地缩略图磁盘缓存", thumbSection.Element)]),
-            ("关于", "\uE946", [CreateAboutCard()]));
+            ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
+                CreateCard("内存与预读缓存", cacheSection.Element)]),
+            ("关于", "\uE946", [CreateAboutCard(icon), CreateShortcutsCard()]));
 
-        var dialog = new ContentDialog
-        {
-            XamlRoot = xamlRoot,
-            RequestedTheme = theme,
-            Title = "设置",
-            Content = layout,
-            PrimaryButtonText = "保存",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Primary,
-        };
-        dialog.Resources["ContentDialogMaxWidth"] = 760.0;
-        AttachSmoothDim(dialog, onDimChanged);
-
-        cacheSection.Start(dispatcher);
-        thumbSection.RefreshStats();
-        ContentDialogResult result;
+        bool save;
         try
         {
-            result = await dialog.ShowAsync();
+            cacheSection.Start(dispatcher);
+            thumbSection.RefreshStats();
+            save = await window.ShowModalAsync(layout);
         }
         finally
         {
             cacheSection.Stop();
         }
-        if (result != ContentDialogResult.Primary)
+        if (!save)
         {
             return null;
         }
@@ -177,14 +165,10 @@ internal static partial class SettingsDialog
 
     private const string XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
-    private static Grid CreateLayout(XamlRoot root, params (string Title, string Glyph, UIElement[] Cards)[] categories)
+    private static Grid CreateLayout(params (string Title, string Glyph, UIElement[] Cards)[] categories)
     {
-        var layout = new Grid
-        {
-            Width = Math.Clamp(root.Size.Width - 80, 360, 688),
-            Height = Math.Clamp(root.Size.Height - 148, 220, 510),
-        };
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.Width < 520 ? 132 : 168) });
+        var layout = new Grid();
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(168) });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
@@ -282,10 +266,10 @@ internal static partial class SettingsDialog
         return card;
     }
 
-    private static Border CreateAboutCard()
+    private static Border CreateAboutCard(BitmapImage? icon)
     {
         var identity = new Grid();
-        if (LoadAboutIcon() is BitmapImage icon)
+        if (icon is not null)
         {
             identity.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
             identity.ColumnSpacing = 14;
@@ -318,7 +302,76 @@ internal static partial class SettingsDialog
             });
     }
 
-    private static BitmapImage? LoadAboutIcon()
+    private static Border CreateShortcutsCard()
+    {
+        var keycapStyle = (Style)XamlReader.Load($$"""
+            <Style xmlns="{{XamlNamespace}}" TargetType="Border">
+                <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+                <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorDefaultBrush}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="5" />
+                <Setter Property="Padding" Value="7,3" />
+            </Style>
+            """);
+
+        return CreateCard("快捷键说明",
+            CreateShortcutGroup(keycapStyle, "看图与导航",
+                (["←", "→", "PageUp", "PageDown"], "上一张 / 下一张，长按连播"),
+                (["Home", "End"], "跳到第一张 / 最后一张"),
+                (["双击图片"], "切换适应窗口和 100% 原大"),
+                (["鼠标滚轮"], "以指针为中心缩放，可设为切图。Ctrl+滚轮始终缩放。"),
+                (["Backspace", "Esc"], "返回缩略图图库。Esc 优先关闭已展开的侧栏。"),
+                (["I"], "展开 / 收起右侧图片信息抽屉"),
+                (["Ctrl+B"], "展开 / 收起左侧目录树"),
+                (["Space", ",", "."], "暂停 / 继续动图，或退到上一帧 / 进到下一帧")),
+            CreateShortcutGroup(keycapStyle, "文件与操作",
+                (["Ctrl+O"], "打开图片"),
+                (["Ctrl+S"], "另存为"),
+                (["Ctrl+Shift+C"], "复制当前文件路径"),
+                (["E"], "进入二级编辑面板"),
+                (["Delete"], "删除至回收站，快速按两次可跳过确认"),
+                (["Ctrl+Z"], "撤回刚删除的图片"),
+                (["Ctrl+,"], "打开设置")),
+            CreateShortcutGroup(keycapStyle, "缩略图图库与编辑",
+                (["Ctrl+A", "Esc"], "图库：全选 / 取消选择"),
+                (["Enter"], "图库：打开焦点图片或第一张已选图片"),
+                (["F2"], "图库：重命名 / 批量重命名"),
+                (["Ctrl+滚轮"], "图库：调节缩略图卡片大小"),
+                (["Ctrl+Z", "Ctrl+Y"], "编辑：撤销 / 重做"),
+                (["Ctrl+S"], "编辑：保存编辑结果"),
+                (["V"], "编辑：切换到选择工具"),
+                (["长按 Space"], "编辑：按住对比原图"),
+                (["Esc"], "编辑：先取消批注选中或回到选择工具，再按可退出编辑")));
+    }
+
+    private static StackPanel CreateShortcutGroup(Style keycapStyle, string title, params (string[] Keys, string Description)[] shortcuts)
+    {
+        var group = new StackPanel { Spacing = 8 };
+        TextBlock heading = WrappedText(title);
+        heading.FontWeight = FontWeights.SemiBold;
+        AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
+        group.Children.Add(heading);
+        foreach (var (keys, description) in shortcuts)
+        {
+            var row = new Grid { ColumnSpacing = 10 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 200 });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+            foreach (string key in keys)
+            {
+                badges.Children.Add(new Border { Style = keycapStyle, Child = new TextBlock { Text = key, FontSize = 12 } });
+            }
+            row.Children.Add(badges);
+            TextBlock details = WrappedText(description);
+            details.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(details, 1);
+            row.Children.Add(details);
+            group.Children.Add(row);
+        }
+        return group;
+    }
+
+    private static BitmapImage? LoadAppIcon()
     {
         string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon-512.png");
         try
