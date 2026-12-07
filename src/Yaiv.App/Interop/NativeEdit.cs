@@ -151,6 +151,27 @@ internal static unsafe class NativeEdit
         return status;
     }
 
+    /// <summary>Resizes in linear float and writes atomically. Blocking: call off the UI thread.</summary>
+    public static int ExportResized(NativeImage source, string? sourcePath, string destPath, uint targetWidth,
+                                    uint targetHeight, ExportRequest request, DecodeCancellation? cancellation)
+    {
+        var options = new NativeExportOptions
+        {
+            StructSize = (uint)sizeof(NativeExportOptions),
+            Format = request.Format,
+            Hdr = request.Hdr ? 1 : 0,
+            Quality = Math.Clamp(request.Quality, 1, 100),
+            KeepExif = request.KeepExif ? 1 : 0,
+            GainmapDownscale = 0,
+            AllowOverwrite = request.AllowOverwrite ? 1 : 0,
+        };
+        int status = NativeMethods.EditExportResizedFile(source.RawHandle, sourcePath, destPath, targetWidth,
+                                                         targetHeight, in options,
+                                                         cancellation is null ? null : cancellation.FlagPointer);
+        GC.KeepAlive(source);
+        return status;
+    }
+
     /// <summary>Largest crop of the preset without transparent corners (canvas space).</summary>
     public static NormRect InscribedCrop(uint width, uint height, int rotateQuarter, float straightenDeg, CropAspect aspect)
     {

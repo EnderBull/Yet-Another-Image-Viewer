@@ -766,6 +766,41 @@ FloatImage DownscaleFloat(const FloatImage& src, std::uint32_t width, std::uint3
     return dst;
 }
 
+FloatImage ResizeFloat(const FloatImage& src, std::uint32_t width, std::uint32_t height,
+                       const CancellationToken& cancel) {
+    if (!src.Valid() || width == 0 || height == 0) {
+        return {};
+    }
+    if (width == src.width && height == src.height) {
+        return Copy(src);
+    }
+    if (width <= src.width && height <= src.height) {
+        return DownscaleFloat(src, width, height);
+    }
+    FloatImage dst = FloatImage::Create(width, height);
+    if (!dst.Valid()) {
+        return dst;
+    }
+    const double scaleX = static_cast<double>(src.width) / width;
+    const double scaleY = static_cast<double>(src.height) / height;
+    const double maxX = std::max(0.5, static_cast<double>(src.width) - 0.5);
+    const double maxY = std::max(0.5, static_cast<double>(src.height) - 0.5);
+    for (std::uint32_t y = 0; y < height; ++y) {
+        if ((y & 31u) == 0u && cancel.IsCancelled()) {
+            return {};
+        }
+        const double fy = std::clamp((y + 0.5) * scaleY, 0.5, maxY);
+        float* row = dst.Row(y);
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const double fx = std::clamp((x + 0.5) * scaleX, 0.5, maxX);
+            float premul[4] = {0, 0, 0, 0};
+            SamplePremul(src, fx, fy, ResampleFilter::Mitchell, premul);
+            StoreUnpremul(row + static_cast<std::size_t>(x) * 4u, premul);
+        }
+    }
+    return dst;
+}
+
 // ---- geometry -------------------------------------------------------------------------------
 
 FloatImage OrientFloat(const FloatImage& src, std::int32_t rotateQuarter, bool flipH, bool flipV) {

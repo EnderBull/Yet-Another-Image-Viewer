@@ -402,6 +402,13 @@ internal static class BatchRenameDialog
         dialog.Resources["ContentDialogMaxWidth"] = 900.0;
         dialog.Resources["ContentDialogMinWidth"] = 660.0;
         SettingsDialog.AttachSmoothDim(dialog, onDimChanged);
+        dialog.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_, e) =>
+        {
+            if (editor.IsEditingCapsule && !editor.IsPointerInsideInlineEdit(e.OriginalSource))
+            {
+                editor.CommitInlineEdit();
+            }
+        }), handledEventsToo: true);
 
         Brush? critical = TryBrush("SystemFillColorCriticalBrush");
         Brush? tertiary = TryBrush("TextFillColorTertiaryBrush");
@@ -654,6 +661,25 @@ internal static class BatchRenameDialog
         public FrameworkElement Element { get; }
 
         public string Template => RenameCapsule.Serialize(_tokens);
+
+        public bool IsEditingCapsule => _editingCapsuleIndex >= 0 && _inlineCapsuleBox is not null;
+
+        public bool IsPointerInsideInlineEdit(object? originalSource)
+        {
+            if (_inlineCapsuleBox is null || originalSource is not DependencyObject current)
+            {
+                return false;
+            }
+            while (current is not null)
+            {
+                if (ReferenceEquals(current, _inlineCapsuleBox))
+                {
+                    return true;
+                }
+                current = VisualTreeHelper.GetParent(current);
+            }
+            return false;
+        }
 
         public void FocusEnd()
         {

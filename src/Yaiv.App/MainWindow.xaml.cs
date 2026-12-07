@@ -192,6 +192,14 @@ public sealed partial class MainWindow : Window
             RequestFullIfNeeded();
         };
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
+        Viewer.RightTapped += (_, e) =>
+        {
+            if (_viewerMode && !_editing)
+            {
+                ShowViewerContextMenu(e.GetPosition(Viewer));
+                e.Handled = true;
+            }
+        };
         Viewer.SizeChanged += (_, _) =>
         {
             UpdateCacheViewport();
@@ -1336,6 +1344,22 @@ public sealed partial class MainWindow : Window
         if (!_viewerMode)
         {
             return;
+        }
+        if (ctrl && !repeat && !AnyDialogOpen)
+        {
+            bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (e.Key == VirtualKey.S && !shiftDown)
+            {
+                _ = SaveCurrentAsAsync();
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == VirtualKey.C && shiftDown)
+            {
+                CopyCurrentPathToClipboard();
+                e.Handled = true;
+                return;
+            }
         }
         switch (e.Key)
         {

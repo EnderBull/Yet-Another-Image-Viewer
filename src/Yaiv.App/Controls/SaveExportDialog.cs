@@ -48,7 +48,8 @@ internal static class SaveExportDialog
     private static bool IsLossy(ExportFormat f) => f is ExportFormat.Jpeg or ExportFormat.Webp or ExportFormat.Jxl or ExportFormat.Avif;
 
     public static async Task<SaveDialogResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, string sourcePath,
-                                                         bool sourceHdr, bool sourceAnimated, Action<bool>? onDimChanged)
+                                                         bool sourceHdr, bool sourceAnimated, Action<bool>? onDimChanged,
+                                                         bool allowOverwriteOption = true, string? title = null)
     {
         ExportFormat? keep = sourceAnimated ? null : NativeEdit.OverwriteFormat(sourcePath);
         bool overwritable = keep is not null && NativeEdit.IsOverwritable(sourcePath);
@@ -92,10 +93,10 @@ internal static class SaveExportDialog
         {
             XamlRoot = xamlRoot,
             RequestedTheme = theme,
-            Title = "保存编辑结果",
+            Title = title ?? "保存编辑结果",
             Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             PrimaryButtonText = "另存为…",
-            SecondaryButtonText = "覆盖原图",
+            SecondaryButtonText = allowOverwriteOption ? "覆盖原图" : string.Empty,
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
@@ -111,9 +112,16 @@ internal static class SaveExportDialog
             ExportFormat f = Selected();
             quality.Visibility = IsLossy(f) ? Visibility.Visible : Visibility.Collapsed;
             quality.Header = f is ExportFormat.Webp or ExportFormat.Jxl ? "质量（100 = 无损）" : "质量";
-            bool canOverwrite = overwritable && keep is ExportFormat k && NativeEdit.IsFormatSupported(k, hdr);
+            bool canOverwrite = allowOverwriteOption && overwritable && keep is ExportFormat k && NativeEdit.IsFormatSupported(k, hdr);
             dialog.IsSecondaryButtonEnabled = canOverwrite;
-            if (!overwritable)
+            if (!allowOverwriteOption)
+            {
+                note.Text = sourceAnimated
+                    ? "动图将导出当前帧为新文件，不会改动原文件。"
+                    : "将另存为新文件，原图保持不变。";
+                note.Foreground = Resource("TextFillColorSecondaryBrush") as Brush ?? note.Foreground;
+            }
+            else if (!overwritable)
             {
                 note.Text = sourceAnimated
                     ? "动图仅导出当前帧，原文件受保护，请使用“另存为…”导出。"

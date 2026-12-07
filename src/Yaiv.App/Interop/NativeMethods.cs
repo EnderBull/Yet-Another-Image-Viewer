@@ -870,6 +870,11 @@ internal static unsafe partial class NativeMethods
                                              int annotationCount, NativeEditPoint* points, int pointCount,
                                              in NativeExportOptions options, int* cancelFlag);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_export_resized_file", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int EditExportResizedFile(nint source, string? utf8SourcePath, string utf8DestPath,
+                                                    uint targetWidth, uint targetHeight,
+                                                    in NativeExportOptions options, int* cancelFlag);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_measure_text", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int EditMeasureText(string utf8Text, float fontPx, int includeBackground,
                                               float outlineWidthFraction, out NativeRectF outBounds);

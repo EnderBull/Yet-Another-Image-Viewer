@@ -65,6 +65,11 @@ FloatImage FloatFromFrame(const FrameBuffer& frame);
 // Area-average (premultiplied) resize to exactly width x height (<= source).
 FloatImage DownscaleFloat(const FloatImage& source, std::uint32_t width, std::uint32_t height);
 
+// General high-precision linear-float resize to any target width x height
+// (area-average when shrinking both axes, Mitchell-Netravali when upscaling).
+FloatImage ResizeFloat(const FloatImage& source, std::uint32_t width, std::uint32_t height,
+                       const CancellationToken& cancel = {});
+
 // ---- geometry -------------------------------------------------------------------------
 
 // Lossless quarter turn + mirrors (see edit_model.h for the order).

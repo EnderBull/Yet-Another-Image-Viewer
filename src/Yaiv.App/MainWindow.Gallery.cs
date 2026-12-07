@@ -7,8 +7,11 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
+using Windows.Storage;
+using Windows.Storage.Pickers;
 using WinRT.Interop;
 using Yaiv.App.Controls;
+using Yaiv.App.Editing;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
 using Yaiv.App.Settings;
@@ -663,7 +666,8 @@ public sealed partial class MainWindow
         menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position });
     }
 
-    private MenuFlyoutSubItem BuildTransferSubMenu(TransferKind kind)
+    private MenuFlyoutSubItem BuildTransferSubMenu(TransferKind kind, Action<TransferKind>? onPick = null,
+                                                   Action<TransferKind, string>? onDirect = null)
     {
         var sub = new MenuFlyoutSubItem
         {
@@ -671,7 +675,7 @@ public sealed partial class MainWindow
             Icon = new FontIcon { Glyph = kind == TransferKind.Copy ? "\uE8C8" : "\uE8DE" },
         };
         var pick = new MenuFlyoutItem { Text = "选择文件夹…", Icon = new FontIcon { Glyph = "\uE838" } };
-        pick.Click += (_, _) => PickAndTransfer(kind);
+        pick.Click += (_, _) => (onPick ?? PickAndTransfer)(kind);
         sub.Items.Add(pick);
         List<string> recent = AppConfig.Gallery.RecentTransferFolders;
         if (recent.Count > 0)
@@ -687,11 +691,266 @@ public sealed partial class MainWindow
                 };
                 ToolTipService.SetToolTip(item, folder);
                 string target = folder;
-                item.Click += (_, _) => TransferSelection(kind, target);
+                item.Click += (_, _) => (onDirect ?? TransferSelection)(kind, target);
                 sub.Items.Add(item);
             }
         }
         return sub;
+    }
+
+    // ================================================================== viewer context menu (Phase 6.2)
+
+    private void ShowViewerContextMenu(Point position)
+    {
+        if (!_viewerMode || _editing || _editorStarting || AnyDialogOpen || _currentPath is null || !Viewer.HasImage)
+        {
+            return;
+        }
+        string currentPath = _currentPath;
+        var menu = new MenuFlyout();
+
+        void PickForCurrent(TransferKind kind) => PickAndTransferFiles(kind, new IReadOnlyList<string>[] { new[] { currentPath } });
+        void DirectForCurrent(TransferKind kind, string folder) => StartTransfer(kind, new IReadOnlyList<string>[] { new[] { currentPath } }, folder, remember: true);
+
+        menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
+        menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var edit = new MenuFlyoutItem
+        {
+            Text = "编辑",
+            Icon = new FontIcon { Glyph = "\uE70F" },
+            KeyboardAcceleratorTextOverride = "E",
+        };
+        edit.Click += (_, _) => _ = EnterEditorAsync();
+        menu.Items.Add(edit);
+
+        var saveAs = new MenuFlyoutItem
+        {
+            Text = "另存为…",
+            Icon = new FontIcon { Glyph = "\uE792" },
+            KeyboardAcceleratorTextOverride = "Ctrl+S",
+        };
+        saveAs.Click += (_, _) => _ = SaveCurrentAsAsync();
+        menu.Items.Add(saveAs);
+
+        var resize = new MenuFlyoutItem
+        {
+            Text = "调整图像大小…",
+            Icon = new FontIcon { Glyph = "\uE740" },
+        };
+        resize.Click += (_, _) => _ = ResizeCurrentImageAsync();
+        menu.Items.Add(resize);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var delete = new MenuFlyoutItem
+        {
+            Text = "删除…",
+            Icon = new FontIcon { Glyph = "\uE74D" },
+            KeyboardAcceleratorTextOverride = "Delete",
+        };
+        delete.Click += (_, _) => RequestDelete();
+        menu.Items.Add(delete);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var copyPath = new MenuFlyoutItem
+        {
+            Text = "复制路径",
+            Icon = new FontIcon { Glyph = "\uE8C8" },
+            KeyboardAcceleratorTextOverride = "Ctrl+Shift+C",
+        };
+        copyPath.Click += (_, _) => CopyCurrentPathToClipboard();
+        menu.Items.Add(copyPath);
+
+        menu.ShowAt(Viewer, new FlyoutShowOptions { Position = position });
+    }
+
+    private void PickAndTransferFiles(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups)
+    {
+        if (groups.Count == 0 || AnyDialogOpen)
+        {
+            return;
+        }
+        string? initial = AppConfig.Gallery.LastTransferDirectory;
+        if (string.IsNullOrEmpty(initial) || !Directory.Exists(initial))
+        {
+            initial = _list?.Directory;
+        }
+        string? folder = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this),
+                                                  kind == TransferKind.Copy ? "复制到文件夹" : "移动到文件夹", initial);
+        if (string.IsNullOrEmpty(folder))
+        {
+            return;
+        }
+        StartTransfer(kind, groups, folder, remember: true);
+    }
+
+    private void CopyCurrentPathToClipboard()
+    {
+        if (string.IsNullOrEmpty(_currentPath))
+        {
+            return;
+        }
+        var package = new DataPackage();
+        package.SetText(_currentPath);
+        Clipboard.SetContent(package);
+        ShowHint("已复制路径");
+    }
+
+    private async Task<NativeImage?> DecodeCurrentFullForExportAsync(string path)
+    {
+        if (_animation is not null)
+        {
+            return _animation.RenderFrame();
+        }
+        NativeDecodeFlags flags = _imageIsFits && _fitsLinear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
+        (int status, NativeImage? image) = await Task.Run(() =>
+        {
+            int st = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null, out NativeImage? img,
+                                        preferEmbeddedPreview: false, decodeFlags: flags);
+            return (st, img);
+        });
+        if (status != NativeStatus.Ok || image is null)
+        {
+            image?.Dispose();
+            ShowHint($"无法读取原图：{DescribeStatus(status)}");
+            return null;
+        }
+        return image;
+    }
+
+    private async Task<string?> PickExportDestinationAsync(string suggestedStem, ExportFormat format)
+    {
+        string ext = NativeEdit.Extension(format);
+        var picker = new FileSavePicker
+        {
+            SuggestedStartLocation = PickerLocationId.PicturesLibrary,
+            SuggestedFileName = suggestedStem,
+            DefaultFileExtension = ext,
+        };
+        picker.FileTypeChoices.Add(format.ToString().ToUpperInvariant(), new List<string> { ext });
+        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
+        StorageFile? file = await picker.PickSaveFileAsync();
+        return file?.Path;
+    }
+
+    private async Task SaveCurrentAsAsync()
+    {
+        if (!_viewerMode || _editing || _editorStarting || AnyDialogOpen || _currentPath is null || !Viewer.HasImage)
+        {
+            return;
+        }
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (root is null)
+        {
+            return;
+        }
+        string path = _currentPath;
+        bool isHdr = Viewer.ImageIsHdr;
+        bool isAnimated = _animation is not null;
+        SaveDialogResult? choice;
+        _galleryDialogOpen = true;
+        try
+        {
+            choice = await SaveExportDialog.ShowAsync(root, RootGrid.ActualTheme, path, isHdr, isAnimated,
+                                                      active => ModalScrim.Opacity = active ? 1.0 : 0.0,
+                                                      allowOverwriteOption: false, title: "另存为");
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+            ModalScrim.Opacity = 0.0;
+        }
+        if (choice is null)
+        {
+            return;
+        }
+        string stem = Path.GetFileNameWithoutExtension(path);
+        string? dest = await PickExportDestinationAsync(stem, choice.Format);
+        if (string.IsNullOrEmpty(dest))
+        {
+            return;
+        }
+        ShowHint("正在保存…");
+        using NativeImage? full = await DecodeCurrentFullForExportAsync(path);
+        if (full is null)
+        {
+            return;
+        }
+        var request = new ExportRequest(choice.Format, choice.Hdr, choice.Quality, choice.KeepExif, AllowOverwrite: true);
+        int status = await Task.Run(() => NativeEdit.Export(full, path, dest, EditState.Identity, request, null));
+        if (status != NativeStatus.Ok)
+        {
+            ShowHint($"保存失败：{DescribeStatus(status)}");
+            return;
+        }
+        ShowHint($"已另存为：{Path.GetFileName(dest)}");
+        if (_list?.Directory is string dir &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dest) ?? string.Empty),
+                          Path.TrimEndingDirectorySeparator(dir), StringComparison.OrdinalIgnoreCase))
+        {
+            await ReloadFolderAsync(focusPath: _currentPath);
+        }
+    }
+
+    private async Task ResizeCurrentImageAsync()
+    {
+        if (!_viewerMode || _editing || _editorStarting || AnyDialogOpen || _currentPath is null || !Viewer.HasImage)
+        {
+            return;
+        }
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (root is null)
+        {
+            return;
+        }
+        string path = _currentPath;
+        uint srcW = (uint)Math.Max(1, Math.Round(Viewer.SourceWidth));
+        uint srcH = (uint)Math.Max(1, Math.Round(Viewer.SourceHeight));
+        bool isHdr = Viewer.ImageIsHdr;
+        ResizeDialogResult? choice;
+        _galleryDialogOpen = true;
+        try
+        {
+            choice = await ResizeImageDialog.ShowAsync(root, RootGrid.ActualTheme, path, srcW, srcH, isHdr,
+                                                       active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+            ModalScrim.Opacity = 0.0;
+        }
+        if (choice is null)
+        {
+            return;
+        }
+        string stem = string.Create(CultureInfo.InvariantCulture,
+            $"{Path.GetFileNameWithoutExtension(path)}_{choice.Width}x{choice.Height}");
+        string? dest = await PickExportDestinationAsync(stem, choice.Format);
+        if (string.IsNullOrEmpty(dest))
+        {
+            return;
+        }
+        ShowHint("正在调整大小并保存…");
+        using NativeImage? full = await DecodeCurrentFullForExportAsync(path);
+        if (full is null)
+        {
+            return;
+        }
+        var request = new ExportRequest(choice.Format, choice.Hdr, choice.Quality, choice.KeepExif, AllowOverwrite: true);
+        int status = await Task.Run(() => NativeEdit.ExportResized(full, path, dest, choice.Width, choice.Height, request, null));
+        if (status != NativeStatus.Ok)
+        {
+            ShowHint($"保存失败：{DescribeStatus(status)}");
+            return;
+        }
+        ShowHint(string.Create(CultureInfo.InvariantCulture, $"已保存（{choice.Width} × {choice.Height}）：{Path.GetFileName(dest)}"));
+        if (_list?.Directory is string dir &&
+            string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dest) ?? string.Empty),
+                          Path.TrimEndingDirectorySeparator(dir), StringComparison.OrdinalIgnoreCase))
+        {
+            await ReloadFolderAsync(focusPath: _currentPath);
+        }
     }
 
     private void OnGalleryAction(GalleryAction action)

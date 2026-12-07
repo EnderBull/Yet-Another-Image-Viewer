@@ -792,6 +792,12 @@ YAIV_API yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, c
                                                      int32_t annotation_count, const yaiv_edit_point* points,
                                                      int32_t point_count, const yaiv_export_options* options,
                                                      int32_t* cancel_flag);
+/* Resizes `source` in linear float (preserving HDR when requested) to exact
+ * target_width x target_height (1..16384) and writes atomically to utf8_dest_path. */
+YAIV_API yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, const char* utf8_source_path,
+                                                             const char* utf8_dest_path, uint32_t target_width,
+                                                             uint32_t target_height, const yaiv_export_options* options,
+                                                             int32_t* cancel_flag);
 /* Measures the tight rendered pixel bounds of a text annotation relative to
  * its top-left anchor, using the exact same DirectWrite rasteriser that draws
  * it. include_background non-zero expands to the rounded background card;

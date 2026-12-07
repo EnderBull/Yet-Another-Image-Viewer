@@ -432,6 +432,105 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
     }
 }
 
+yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, const char* utf8SourcePath,
+                                                    const char* utf8DestPath, uint32_t targetWidth,
+                                                    uint32_t targetHeight, const yaiv_export_options* options,
+                                                    int32_t* cancelFlag) {
+    if (source == nullptr || !source->image || !source->image->frame.Valid() || utf8DestPath == nullptr ||
+        *utf8DestPath == '\0' || targetWidth == 0 || targetHeight == 0 || targetWidth > 16384u ||
+        targetHeight > 16384u || options == nullptr || options->struct_size < sizeof(yaiv_export_options) ||
+        !core::IsValidExportFormat(options->format)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        const core::DecodedImage& src = *source->image;
+        const bool hdrContent = IsHdrSource(src);
+        const auto format = static_cast<core::ExportFormat>(options->format);
+        const bool hdr = options->hdr != 0 && hdrContent;
+        if (!edit::ExportFormatAvailable(format, hdr)) {
+            return YAIV_E_UNSUPPORTED;
+        }
+        const bool allowOverwrite = options->allow_overwrite != 0;
+        const bool destExists = [&] {
+            std::error_code ec;
+            return std::filesystem::exists(core::PathFromUtf8(utf8DestPath), ec);
+        }();
+        if (utf8SourcePath != nullptr && *utf8SourcePath != '\0' &&
+            core::PathsReferToSameFile(utf8SourcePath, utf8DestPath)) {
+            const std::optional<core::ExportFormat> keep = core::OverwriteFormatForPath(utf8SourcePath);
+            if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite) {
+                return YAIV_E_PROTECTED_SOURCE;
+            }
+            if (*keep != format) {
+                return YAIV_E_INVALID_ARG;
+            }
+        }
+        if (destExists) {
+            if (!core::IsOverwritablePath(utf8DestPath)) {
+                return YAIV_E_PROTECTED_SOURCE;
+            }
+            if (!allowOverwrite) {
+                return YAIV_E_FILE_EXISTS;
+            }
+        }
+        const core::CancellationToken cancel(cancelFlag);
+        const core::FloatImage full = core::FloatFromFrame(src.frame);
+        if (!full.Valid()) {
+            return YAIV_E_OUT_OF_MEMORY;
+        }
+        if (cancel.IsCancelled()) {
+            return YAIV_E_CANCELLED;
+        }
+        core::FloatImage resized = core::ResizeFloat(full, targetWidth, targetHeight, cancel);
+        if (cancel.IsCancelled()) {
+            return YAIV_E_CANCELLED;
+        }
+        if (!resized.Valid()) {
+            return YAIV_E_OUT_OF_MEMORY;
+        }
+        edit::ExportJob job;
+        job.format = format;
+        job.hdr = hdr;
+        job.hdrContent = hdrContent;
+        job.quality = options->quality <= 0 ? 90 : std::clamp(options->quality, 1, 100);
+        job.gainmapDownscale = options->gainmap_downscale <= 0 ? 2u : static_cast<std::uint32_t>(options->gainmap_downscale);
+        job.image = &resized;
+        if (options->keep_exif != 0) {
+            const std::vector<std::uint8_t> bytes = ReadForExif(utf8SourcePath);
+            if (!bytes.empty()) {
+                job.exif = core::PrepareExifForExport(bytes.data(), bytes.size(), resized.width, resized.height);
+            }
+        }
+        if (cancel.IsCancelled()) {
+            return YAIV_E_CANCELLED;
+        }
+        const edit::EncodeOutcome encoded = edit::EncodeExport(job);
+        switch (encoded.status) {
+            case edit::EncodeStatus::Ok: break;
+            case edit::EncodeStatus::Unsupported: return YAIV_E_UNSUPPORTED;
+            case edit::EncodeStatus::OutOfMemory: return YAIV_E_OUT_OF_MEMORY;
+            case edit::EncodeStatus::Failed: return YAIV_E_FAILED;
+        }
+        if (cancel.IsCancelled()) {
+            return YAIV_E_CANCELLED;
+        }
+        const edit::WriteResult written =
+            edit::WriteFileAtomic(utf8DestPath, encoded.bytes.data(), encoded.bytes.size(), allowOverwrite);
+        switch (written.status) {
+            case edit::WriteStatus::Ok: return YAIV_OK;
+            case edit::WriteStatus::InvalidArgument: return YAIV_E_INVALID_ARG;
+            case edit::WriteStatus::NotFound: return YAIV_E_NOT_FOUND;
+            case edit::WriteStatus::Exists: return YAIV_E_FILE_EXISTS;
+            case edit::WriteStatus::IoError: return YAIV_E_IO;
+        }
+        return YAIV_E_FAILED;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
 yaiv_status YAIV_CALL yaiv_edit_measure_text(const char* utf8Text, float fontPx, int32_t includeBackground,
                                              float outlineWidthFraction, yaiv_rect_f* outBounds) {
     if (outBounds == nullptr) {
