@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
 using System.Text;
+using Microsoft.UI;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
@@ -46,23 +47,38 @@ internal sealed class RenameCapsule
 
     public bool IsLiteral => Kind == CapsuleKind.Literal;
 
-    public bool HasParameters => Kind is CapsuleKind.Sequence or CapsuleKind.Date or CapsuleKind.Time or
-        CapsuleKind.Resolution or CapsuleKind.Camera;
+    /// <summary>Concise variable syntax shown with bold high contrast in capsules, e.g. "{seq: 3}".</summary>
+    public string DisplaySyntax => Kind switch
+    {
+        CapsuleKind.OriginalName => "{name}",
+        CapsuleKind.Sequence => Start == 1 && Step == 1
+            ? string.Create(CultureInfo.InvariantCulture, $"{{seq: {Math.Clamp(Digits, 1, 6)}}}")
+            : string.Create(CultureInfo.InvariantCulture, $"{{seq: {Math.Clamp(Digits, 1, 6)}, start={Start}, step={Step}}}"),
+        CapsuleKind.Date => DateFormat == 0 && !ModifiedOnly
+            ? "{date}"
+            : $"{{date: {DateFormats[Math.Clamp(DateFormat, 0, 3)]}{(ModifiedOnly ? ", modified" : string.Empty)}}}",
+        CapsuleKind.Time => TimeFormat == 0 && !ModifiedOnly
+            ? "{time}"
+            : $"{{time: {TimeFormats[Math.Clamp(TimeFormat, 0, 1)]}{(ModifiedOnly ? ", modified" : string.Empty)}}}",
+        CapsuleKind.Camera => string.IsNullOrEmpty(Text) ? "{camera}" : $"{{camera: {Text}}}",
+        CapsuleKind.Resolution => Separator == 0 ? "{res}" : $"{{res: {Separators[Math.Clamp(Separator, 0, 2)]}}}",
+        CapsuleKind.Folder => "{folder}",
+        CapsuleKind.Format => "{format}",
+        _ => Text,
+    };
 
-    /// <summary>Chip caption, e.g. "补零序号: 3位" / "拍摄日期: YYYY-MM-DD".</summary>
-    public string Label => Kind switch
+    /// <summary>Short Chinese meaning shown with lighter weight and lower contrast.</summary>
+    public string Meaning => Kind switch
     {
         CapsuleKind.OriginalName => "原文件名",
-        CapsuleKind.Sequence => Start == 1 && Step == 1
-            ? string.Create(CultureInfo.InvariantCulture, $"补零序号: {Digits}位")
-            : string.Create(CultureInfo.InvariantCulture, $"补零序号: {Digits}位 从{Start} 步长{Step}"),
-        CapsuleKind.Date => $"{(ModifiedOnly ? "修改日期" : "拍摄日期")}: {DateFormats[Math.Clamp(DateFormat, 0, 3)]}",
-        CapsuleKind.Time => $"{(ModifiedOnly ? "修改时间" : "拍摄时间")}: {TimeFormats[Math.Clamp(TimeFormat, 0, 1)]}",
-        CapsuleKind.Camera => string.IsNullOrEmpty(Text) ? "相机型号" : $"相机型号（无则 {Text}）",
-        CapsuleKind.Resolution => $"分辨率: 宽{Separators[Math.Clamp(Separator, 0, 2)]}高",
+        CapsuleKind.Sequence => "补零序号",
+        CapsuleKind.Date => "拍摄日期",
+        CapsuleKind.Time => "拍摄时间",
+        CapsuleKind.Camera => "相机型号",
+        CapsuleKind.Resolution => "分辨率",
         CapsuleKind.Folder => "文件夹名",
         CapsuleKind.Format => "原格式名",
-        _ => Text,
+        _ => string.Empty,
     };
 
     public string Serialize() => Kind switch
@@ -90,7 +106,22 @@ internal sealed class RenameCapsule
         return sb.ToString();
     }
 
-    /// <summary>Parses the canonical template written by <see cref="Serialize(IEnumerable{RenameCapsule})"/>.</summary>
+    /// <summary>Parses a single user-edited capsule expression such as "{seq: 4}" or "seq: 4".</summary>
+    public static RenameCapsule? ParseSingle(string raw)
+    {
+        string trimmed = raw.Trim();
+        if (trimmed.Length == 0)
+        {
+            return null;
+        }
+        if (trimmed.StartsWith('{') && trimmed.EndsWith('}') && trimmed.Length >= 3)
+        {
+            return ParseCapsule(trimmed[1..^1]);
+        }
+        return ParseCapsule(trimmed);
+    }
+
+    /// <summary>Parses the canonical or user-typed template string into alternating literal/capsule tokens.</summary>
     public static List<RenameCapsule> Parse(string template)
     {
         var result = new List<RenameCapsule>();
@@ -144,8 +175,10 @@ internal sealed class RenameCapsule
     private static RenameCapsule? ParseCapsule(string body)
     {
         int colon = body.IndexOf(':');
-        string name = (colon < 0 ? body : body[..colon]).Trim();
-        string[] parameters = colon < 0 ? Array.Empty<string>() : body[(colon + 1)..].Split(',', StringSplitOptions.TrimEntries);
+        string name = (colon < 0 ? body : body[..colon]).Trim().ToLowerInvariant();
+        string[] parameters = colon < 0
+            ? Array.Empty<string>()
+            : body[(colon + 1)..].Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
         RenameCapsule? c = name switch
         {
             "name" => new RenameCapsule { Kind = CapsuleKind.OriginalName },
@@ -165,8 +198,8 @@ internal sealed class RenameCapsule
         foreach (string p in parameters)
         {
             int eq = p.IndexOf('=');
-            string key = eq < 0 ? string.Empty : p[..eq].Trim();
-            string value = eq < 0 ? p : p[(eq + 1)..].Trim();
+            string key = eq < 0 ? string.Empty : p[..eq].Trim().ToLowerInvariant();
+            string value = eq < 0 ? p.Trim() : p[(eq + 1)..].Trim();
             switch (c.Kind)
             {
                 case CapsuleKind.Sequence when key is "" or "digits" && int.TryParse(value, out int d):
@@ -178,13 +211,14 @@ internal sealed class RenameCapsule
                 case CapsuleKind.Sequence when key == "step" && long.TryParse(value, out long st):
                     c.Step = st;
                     break;
-                case CapsuleKind.Date or CapsuleKind.Time when value is "exif" or "modified":
-                    c.ModifiedOnly = value == "modified";
+                case CapsuleKind.Date or CapsuleKind.Time when value.Equals("exif", StringComparison.OrdinalIgnoreCase) ||
+                                                               value.Equals("modified", StringComparison.OrdinalIgnoreCase):
+                    c.ModifiedOnly = value.Equals("modified", StringComparison.OrdinalIgnoreCase);
                     break;
-                case CapsuleKind.Date when Array.IndexOf(DateFormats, value) is int df and >= 0:
+                case CapsuleKind.Date when Array.FindIndex(DateFormats, f => f.Equals(value, StringComparison.OrdinalIgnoreCase)) is int df and >= 0:
                     c.DateFormat = df;
                     break;
-                case CapsuleKind.Time when Array.IndexOf(TimeFormats, value) is int tf and >= 0:
+                case CapsuleKind.Time when Array.FindIndex(TimeFormats, f => f.Equals(value, StringComparison.OrdinalIgnoreCase)) is int tf and >= 0:
                     c.TimeFormat = tf;
                     break;
                 case CapsuleKind.Resolution when Array.IndexOf(Separators, value) is int sep and >= 0:
@@ -206,19 +240,10 @@ internal sealed class RenameCapsule
 internal sealed record BatchRenameOutcome(int RenamedFiles, string Template);
 
 /// <summary>
-/// Phase 6 (decision Q21): variable-capsule batch rename panel (single or multiple cards;
-/// RAW+JPG pairs rename both files to the same new stem).
-/// <list type="bullet">
-/// <item>Capsule buttons with plain Chinese explanations insert a variable at the caret.</item>
-/// <item>The template box mixes editable text runs and capsule chips; every chip has an "×"
-/// (Backspace / Delete next to it work too) and the configurable ones open an inline flyout
-/// (zero padding 1-6 / start / step of {seq}, date / time format and source, resolution
-/// separator, camera fallback) — the chip text and the preview update live.</item>
-/// <item>A virtualised before → after preview marks conflicts (red) and unchanged names
-/// (grey); the rename button stays disabled while any conflict exists. Renaming is the native
-/// two-phase collision-proof operation with rollback.</item>
-/// </list>
-/// Windows-only UI: statically written, to be compiled and verified on Windows 11.
+/// Phase 6 / 6.1 (decision Q21): variable-capsule batch rename panel.
+/// Palette and template capsules show the variable name in bold high contrast and its Chinese
+/// meaning in lighter low contrast; the template box uses native WinUI 3 TextBox styling;
+/// double-clicking a capsule edits its variable expression directly inline without popups.
 /// </summary>
 internal static class BatchRenameDialog
 {
@@ -233,18 +258,18 @@ internal static class BatchRenameDialog
         "<TextBlock Grid.Column=\"3\" FontSize=\"11\" VerticalAlignment=\"Center\" Opacity=\"0.8\"/>" +
         "</Grid></DataTemplate>";
 
-    private sealed record CapsuleButtonSpec(CapsuleKind Kind, string Title, string Tip);
+    private sealed record CapsuleButtonSpec(CapsuleKind Kind, string VarName, string Meaning, string Tip);
 
     private static readonly CapsuleButtonSpec[] Buttons =
     {
-        new(CapsuleKind.OriginalName, "原文件名", "照片原来的名字（不含扩展名），例如 DSC0042"),
-        new(CapsuleKind.Sequence, "补零序号", "按当前顺序编号，可设置补零位数（如 001）、起始值与步长"),
-        new(CapsuleKind.Date, "拍摄日期", "优先使用 EXIF 拍摄日期，没有时用文件修改日期；格式可改"),
-        new(CapsuleKind.Time, "拍摄时间", "优先使用 EXIF 拍摄时间，没有时用文件修改时间；格式可改"),
-        new(CapsuleKind.Camera, "相机型号", "EXIF 中的相机型号，例如 ILCE-7M4；没有时可填替代文字"),
-        new(CapsuleKind.Resolution, "分辨率", "照片宽高，例如 6000x4000（已加载缩略图的照片）"),
-        new(CapsuleKind.Folder, "文件夹名", "照片所在文件夹的名字"),
-        new(CapsuleKind.Format, "原格式名", "大写格式名，例如 ARW、JPG"),
+        new(CapsuleKind.OriginalName, "{name}", "原文件名", "照片原来的名字（不含扩展名），例如 DSC0042"),
+        new(CapsuleKind.Sequence, "{seq: 3}", "补零序号", "自动补零递增编号（双击模板中胶囊可直接修改位数，如 {seq: 4}）"),
+        new(CapsuleKind.Date, "{date}", "拍摄日期", "默认 YYYY-MM-DD，优先取 EXIF 拍摄日期，无则取修改日期"),
+        new(CapsuleKind.Time, "{time}", "拍摄时间", "默认 HH-mm-ss，优先取 EXIF 拍摄时间，无则取修改时间"),
+        new(CapsuleKind.Camera, "{camera}", "相机型号", "EXIF 中的相机型号，例如 ILCE-7M4"),
+        new(CapsuleKind.Resolution, "{res}", "分辨率", "照片宽高，例如 6000x4000（已加载缩略图的照片）"),
+        new(CapsuleKind.Folder, "{folder}", "文件夹名", "照片所在文件夹的名称"),
+        new(CapsuleKind.Format, "{format}", "原格式名", "大写格式名，例如 ARW、JPG"),
     };
 
     public static async Task<BatchRenameOutcome?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme,
@@ -268,13 +293,16 @@ internal static class BatchRenameDialog
         root.Children.Add(new TextBlock
         {
             Text = inputs.Count == 1
-                ? "点击下方胶囊插入变量，也可以直接输入文字。点击胶囊可调整参数。"
-                : string.Create(CultureInfo.CurrentCulture, $"共 {inputs.Count} 项。点击下方胶囊插入变量，也可以直接输入文字；点击胶囊可调整参数。"),
+                ? "点击下方胶囊插入变量，也可直接输入文字；双击模板中的胶囊可直接修改变量名（如 {seq: 4}）。"
+                : string.Create(CultureInfo.CurrentCulture, $"共 {inputs.Count} 项。点击下方胶囊插入变量，也可直接输入文字；双击模板中的胶囊可直接修改变量名（如 {{seq: 4}}）。"),
             TextWrapping = TextWrapping.Wrap,
             Opacity = 0.8,
         });
 
-        var buttonGrid = new Grid { ColumnSpacing = 6, RowSpacing = 6 };
+        Brush? primaryText = TryBrush("TextFillColorPrimaryBrush");
+        Brush? secondaryText = TryBrush("TextFillColorSecondaryBrush");
+
+        var buttonGrid = new Grid { ColumnSpacing = 8, RowSpacing = 8 };
         for (int c = 0; c < 4; c++)
         {
             buttonGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -284,15 +312,46 @@ internal static class BatchRenameDialog
         for (int i = 0; i < Buttons.Length; i++)
         {
             CapsuleButtonSpec spec = Buttons[i];
+            var varLabel = new TextBlock
+            {
+                Text = spec.VarName,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 13,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            if (primaryText is not null)
+            {
+                varLabel.Foreground = primaryText;
+            }
+            var meaningLabel = new TextBlock
+            {
+                Text = spec.Meaning,
+                FontWeight = FontWeights.Normal,
+                FontSize = 11,
+                Opacity = 0.72,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            };
+            if (secondaryText is not null)
+            {
+                meaningLabel.Foreground = secondaryText;
+            }
+            var content = new StackPanel
+            {
+                Spacing = 1,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children = { varLabel, meaningLabel },
+            };
             var b = new Button
             {
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Content = new TextBlock { Text = "+ " + spec.Title, TextTrimming = TextTrimming.CharacterEllipsis },
-                CornerRadius = new CornerRadius(14),
-                Padding = new Thickness(10, 4, 10, 5),
+                Content = content,
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(10, 6, 10, 6),
             };
             ToolTipService.SetToolTip(b, spec.Tip);
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, "插入" + spec.Title);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(b, $"插入 {spec.VarName} {spec.Meaning}");
             b.Click += (_, _) => editor.Insert(spec.Kind);
             Grid.SetColumn(b, i % 4);
             Grid.SetRow(b, i / 4);
@@ -308,7 +367,7 @@ internal static class BatchRenameDialog
 
         var preview = new ListView
         {
-            Height = 260,
+            Height = 250,
             SelectionMode = ListViewSelectionMode.None,
             IsItemClickEnabled = false,
             ItemTemplate = (DataTemplate)XamlReader.Load(RowTemplateXaml),
@@ -341,13 +400,12 @@ internal static class BatchRenameDialog
             IsPrimaryButtonEnabled = false,
         };
         dialog.Resources["ContentDialogMaxWidth"] = 900.0;
-        dialog.Resources["ContentDialogMinWidth"] = 640.0;
+        dialog.Resources["ContentDialogMinWidth"] = 660.0;
         SettingsDialog.AttachSmoothDim(dialog, onDimChanged);
 
         Brush? critical = TryBrush("SystemFillColorCriticalBrush");
         Brush? tertiary = TryBrush("TextFillColorTertiaryBrush");
 
-        // ---- preview (virtualised: rows are filled on demand from the native plan)
         preview.ContainerContentChanging += (_, args) =>
         {
             if (args.InRecycleQueue || session is null || args.ItemContainer.ContentTemplateRoot is not Grid row)
@@ -423,7 +481,7 @@ internal static class BatchRenameDialog
                 summary.Text = string.Create(CultureInfo.CurrentCulture, $"将重命名 {okCount} 项，扩展名自动保留");
             }
             dialog.IsPrimaryButtonEnabled = templateValid && conflictCount == 0 && okCount > 0;
-            preview.ItemsSource = null;  // refill every realised row
+            preview.ItemsSource = null;
             preview.ItemsSource = Enumerable.Range(0, inputs.Count).ToList();
         }
 
@@ -436,6 +494,7 @@ internal static class BatchRenameDialog
 
         dialog.PrimaryButtonClick += async (_, args) =>
         {
+            editor.CommitInlineEdit();
             if (session is null)
             {
                 args.Cancel = true;
@@ -510,16 +569,22 @@ internal static class BatchRenameDialog
         Application.Current.Resources.TryGetValue(key, out object? value) ? value as Brush : null;
 
     /// <summary>
-    /// Template box: alternating editable text runs and capsule chips (text, chip, text, …).
-    /// Insertion happens at the caret of the last focused text run.
+    /// Native WinUI 3 TextBox-styled template input bar mixing seamless literal text runs and
+    /// variable capsules. Double-clicking any capsule edits its variable expression inline.
     /// </summary>
     private sealed class CapsuleEditor
     {
         private readonly List<RenameCapsule> _tokens;
-        private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        private readonly StackPanel _row = new() { Orientation = Orientation.Horizontal, Spacing = 3, VerticalAlignment = VerticalAlignment.Center };
         private readonly List<TextBox> _boxes = new();
+        private readonly Border _outerBorder;
+        private readonly Border _focusBar;
         private int _caretToken;
         private int _caretOffset;
+        private int _editingCapsuleIndex = -1;
+        private TextBox? _inlineCapsuleBox;
+        private bool _focused;
+        private bool _pointerOver;
 
         public CapsuleEditor(string? template)
         {
@@ -529,23 +594,58 @@ internal static class BatchRenameDialog
             Normalize();
             _caretToken = _tokens.Count - 1;
             _caretOffset = _tokens[^1].Text.Length;
-            Element = new Border
+
+            var scroller = new ScrollViewer
             {
-                MinHeight = 44,
-                Padding = new Thickness(6, 4, 6, 4),
-                CornerRadius = new CornerRadius(6),
-                BorderThickness = new Thickness(1),
-                BorderBrush = TryBrush("ControlStrongStrokeColorDefaultBrush"),
-                Background = TryBrush("ControlFillColorDefaultBrush"),
-                Child = new ScrollViewer
-                {
-                    Content = _row,
-                    HorizontalScrollMode = ScrollMode.Auto,
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    VerticalScrollMode = ScrollMode.Disabled,
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                },
+                Content = _row,
+                HorizontalScrollMode = ScrollMode.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollMode = ScrollMode.Disabled,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Padding = new Thickness(8, 5, 8, 6),
+                MinHeight = 40,
             };
+
+            _focusBar = new Border
+            {
+                Height = 1,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                IsHitTestVisible = false,
+                Background = TryBrush("ControlStrongStrokeColorDefaultBrush"),
+            };
+
+            var hostGrid = new Grid();
+            hostGrid.Children.Add(scroller);
+            hostGrid.Children.Add(_focusBar);
+
+            _outerBorder = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                BorderThickness = new Thickness(1),
+                BorderBrush = TryBrush("ControlStrokeColorDefaultBrush"),
+                Background = TryBrush("TextControlBackground") ?? TryBrush("ControlFillColorDefaultBrush"),
+                Child = hostGrid,
+            };
+            _outerBorder.PointerEntered += (_, _) =>
+            {
+                _pointerOver = true;
+                UpdateChrome();
+            };
+            _outerBorder.PointerExited += (_, _) =>
+            {
+                _pointerOver = false;
+                UpdateChrome();
+            };
+            _outerBorder.PointerPressed += (_, e) =>
+            {
+                if (ReferenceEquals(e.OriginalSource, _outerBorder) || ReferenceEquals(e.OriginalSource, scroller))
+                {
+                    FocusEnd();
+                }
+            };
+
+            Element = _outerBorder;
             Rebuild(focusToken: -1, focusOffset: 0);
         }
 
@@ -557,6 +657,7 @@ internal static class BatchRenameDialog
 
         public void FocusEnd()
         {
+            CommitInlineEdit();
             if (_boxes.Count > 0)
             {
                 TextBox last = _boxes[^1];
@@ -567,6 +668,7 @@ internal static class BatchRenameDialog
 
         public void Insert(CapsuleKind kind)
         {
+            CommitInlineEdit();
             int at = Math.Clamp(_caretToken, 0, _tokens.Count - 1);
             if (!_tokens[at].IsLiteral)
             {
@@ -584,7 +686,72 @@ internal static class BatchRenameDialog
             Changed?.Invoke(this, EventArgs.Empty);
         }
 
-        /// <summary>Keeps the invariant literal, capsule, literal, …, literal.</summary>
+        public void CommitInlineEdit()
+        {
+            if (_editingCapsuleIndex < 0 || _inlineCapsuleBox is null)
+            {
+                return;
+            }
+            int idx = _editingCapsuleIndex;
+            string edited = _inlineCapsuleBox.Text;
+            _editingCapsuleIndex = -1;
+            _inlineCapsuleBox = null;
+            if (idx < 0 || idx >= _tokens.Count)
+            {
+                return;
+            }
+            RenameCapsule? parsed = RenameCapsule.ParseSingle(edited);
+            if (parsed is not null)
+            {
+                _tokens[idx] = parsed;
+            }
+            else if (string.IsNullOrWhiteSpace(edited))
+            {
+                _tokens.RemoveAt(idx);
+            }
+            else
+            {
+                _tokens[idx] = new RenameCapsule { Kind = CapsuleKind.Literal, Text = edited };
+            }
+            Normalize();
+            Rebuild(focusToken: Math.Min(idx + 1, _tokens.Count - 1), focusOffset: 0);
+            Changed?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void CancelInlineEdit()
+        {
+            if (_editingCapsuleIndex < 0)
+            {
+                return;
+            }
+            int idx = _editingCapsuleIndex;
+            _editingCapsuleIndex = -1;
+            _inlineCapsuleBox = null;
+            Rebuild(focusToken: Math.Min(idx + 1, _tokens.Count - 1), focusOffset: 0);
+        }
+
+        private void UpdateChrome()
+        {
+            if (_focused)
+            {
+                _outerBorder.Background = TryBrush("TextControlBackgroundFocused") ?? TryBrush("ControlFillColorInputActiveBrush");
+                _focusBar.Height = 2;
+                _focusBar.Background = TryBrush("AccentFillColorDefaultBrush");
+            }
+            else if (_pointerOver)
+            {
+                _outerBorder.Background = TryBrush("TextControlBackgroundPointerOver") ?? TryBrush("ControlFillColorSecondaryBrush");
+                _focusBar.Height = 1;
+                _focusBar.Background = TryBrush("ControlStrongStrokeColorDefaultBrush");
+            }
+            else
+            {
+                _outerBorder.Background = TryBrush("TextControlBackground") ?? TryBrush("ControlFillColorDefaultBrush");
+                _focusBar.Height = 1;
+                _focusBar.Background = TryBrush("ControlStrongStrokeColorDefaultBrush");
+            }
+        }
+
         private void Normalize()
         {
             var result = new List<RenameCapsule>();
@@ -618,10 +785,25 @@ internal static class BatchRenameDialog
             _tokens.AddRange(result);
         }
 
+        private static void StripInnerTextBoxChrome(TextBox box)
+        {
+            var transparent = new SolidColorBrush(Colors.Transparent);
+            box.BorderThickness = new Thickness(0);
+            box.Background = transparent;
+            box.Resources["TextControlBackground"] = transparent;
+            box.Resources["TextControlBackgroundPointerOver"] = transparent;
+            box.Resources["TextControlBackgroundFocused"] = transparent;
+            box.Resources["TextControlBorderBrush"] = transparent;
+            box.Resources["TextControlBorderBrushPointerOver"] = transparent;
+            box.Resources["TextControlBorderBrushFocused"] = transparent;
+            box.Resources["TextControlBorderThemeThicknessFocused"] = new Thickness(0);
+        }
+
         private void Rebuild(int focusToken, int focusOffset)
         {
             _row.Children.Clear();
             _boxes.Clear();
+            _inlineCapsuleBox = null;
             for (int i = 0; i < _tokens.Count; i++)
             {
                 RenameCapsule token = _tokens[i];
@@ -631,13 +813,13 @@ internal static class BatchRenameDialog
                     var box = new TextBox
                     {
                         Text = token.Text,
-                        MinWidth = 24,
-                        Padding = new Thickness(4, 4, 4, 4),
-                        BorderThickness = new Thickness(0),
-                        Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                        MinWidth = _tokens.Count == 1 ? 260 : 18,
+                        MinHeight = 28,
+                        Padding = new Thickness(3, 4, 3, 4),
                         VerticalAlignment = VerticalAlignment.Center,
-                        PlaceholderText = _tokens.Count == 1 ? "输入新名称或插入变量" : string.Empty,
+                        PlaceholderText = _tokens.Count == 1 ? "输入新名称或点击上方变量胶囊" : string.Empty,
                     };
+                    StripInnerTextBoxChrome(box);
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "模板文字");
                     box.TextChanged += (_, _) =>
                     {
@@ -646,7 +828,17 @@ internal static class BatchRenameDialog
                         _caretOffset = box.SelectionStart;
                         Changed?.Invoke(this, EventArgs.Empty);
                     };
-                    box.GotFocus += (_, _) => _caretToken = index;
+                    box.GotFocus += (_, _) =>
+                    {
+                        _caretToken = index;
+                        _focused = true;
+                        UpdateChrome();
+                    };
+                    box.LostFocus += (_, _) =>
+                    {
+                        _focused = false;
+                        UpdateChrome();
+                    };
                     box.SelectionChanged += (_, _) =>
                     {
                         _caretToken = index;
@@ -656,12 +848,25 @@ internal static class BatchRenameDialog
                     _boxes.Add(box);
                     _row.Children.Add(box);
                 }
+                else if (index == _editingCapsuleIndex)
+                {
+                    _row.Children.Add(CreateInlineEditBox(token));
+                }
                 else
                 {
                     _row.Children.Add(CreateChip(index, token));
                 }
             }
-            if (focusToken >= 0 && focusToken < _tokens.Count && _tokens[focusToken].IsLiteral)
+            if (_inlineCapsuleBox is not null)
+            {
+                TextBox editBox = _inlineCapsuleBox;
+                editBox.DispatcherQueue.TryEnqueue(() =>
+                {
+                    editBox.Focus(FocusState.Programmatic);
+                    editBox.SelectAll();
+                });
+            }
+            else if (focusToken >= 0 && focusToken < _tokens.Count && _tokens[focusToken].IsLiteral)
             {
                 TextBox? target = _row.Children.OfType<TextBox>().Skip(LiteralOrdinal(focusToken)).FirstOrDefault();
                 if (target is not null)
@@ -675,6 +880,47 @@ internal static class BatchRenameDialog
                 _caretToken = focusToken;
                 _caretOffset = focusOffset;
             }
+        }
+
+        private FrameworkElement CreateInlineEditBox(RenameCapsule token)
+        {
+            var box = new TextBox
+            {
+                Text = token.DisplaySyntax,
+                MinWidth = 84,
+                MinHeight = 28,
+                FontSize = 13,
+                FontWeight = FontWeights.SemiBold,
+                Padding = new Thickness(8, 3, 8, 3),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "编辑变量名");
+            box.GotFocus += (_, _) =>
+            {
+                _focused = true;
+                UpdateChrome();
+            };
+            box.LostFocus += (_, _) =>
+            {
+                _focused = false;
+                UpdateChrome();
+                CommitInlineEdit();
+            };
+            box.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key == VirtualKey.Enter)
+                {
+                    e.Handled = true;
+                    CommitInlineEdit();
+                }
+                else if (e.Key == VirtualKey.Escape)
+                {
+                    e.Handled = true;
+                    CancelInlineEdit();
+                }
+            };
+            _inlineCapsuleBox = box;
+            return box;
         }
 
         private int LiteralOrdinal(int tokenIndex)
@@ -695,7 +941,6 @@ internal static class BatchRenameDialog
             }
             if (e.Key == VirtualKey.Back && box.SelectionStart == 0 && index > 0)
             {
-                // Backspace at the start of a text run deletes the capsule before it.
                 int leftLength = _tokens[index - 2 >= 0 ? index - 2 : 0].Text.Length;
                 RemoveCapsule(index - 1, focusToken: index - 2, focusOffset: leftLength);
                 e.Handled = true;
@@ -721,183 +966,83 @@ internal static class BatchRenameDialog
 
         private FrameworkElement CreateChip(int index, RenameCapsule token)
         {
-            var label = new TextBlock { Text = token.Label, VerticalAlignment = VerticalAlignment.Center, FontSize = 13 };
-            var chipButton = new Button
+            Brush? primary = TryBrush("TextFillColorPrimaryBrush");
+            Brush? secondary = TryBrush("TextFillColorSecondaryBrush");
+
+            var varText = new TextBlock
             {
-                Content = label,
-                Padding = new Thickness(10, 3, 4, 4),
-                BorderThickness = new Thickness(0),
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Text = token.DisplaySyntax,
+                FontWeight = FontWeights.SemiBold,
+                FontSize = 12.5,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            ToolTipService.SetToolTip(chipButton, token.HasParameters ? "点击调整参数" : "变量胶囊");
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(chipButton, token.Label);
-            if (token.HasParameters)
+            if (primary is not null)
             {
-                chipButton.Flyout = CreateParameterFlyout(token, () =>
-                {
-                    label.Text = token.Label;
-                    Changed?.Invoke(this, EventArgs.Empty);
-                });
+                varText.Foreground = primary;
             }
+            var meaningText = new TextBlock
+            {
+                Text = token.Meaning,
+                FontWeight = FontWeights.Normal,
+                FontSize = 11,
+                Opacity = 0.68,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            if (secondary is not null)
+            {
+                meaningText.Foreground = secondary;
+            }
+
+            var chipBody = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                Padding = new Thickness(9, 4, 4, 4),
+                Background = new SolidColorBrush(Colors.Transparent),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            chipBody.Children.Add(varText);
+            if (!string.IsNullOrEmpty(token.Meaning))
+            {
+                chipBody.Children.Add(meaningText);
+            }
+            ToolTipService.SetToolTip(chipBody, "双击直接修改变量名");
+            chipBody.DoubleTapped += (_, e) =>
+            {
+                e.Handled = true;
+                _editingCapsuleIndex = index;
+                Rebuild(focusToken: -1, focusOffset: 0);
+            };
+
             var remove = new Button
             {
                 Content = new FontIcon { Glyph = "\uE711", FontSize = 9 },
-                Padding = new Thickness(5),
+                Padding = new Thickness(5, 4, 7, 4),
                 BorderThickness = new Thickness(0),
-                Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent),
+                Background = new SolidColorBrush(Colors.Transparent),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             ToolTipService.SetToolTip(remove, "删除该变量");
-            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, "删除变量 " + token.Label);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(remove, "删除变量 " + token.DisplaySyntax);
             remove.Click += (_, _) =>
             {
                 int leftLength = index - 1 >= 0 ? _tokens[index - 1].Text.Length : 0;
                 RemoveCapsule(index, focusToken: index - 1, focusOffset: leftLength);
             };
+
             var panel = new StackPanel { Orientation = Orientation.Horizontal };
-            panel.Children.Add(chipButton);
+            panel.Children.Add(chipBody);
             panel.Children.Add(remove);
             return new Border
             {
                 Child = panel,
-                CornerRadius = new CornerRadius(14),
-                Margin = new Thickness(1, 2, 1, 2),
-                Background = TryBrush("AccentFillColorSelectedTextBackgroundBrush") ?? TryBrush("SubtleFillColorSecondaryBrush"),
-                BorderBrush = TryBrush("AccentFillColorDefaultBrush"),
+                CornerRadius = new CornerRadius(13),
+                Margin = new Thickness(1, 1, 1, 1),
+                Background = TryBrush("SubtleFillColorSecondaryBrush") ?? TryBrush("ControlFillColorSecondaryBrush"),
+                BorderBrush = TryBrush("ControlStrokeColorDefaultBrush"),
                 BorderThickness = new Thickness(1),
                 VerticalAlignment = VerticalAlignment.Center,
             };
-        }
-
-        private static Flyout CreateParameterFlyout(RenameCapsule token, Action changed)
-        {
-            var panel = new StackPanel { Spacing = 10, MinWidth = 240 };
-            switch (token.Kind)
-            {
-                case CapsuleKind.Sequence:
-                {
-                    var digits = new NumberBox
-                    {
-                        Header = "补零位数（1-6）",
-                        Minimum = 1,
-                        Maximum = 6,
-                        Value = token.Digits,
-                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-                        SmallChange = 1,
-                    };
-                    var start = new NumberBox
-                    {
-                        Header = "起始序号",
-                        Value = token.Start,
-                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-                        SmallChange = 1,
-                    };
-                    var step = new NumberBox
-                    {
-                        Header = "步长",
-                        Value = token.Step,
-                        SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
-                        SmallChange = 1,
-                    };
-                    digits.ValueChanged += (_, _) =>
-                    {
-                        if (!double.IsNaN(digits.Value))
-                        {
-                            token.Digits = Math.Clamp((int)Math.Round(digits.Value), 1, 6);
-                            changed();
-                        }
-                    };
-                    start.ValueChanged += (_, _) =>
-                    {
-                        if (!double.IsNaN(start.Value))
-                        {
-                            token.Start = (long)Math.Round(start.Value);
-                            changed();
-                        }
-                    };
-                    step.ValueChanged += (_, _) =>
-                    {
-                        if (!double.IsNaN(step.Value))
-                        {
-                            token.Step = (long)Math.Round(step.Value);
-                            changed();
-                        }
-                    };
-                    panel.Children.Add(digits);
-                    panel.Children.Add(start);
-                    panel.Children.Add(step);
-                    break;
-                }
-                case CapsuleKind.Date:
-                case CapsuleKind.Time:
-                {
-                    bool isDate = token.Kind == CapsuleKind.Date;
-                    var format = new ComboBox { Header = isDate ? "日期格式" : "时间格式", MinWidth = 220 };
-                    foreach (string f in isDate ? RenameCapsule.DateFormats : RenameCapsule.TimeFormats)
-                    {
-                        format.Items.Add(f);
-                    }
-                    format.SelectedIndex = isDate ? token.DateFormat : token.TimeFormat;
-                    format.SelectionChanged += (_, _) =>
-                    {
-                        if (isDate)
-                        {
-                            token.DateFormat = Math.Max(0, format.SelectedIndex);
-                        }
-                        else
-                        {
-                            token.TimeFormat = Math.Max(0, format.SelectedIndex);
-                        }
-                        changed();
-                    };
-                    var source = new ComboBox { Header = "来源", MinWidth = 220 };
-                    source.Items.Add("拍摄时间优先（无则用修改时间）");
-                    source.Items.Add("仅用文件修改时间");
-                    source.SelectedIndex = token.ModifiedOnly ? 1 : 0;
-                    source.SelectionChanged += (_, _) =>
-                    {
-                        token.ModifiedOnly = source.SelectedIndex == 1;
-                        changed();
-                    };
-                    panel.Children.Add(format);
-                    panel.Children.Add(source);
-                    break;
-                }
-                case CapsuleKind.Resolution:
-                {
-                    var separator = new ComboBox { Header = "宽高分隔符", MinWidth = 220 };
-                    separator.Items.Add("x（6000x4000）");
-                    separator.Items.Add("×（6000×4000）");
-                    separator.Items.Add("_（6000_4000）");
-                    separator.SelectedIndex = token.Separator;
-                    separator.SelectionChanged += (_, _) =>
-                    {
-                        token.Separator = Math.Max(0, separator.SelectedIndex);
-                        changed();
-                    };
-                    panel.Children.Add(separator);
-                    break;
-                }
-                case CapsuleKind.Camera:
-                {
-                    var fallback = new TextBox
-                    {
-                        Header = "没有 EXIF 相机型号时使用",
-                        PlaceholderText = "留空则不填",
-                        Text = token.Text,
-                        MinWidth = 220,
-                    };
-                    fallback.TextChanged += (_, _) =>
-                    {
-                        token.Text = fallback.Text;
-                        changed();
-                    };
-                    panel.Children.Add(fallback);
-                    break;
-                }
-            }
-            return new Flyout { Content = panel, Placement = FlyoutPlacementMode.Bottom };
         }
     }
 }

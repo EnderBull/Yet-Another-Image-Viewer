@@ -22,28 +22,32 @@ public sealed partial class ColumnSplitter : Grid
 
     public ColumnSplitter()
     {
-        Width = 6;
+        Width = 8;
         Background = new SolidColorBrush(Colors.Transparent);
         ProtectedCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
         _line = new Rectangle
         {
-            Width = 1,
+            Width = 2,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Stretch,
             IsHitTestVisible = false,
-            Opacity = 0.6,
+            Opacity = 0.0,
         };
-        if (Application.Current.Resources.TryGetValue("DividerStrokeColorDefaultBrush", out object? brush) && brush is Brush b)
+        if (Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out object? accent) && accent is Brush ab)
+        {
+            _line.Fill = ab;
+        }
+        else if (Application.Current.Resources.TryGetValue("DividerStrokeColorDefaultBrush", out object? brush) && brush is Brush b)
         {
             _line.Fill = b;
         }
         Children.Add(_line);
-        PointerEntered += (_, _) => _line.Opacity = 1.0;
+        PointerEntered += (_, _) => _line.Opacity = 0.65;
         PointerExited += (_, _) =>
         {
             if (!_dragging)
             {
-                _line.Opacity = 0.6;
+                _line.Opacity = 0.0;
             }
         };
         PointerPressed += OnPressed;
@@ -67,7 +71,7 @@ public sealed partial class ColumnSplitter : Grid
         }
         _dragging = true;
         _startX = p.Position.X;
-        _line.Opacity = 1.0;
+        _line.Opacity = 0.9;
         CapturePointer(e.Pointer);
         e.Handled = true;
     }
@@ -96,7 +100,7 @@ public sealed partial class ColumnSplitter : Grid
             return;
         }
         _dragging = false;
-        _line.Opacity = 0.6;
+        _line.Opacity = 0.0;
         DragCompleted?.Invoke(this, EventArgs.Empty);
     }
 }

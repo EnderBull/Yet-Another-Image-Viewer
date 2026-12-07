@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
 using System.Globalization;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -129,7 +130,23 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private bool _autoScrollHooked;
     private TimeSpan _autoScrollLastTick;
 
-    private readonly record struct LayoutRow(double Top, double Height, bool IsHeader, int GroupIndex, int FirstEntry, int Count);
+    // Phase 6.1: smooth group collapse/expand animation + low-overhead live resize state
+    private sealed class GroupAnimState
+    {
+        public double From { get; set; }
+        public double To { get; set; }
+        public double Progress { get; set; }
+        public double StartSec { get; set; }
+    }
+    private const double GroupAnimDurationSec = 0.22;
+    private readonly Dictionary<int, GroupAnimState> _groupAnims = new();
+    private readonly Stopwatch _groupAnimClock = Stopwatch.StartNew();
+    private bool _groupAnimHooked;
+    private bool _isLiveResizing;
+    private double _lastViewportHeight;
+
+    private readonly record struct LayoutRow(double Top, double Height, bool IsHeader, int GroupIndex, int FirstEntry, int Count,
+                                             double GroupClipBottom = double.PositiveInfinity, double GroupOpacity = 1.0);
 
     public ThumbnailGalleryView()
     {
@@ -141,7 +158,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
         _suppressToolbar = false;
 
         Scroller.ViewChanged += (_, _) => UpdateRealized();
-        Scroller.SizeChanged += (_, _) => Relayout(keepAnchor: true);
+        Scroller.SizeChanged += (_, _) => Relayout(keepAnchor: true, allowFastPath: true);
 
         ItemsCanvas.PointerPressed += OnCanvasPointerPressed;
         ItemsCanvas.PointerMoved += OnCanvasPointerMoved;
@@ -160,7 +177,11 @@ public sealed partial class ThumbnailGalleryView : UserControl
         ItemsCanvas.DropCompleted += (_, _) => GalleryDragContext.End();
         // Ctrl + wheel resizes the cards instead of scrolling (handled before the ScrollViewer).
         ItemsCanvas.PointerWheelChanged += OnCanvasPointerWheelChanged;
-        Unloaded += (_, _) => UnhookAutoScroll();
+        Unloaded += (_, _) =>
+        {
+            UnhookAutoScroll();
+            StopGroupAnimations();
+        };
     }
 
     // ------------------------------------------------------------------ events
@@ -224,6 +245,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
     internal void SetData(GallerySnapshot snapshot, GalleryThumbnailService thumbs, string? focusPath = null,
                           bool resetScroll = false)
     {
+        StopGroupAnimations();
         HashSet<string>? keep = null;
         if (_selected.Count > 0)
         {
@@ -555,13 +577,67 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
     private double CardHeight => _tile + CardPad * 2 + NameHeight;
 
-    private void Relayout(bool keepAnchor)
+    /// <summary>Phase 6.1: suppresses redundant thumbnail-queue churn during splitter drag / sidebar animation.</summary>
+    internal void SetLiveResizing(bool resizing)
+    {
+        if (_isLiveResizing == resizing)
+        {
+            return;
+        }
+        _isLiveResizing = resizing;
+        if (!resizing)
+        {
+            UpdateRealized();
+        }
+    }
+
+    private void Relayout(bool keepAnchor, bool allowFastPath = false)
     {
         double width = Scroller.ViewportWidth > 0 ? Scroller.ViewportWidth : Scroller.ActualWidth;
+        double viewportH = Scroller.ViewportHeight > 0 ? Scroller.ViewportHeight : Scroller.ActualHeight;
         if (width <= 0)
         {
             return;
         }
+
+        double available = Math.Max(1, width - SideMargin * 2);
+        int newColumns = Math.Max(1, (int)Math.Floor((available + Gap) / (CardWidth + Gap)));
+        double newCellWidth = (available - (newColumns - 1) * Gap) / newColumns;
+
+        // Ultra-fast path during horizontal resize / splitter drag when the column count did not
+        // change and no group animation is active: only reposition realized cards & header widths
+        // (zero row rebuild, zero header recycling, zero ScrollViewer.ChangeView, zero lock contention).
+        if (allowFastPath && newColumns == _columns && _rows.Count > 0 && _groupAnims.Count == 0)
+        {
+            bool heightGrew = Math.Abs(viewportH - _lastViewportHeight) > 0.5;
+            _layoutWidth = width;
+            _cellWidth = newCellWidth;
+            _lastViewportHeight = viewportH;
+            ItemsCanvas.Width = width;
+            if (heightGrew)
+            {
+                double contentBottom = _rows[^1].Top + _rows[^1].Height + BottomMargin;
+                ItemsCanvas.Height = Math.Max(contentBottom, Math.Max(viewportH, 1));
+            }
+            foreach ((int index, GalleryCard card) in _cards)
+            {
+                if (index < _entryRow.Length && _entryRow[index] >= 0)
+                {
+                    PositionCard(card, index);
+                }
+            }
+            double headerWidth = Math.Max(1, width - SideMargin * 2);
+            foreach (GroupHeaderView header in _headers.Values)
+            {
+                header.Root.Width = headerWidth;
+            }
+            if (heightGrew && !_isLiveResizing)
+            {
+                UpdateRealized();
+            }
+            return;
+        }
+
         // Keep the first visible card at the same place across resizes / zooms.
         int anchorEntry = -1;
         double anchorDelta = 0;
@@ -581,9 +657,9 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
 
         _layoutWidth = width;
-        double available = Math.Max(1, width - SideMargin * 2);
-        _columns = Math.Max(1, (int)Math.Floor((available + Gap) / (CardWidth + Gap)));
-        _cellWidth = (available - (_columns - 1) * Gap) / _columns;
+        _lastViewportHeight = viewportH;
+        _columns = newColumns;
+        _cellWidth = newCellWidth;
 
         int count = _snapshot.Entries.Count;
         if (_entryRow.Length != count)
@@ -600,7 +676,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
         double y = TopMargin;
         if (_snapshot.Groups.Count == 0)
         {
-            y = AddEntryRows(y, 0, count, -1);
+            y = AddEntryRows(y, 0, count, -1, 1.0, double.PositiveInfinity);
         }
         else
         {
@@ -608,15 +684,24 @@ public sealed partial class ThumbnailGalleryView : UserControl
             {
                 _rows.Add(new LayoutRow(y, HeaderHeight, true, group.GroupIndex, group.FirstEntry, group.Count));
                 y += HeaderHeight + 4;
-                if (!group.Collapsed)
+                double progress = GetGroupOpenProgress(group);
+                if (progress > 0.001)
                 {
-                    y = AddEntryRows(y, group.FirstEntry, group.Count, group.GroupIndex);
+                    double startY = y;
+                    double fullEndY = MeasureGroupRowsEnd(startY, group.Count);
+                    double fullH = Math.Max(0, fullEndY - startY);
+                    double visibleH = fullH * progress;
+                    double clipBottom = progress >= 0.999 ? double.PositiveInfinity : startY + visibleH;
+                    double opacity = progress >= 0.999 ? 1.0 : Math.Clamp(progress * 1.18, 0.0, 1.0);
+                    AddEntryRows(startY, group.FirstEntry, group.Count, group.GroupIndex, opacity, clipBottom,
+                                 visible: !group.Collapsed);
+                    y = startY + visibleH;
                 }
                 y += GroupGap;
             }
         }
         ItemsCanvas.Width = width;
-        ItemsCanvas.Height = Math.Max(y + BottomMargin, 1);
+        ItemsCanvas.Height = Math.Max(y + BottomMargin, Math.Max(viewportH, 1));
 
         foreach ((int index, GalleryCard card) in _cards)
         {
@@ -625,42 +710,63 @@ public sealed partial class ThumbnailGalleryView : UserControl
                 PositionCard(card, index);
             }
         }
-        foreach ((int rowIndex, GroupHeaderView header) in _headers.ToList())
-        {
-            _headers.Remove(rowIndex);
-            header.Recycle();
-            _headerPool.Push(header);
-        }
 
         if (anchorEntry >= 0 && anchorEntry < count && _entryRow[anchorEntry] >= 0)
         {
             double target = Math.Max(0, _rows[_entryRow[anchorEntry]].Top - anchorDelta);
-            Scroller.ChangeView(null, target, null, disableAnimation: true);
+            if (Math.Abs(target - Scroller.VerticalOffset) > 1.0)
+            {
+                Scroller.ChangeView(null, target, null, disableAnimation: true);
+            }
         }
         UpdateRealized();
     }
 
-    private double AddEntryRows(double y, int first, int count, int groupIndex)
+    private double GetGroupOpenProgress(GalleryGroup group) =>
+        _groupAnims.TryGetValue(group.GroupIndex, out GroupAnimState? st)
+            ? st.Progress
+            : (group.Collapsed ? 0.0 : 1.0);
+
+    private double MeasureGroupRowsEnd(double startY, int count)
     {
+        if (count <= 0)
+        {
+            return startY;
+        }
+        int rowCount = (count + _columns - 1) / _columns;
+        return startY + rowCount * (CardHeight + Gap);
+    }
+
+    private double AddEntryRows(double y, int first, int count, int groupIndex, double groupOpacity, double clipBottom,
+                                bool visible = true)
+    {
+        double startY = y;
         for (int k = 0; k < count; k += _columns)
         {
             int inRow = Math.Min(_columns, count - k);
-            int rowIndex = _rows.Count;
-            _rows.Add(new LayoutRow(y, CardHeight, false, groupIndex, first + k, inRow));
-            for (int c = 0; c < inRow; c++)
+            // When collapsing/expanding, skip rows completely below the animated clip edge.
+            if (y < clipBottom)
             {
-                int entry = first + k + c;
-                if (entry < _entryRow.Length)
+                int rowIndex = _rows.Count;
+                _rows.Add(new LayoutRow(y, CardHeight, false, groupIndex, first + k, inRow, clipBottom, groupOpacity));
+                for (int c = 0; c < inRow; c++)
                 {
-                    _entryRow[entry] = rowIndex;
-                    _entryCol[entry] = c;
-                    _visiblePos[entry] = _visibleOrder.Count;
-                    _visibleOrder.Add(entry);
+                    int entry = first + k + c;
+                    if (entry < _entryRow.Length)
+                    {
+                        _entryRow[entry] = rowIndex;
+                        _entryCol[entry] = c;
+                        if (visible)
+                        {
+                            _visiblePos[entry] = _visibleOrder.Count;
+                            _visibleOrder.Add(entry);
+                        }
+                    }
                 }
             }
             y += CardHeight + Gap;
         }
-        return y;
+        return startY + (count > 0 ? ((count + _columns - 1) / _columns) * (CardHeight + Gap) : 0);
     }
 
     private Rect CardRect(int index)
@@ -760,6 +866,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
                 PositionCard(card, entry);
             }
             card.SetState(_selected.Contains(entry), entry == _hover, anySelected || entry == _hover, entry == _focus && FocusState != FocusState.Unfocused);
+            ApplyCardGroupAnim(card, _rows[_entryRow[entry]]);
         }
         foreach (int rowIndex in neededHeaders)
         {
@@ -776,7 +883,39 @@ public sealed partial class ThumbnailGalleryView : UserControl
             Canvas.SetLeft(header.Root, SideMargin);
             Canvas.SetTop(header.Root, row.Top);
         }
-        _thumbs?.SetWanted(wanted);
+        if (!_isLiveResizing && _groupAnims.Count == 0)
+        {
+            _thumbs?.SetWanted(wanted);
+        }
+    }
+
+    private static void ApplyCardGroupAnim(GalleryCard card, LayoutRow row)
+    {
+        if (double.IsPositiveInfinity(row.GroupClipBottom))
+        {
+            if (card.Root.Opacity != 1.0)
+            {
+                card.Root.Opacity = 1.0;
+            }
+            if (card.Root.Clip is not null)
+            {
+                card.Root.Clip = null;
+            }
+            return;
+        }
+        card.Root.Opacity = row.GroupOpacity;
+        double visibleH = Math.Max(0, row.GroupClipBottom - row.Top);
+        if (visibleH < row.Height)
+        {
+            card.Root.Clip = new RectangleGeometry
+            {
+                Rect = new Rect(0, 0, card.Root.Width > 0 ? card.Root.Width : 1000, visibleH),
+            };
+        }
+        else if (card.Root.Clip is not null)
+        {
+            card.Root.Clip = null;
+        }
     }
 
     private int GroupPosition(int groupIndex)
@@ -1406,6 +1545,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
         {
             return;
         }
+        double current = GetGroupOpenProgress(group);
         group.Collapsed = collapsed;
         if (collapsed)
         {
@@ -1421,8 +1561,70 @@ public sealed partial class ThumbnailGalleryView : UserControl
                 OnSelectionMutated();
             }
         }
+        _groupAnims[group.GroupIndex] = new GroupAnimState
+        {
+            From = current,
+            To = collapsed ? 0.0 : 1.0,
+            Progress = current,
+            StartSec = _groupAnimClock.Elapsed.TotalSeconds,
+        };
+        HookGroupAnimation();
         Relayout(keepAnchor: false);
         GroupCollapsedChanged?.Invoke(this, (group.Key, collapsed));
+    }
+
+    private void HookGroupAnimation()
+    {
+        if (_groupAnimHooked)
+        {
+            return;
+        }
+        _groupAnimHooked = true;
+        CompositionTarget.Rendering += OnGroupAnimTick;
+    }
+
+    private void StopGroupAnimations()
+    {
+        _groupAnims.Clear();
+        if (_groupAnimHooked)
+        {
+            _groupAnimHooked = false;
+            CompositionTarget.Rendering -= OnGroupAnimTick;
+        }
+    }
+
+    private void OnGroupAnimTick(object? sender, object e)
+    {
+        if (_groupAnims.Count == 0)
+        {
+            StopGroupAnimations();
+            return;
+        }
+        double now = _groupAnimClock.Elapsed.TotalSeconds;
+        List<int>? done = null;
+        foreach ((int groupIdx, GroupAnimState st) in _groupAnims)
+        {
+            double t = Math.Clamp((now - st.StartSec) / GroupAnimDurationSec, 0.0, 1.0);
+            double eased = 1.0 - Math.Pow(1.0 - t, 3);
+            st.Progress = st.From + (st.To - st.From) * eased;
+            if (t >= 1.0)
+            {
+                st.Progress = st.To;
+                (done ??= new List<int>()).Add(groupIdx);
+            }
+        }
+        if (done is not null)
+        {
+            foreach (int g in done)
+            {
+                _groupAnims.Remove(g);
+            }
+        }
+        Relayout(keepAnchor: false);
+        if (_groupAnims.Count == 0)
+        {
+            StopGroupAnimations();
+        }
     }
 
     private void EnsureGroupExpanded(int index)
@@ -1505,7 +1707,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private sealed class GalleryCard
     {
         private readonly Border _hover;
-        private readonly Border _selection;
+        private readonly FrameworkElement _selection;
         private readonly Grid _tile;
         private readonly FontIcon _placeholder;
         private readonly Image _picture;
@@ -1519,7 +1721,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
             Root = root;
             root.IsHitTestVisible = false;  // input is resolved from the layout
             _hover = (Border)root.Children[0];
-            _selection = (Border)root.Children[1];
+            _selection = (FrameworkElement)root.Children[1];
             _tile = (Grid)root.Children[2];
             _placeholder = (FontIcon)_tile.Children[0];
             _picture = (Image)_tile.Children[1];
@@ -1570,6 +1772,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
         public void Recycle()
         {
             _picture.Source = null;  // lets the LRU free the bitmap
+            Root.Opacity = 1.0;
+            Root.Clip = null;
             Root.Visibility = Visibility.Collapsed;
         }
     }

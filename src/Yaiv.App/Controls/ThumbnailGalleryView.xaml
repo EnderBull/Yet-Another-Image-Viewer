@@ -15,18 +15,21 @@
     UseSystemFocusVisuals="False">
 
     <UserControl.Resources>
-        <!-- Card: [0] hover fill, [1] selection fill + accent ring, [2] tile (placeholder, picture,
-             badge, check box), [3] file name. Indices are relied upon by GalleryCard. -->
+        <!-- Card: [0] hover fill, [1] selection (translucent blue wash + crisp 100% accent ring),
+             [2] tile (placeholder, picture, badge, check box), [3] file name. Indices are relied upon by GalleryCard. -->
         <DataTemplate x:Key="CardTemplate">
             <Grid>
                 <Border CornerRadius="8"
                         Background="{ThemeResource SubtleFillColorSecondaryBrush}"
                         Opacity="0" />
-                <Border CornerRadius="8"
-                        Background="{ThemeResource AccentFillColorSelectedTextBackgroundBrush}"
-                        BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
-                        BorderThickness="2"
-                        Opacity="0" />
+                <Grid Opacity="0">
+                    <Border CornerRadius="8"
+                            Background="{ThemeResource AccentFillColorDefaultBrush}"
+                            Opacity="0.18" />
+                    <Border CornerRadius="8"
+                            BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                            BorderThickness="2" />
+                </Grid>
                 <Grid VerticalAlignment="Top">
                     <FontIcon HorizontalAlignment="Center"
                               VerticalAlignment="Center"
@@ -210,13 +213,18 @@
         <!-- ============ virtualised grid ============ -->
         <ScrollViewer x:Name="Scroller"
                       Grid.Row="1"
+                      HorizontalContentAlignment="Left"
+                      VerticalContentAlignment="Top"
                       HorizontalScrollMode="Disabled"
                       HorizontalScrollBarVisibility="Disabled"
                       VerticalScrollMode="Enabled"
                       VerticalScrollBarVisibility="Auto"
                       ZoomMode="Disabled"
                       IsTabStop="False">
-            <Canvas x:Name="ItemsCanvas" Background="Transparent">
+            <Canvas x:Name="ItemsCanvas"
+                    HorizontalAlignment="Left"
+                    VerticalAlignment="Top"
+                    Background="Transparent">
                 <Border x:Name="RubberBand"
                         Canvas.ZIndex="1000"
                         Background="{ThemeResource AccentFillColorSelectedTextBackgroundBrush}"

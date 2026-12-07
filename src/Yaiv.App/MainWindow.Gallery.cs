@@ -51,6 +51,13 @@ public sealed partial class MainWindow
     private bool _galleryDialogOpen;
     private bool _transitionFrameShown;
     private double _treeWidthAtDragStart;
+    private double _pendingTreeWidth = -1;
+    private bool _treeDragHooked;
+    private bool _treeCollapseAnimHooked;
+    private readonly Stopwatch _treeCollapseClock = new();
+    private double _treeAnimFromWidth;
+    private double _treeAnimToWidth;
+    private readonly TranslateTransform _dockedTreeSlide = new();
     private int _galleryReloadGeneration;
 
     private bool AnyDialogOpen => _settingsOpen || _deleteDialogOpen || _galleryDialogOpen;
@@ -102,23 +109,59 @@ public sealed partial class MainWindow
         };
         GalleryViewHost.Children.Add(_gallery);
 
+        DockedTreeHost.RenderTransform = _dockedTreeSlide;
         TreeSplitter.DragDelta += (_, dx) =>
         {
+            StopDockedTreeAnimation();
             if (_treeWidthAtDragStart <= 0)
             {
                 _treeWidthAtDragStart = DockedTreeColumn.ActualWidth;
+                _gallery?.SetLiveResizing(true);
             }
-            double width = Math.Clamp(_treeWidthAtDragStart + dx, GallerySettings.MinTreeWidth, GallerySettings.MaxTreeWidth);
-            DockedTreeColumn.Width = new GridLength(width);
+            _pendingTreeWidth = Math.Clamp(_treeWidthAtDragStart + dx, GallerySettings.MinTreeWidth, GallerySettings.MaxTreeWidth);
+            if (!_treeDragHooked)
+            {
+                _treeDragHooked = true;
+                CompositionTarget.Rendering += OnTreeDragRenderTick;
+            }
         };
         TreeSplitter.DragCompleted += (_, _) =>
         {
+            if (_treeDragHooked)
+            {
+                _treeDragHooked = false;
+                CompositionTarget.Rendering -= OnTreeDragRenderTick;
+            }
+            if (_pendingTreeWidth > 0)
+            {
+                DockedTreeColumn.Width = new GridLength(Math.Round(_pendingTreeWidth));
+                _pendingTreeWidth = -1;
+            }
             _treeWidthAtDragStart = 0;
+            _gallery?.SetLiveResizing(false);
             AppConfig.Gallery.DockedTreeWidth = DockedTreeColumn.ActualWidth;
             AppConfig.TrySave(out _);
         };
         ApplyDockedTreeLayout();
         return _gallery;
+    }
+
+    private void OnTreeDragRenderTick(object? sender, object e)
+    {
+        if (_pendingTreeWidth > 0)
+        {
+            double w = Math.Round(_pendingTreeWidth);
+            if (Math.Abs(DockedTreeColumn.Width.Value - w) >= 1.0)
+            {
+                DockedTreeColumn.Width = new GridLength(w);
+            }
+            _pendingTreeWidth = -1;
+        }
+        else if (_treeDragHooked)
+        {
+            _treeDragHooked = false;
+            CompositionTarget.Rendering -= OnTreeDragRenderTick;
+        }
     }
 
     private void ConfigureThumbnailCache()
@@ -176,20 +219,86 @@ public sealed partial class MainWindow
 
     private void SetDockedTreeCollapsed(bool collapsed)
     {
+        if (AppConfig.Gallery.DockedTreeCollapsed == collapsed && !_treeCollapseAnimHooked)
+        {
+            return;
+        }
         AppConfig.Gallery.DockedTreeCollapsed = collapsed;
         AppConfig.TrySave(out _);
-        ApplyDockedTreeLayout();
         if (!collapsed && _galleryMode)
         {
             _ = EnsureDockedTree().RevealAsync(_list?.Directory);
         }
+        if (_galleryMode && GalleryHost.Visibility == Visibility.Visible)
+        {
+            AnimateDockedTree(collapsed);
+        }
+        else
+        {
+            ApplyDockedTreeLayout();
+        }
         _gallery?.Focus(FocusState.Programmatic);
+    }
+
+    private void AnimateDockedTree(bool collapsed)
+    {
+        _treeAnimFromWidth = DockedTreeHost.Visibility == Visibility.Visible ? DockedTreeColumn.Width.Value : 0.0;
+        _treeAnimToWidth = collapsed ? 0.0 : AppConfig.Gallery.DockedTreeWidth;
+        if (!collapsed)
+        {
+            DockedTreeHost.Visibility = Visibility.Visible;
+            TreeSplitter.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            TreeSplitter.Visibility = Visibility.Collapsed;
+        }
+        _gallery?.SetLiveResizing(true);
+        _treeCollapseClock.Restart();
+        if (!_treeCollapseAnimHooked)
+        {
+            _treeCollapseAnimHooked = true;
+            CompositionTarget.Rendering += OnDockedTreeAnimTick;
+        }
+    }
+
+    private void OnDockedTreeAnimTick(object? sender, object e)
+    {
+        const double durationSec = 0.24;
+        double t = Math.Clamp(_treeCollapseClock.Elapsed.TotalSeconds / durationSec, 0.0, 1.0);
+        double eased = 1.0 - Math.Pow(1.0 - t, 3);
+        double width = _treeAnimFromWidth + (_treeAnimToWidth - _treeAnimFromWidth) * eased;
+        double fullWidth = Math.Max(1.0, AppConfig.Gallery.DockedTreeWidth);
+        double openFraction = Math.Clamp(width / fullWidth, 0.0, 1.0);
+
+        DockedTreeColumn.Width = new GridLength(Math.Max(0.0, Math.Round(width)));
+        DockedTreeHost.Opacity = openFraction;
+        _dockedTreeSlide.X = (openFraction - 1.0) * 14.0;
+
+        if (t >= 1.0)
+        {
+            StopDockedTreeAnimation();
+            ApplyDockedTreeLayout();
+            _gallery?.SetLiveResizing(false);
+        }
+    }
+
+    private void StopDockedTreeAnimation()
+    {
+        if (_treeCollapseAnimHooked)
+        {
+            _treeCollapseAnimHooked = false;
+            CompositionTarget.Rendering -= OnDockedTreeAnimTick;
+        }
     }
 
     private void ApplyDockedTreeLayout()
     {
+        StopDockedTreeAnimation();
         bool collapsed = AppConfig.Gallery.DockedTreeCollapsed;
         DockedTreeColumn.Width = collapsed ? new GridLength(0) : new GridLength(AppConfig.Gallery.DockedTreeWidth);
+        DockedTreeHost.Opacity = collapsed ? 0.0 : 1.0;
+        _dockedTreeSlide.X = 0.0;
         DockedTreeHost.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
         TreeSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
     }

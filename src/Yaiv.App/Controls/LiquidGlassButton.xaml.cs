@@ -223,7 +223,7 @@ public sealed partial class LiquidGlassButton : UserControl
     /// <summary>
     /// Updates proximity opacity and 1:1 magnetic capture from a pointer position in the shared host.
     /// </summary>
-    public void UpdateProximity(Point pointerInHost, FrameworkElement host, bool pointerInsideHost)
+    public void UpdateProximity(Point pointerInHost, FrameworkElement host, bool pointerInsideHost, bool allowMagnet = true)
     {
         if (Visibility != Visibility.Visible || host.ActualWidth <= 0 || host.ActualHeight <= 0 || ActualWidth <= 0)
         {
@@ -247,7 +247,7 @@ public sealed partial class LiquidGlassButton : UserControl
         double dy = pointerInHost.Y - origin.Y;
         double dist = Math.Sqrt(dx * dx + dy * dy);
 
-        bool insideMagnet = _pointerPressed || dist <= MagneticRadius;
+        bool insideMagnet = _pointerPressed || (allowMagnet && dist <= MagneticRadius);
 
         if (_pointerOver || _pointerPressed || insideMagnet)
         {
@@ -267,7 +267,20 @@ public sealed partial class LiquidGlassButton : UserControl
             _targetOpacity = t * t * (3.0 - 2.0 * t);
         }
 
-        _magnet.SetTarget(dx, dy, insideZone: insideMagnet);
+        if (insideMagnet)
+        {
+            // Never let the button drift upward out of the content host onto the title bar buttons.
+            double minDy = -(origin.Y - ActualHeight * 0.5 - 4.0);
+            if (dy < minDy)
+            {
+                dy = minDy;
+            }
+            _magnet.SetTarget(dx, dy, insideZone: true);
+        }
+        else
+        {
+            _magnet.SetTarget(0.0, 0.0, insideZone: false);
+        }
         EnsureRunning();
     }
 

@@ -207,6 +207,8 @@ public sealed partial class FolderTreePanel : UserControl
         {
             PanelRoot.Width = double.NaN;
             PanelRoot.IsHitTestVisible = true;
+            MorphBackdrop.Visibility = Visibility.Collapsed;
+            FolderList.Padding = new Thickness(4, 0, 8, 8);
             SortButton.Visibility = Visibility.Collapsed;  // the gallery toolbar sorts
             CloseButton.Content = new FontIcon { FontSize = 12, Glyph = "\uE76B" };
             ToolTipService.SetToolTip(CloseButton, "收起目录树 (Ctrl+B)");

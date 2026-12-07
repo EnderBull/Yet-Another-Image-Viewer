@@ -198,12 +198,12 @@ internal sealed class BrowseSettings
     public const double MinDockScale = 1.2;
     public const double MaxDockScale = 2.4;
 
-    public const double DefaultButtonGlassOpacity = 0.50;
-    public const double DefaultButtonGlassBlur = 1.00;
-    public const double DefaultButtonGlassBrightness = 1.00;
-    public const double DefaultPanelGlassOpacity = 0.58;
-    public const double DefaultPanelGlassBlur = 1.00;
-    public const double DefaultPanelGlassBrightness = 1.00;
+    public const double DefaultButtonGlassOpacity = 0.10;
+    public const double DefaultButtonGlassBlur = 1.30;
+    public const double DefaultButtonGlassBrightness = 0.60;
+    public const double DefaultPanelGlassOpacity = 0.30;
+    public const double DefaultPanelGlassBlur = 1.30;
+    public const double DefaultPanelGlassBrightness = 0.70;
 
     public AppTheme Theme { get; set; } = AppTheme.System;
 

@@ -284,6 +284,8 @@ public sealed partial class MainWindow : Window
         };
         AppTitleBar.SizeChanged += (_, _) => UpdateTitleBarInsets();
         TitleLeftButtons.SizeChanged += (_, _) => UpdateTitleBarInsets();
+        AppTitleBar.AddHandler(UIElement.PointerEnteredEvent, new PointerEventHandler(OnTitleBarPointerActivity), handledEventsToo: true);
+        AppTitleBar.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnTitleBarPointerActivity), handledEventsToo: true);
 
         // Open at ~72 % x 78 % of the work area, centred.
         DisplayArea? area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
@@ -2062,6 +2064,16 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== floating liquid glass proximity
 
+    private void OnTitleBarPointerActivity(object sender, PointerRoutedEventArgs e)
+    {
+        Point zero = new(0, 0);
+        TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
+        if (_viewerMode)
+        {
+            InfoGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
+        }
+    }
+
     private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e)
     {
         if (_editing)
@@ -2070,12 +2082,15 @@ public sealed partial class MainWindow : Window
         }
         Point p = e.GetCurrentPoint(ContentHost).Position;
         UpdateFilmstripProximity(p);
-        TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
+        // Cancel top-corner magnetic capture near the title bar boundary so heading up to
+        // click "返回" / "编辑" / "设置" never pulls the floating tree button under the cursor.
+        bool allowTopMagnet = p.Y >= 12.0;
+        TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true, allowMagnet: allowTopMagnet);
         if (_viewerMode)
         {
             PrevGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
             NextGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
-            InfoGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
+            InfoGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true, allowMagnet: allowTopMagnet);
         }
     }
 

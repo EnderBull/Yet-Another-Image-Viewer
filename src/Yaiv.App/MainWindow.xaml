@@ -190,12 +190,20 @@
             <Grid x:Name="GalleryHost" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition x:Name="DockedTreeColumn" Width="240" />
-                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <Grid x:Name="DockedTreeHost" Background="{ThemeResource LayerFillColorDefaultBrush}" />
-                <controls:ColumnSplitter x:Name="TreeSplitter" Grid.Column="1" />
-                <Grid x:Name="GalleryViewHost" Grid.Column="2" />
+                <Grid x:Name="DockedTreeHost"
+                      Grid.Column="0"
+                      Background="{ThemeResource LayerFillColorDefaultBrush}"
+                      BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                      BorderThickness="0,0,1,0" />
+                <Grid x:Name="GalleryViewHost" Grid.Column="1" />
+                <!-- Zero-gap invisible drag handle straddling the 1px sidebar divider -->
+                <controls:ColumnSplitter x:Name="TreeSplitter"
+                                         Grid.Column="1"
+                                         HorizontalAlignment="Left"
+                                         Margin="-4,0,0,0"
+                                         Canvas.ZIndex="20" />
             </Grid>
 
             <!-- Phase 4: bottom floating filmstrip host (FilmstripBar is created on first hover). -->

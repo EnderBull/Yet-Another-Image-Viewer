@@ -56,18 +56,18 @@ internal static partial class SettingsDialog
 
         // ---- frosted glass (4 floating buttons vs. Dock + Left/Right panels)
         panel.Children.Add(SectionHeader("毛玻璃与透明度"));
-        Slider btnOpacitySlider = CreatePercentSlider("悬浮按钮（4 个）背景不透明度", browse.ButtonGlassOpacity * 100.0, 0, 100, 5);
-        Slider btnBlurSlider = CreatePercentSlider("悬浮按钮（4 个）模糊强度", browse.ButtonGlassBlur * 100.0, 0, 200, 10);
-        Slider btnBrightnessSlider = CreatePercentSlider("悬浮按钮（4 个）明度", browse.ButtonGlassBrightness * 100.0, 0, 200, 5);
-        Slider panelOpacitySlider = CreatePercentSlider("Dock 栏与侧边面板背景不透明度", browse.PanelGlassOpacity * 100.0, 0, 100, 5);
-        Slider panelBlurSlider = CreatePercentSlider("Dock 栏与侧边面板模糊强度", browse.PanelGlassBlur * 100.0, 0, 200, 10);
-        Slider panelBrightnessSlider = CreatePercentSlider("Dock 栏与侧边面板明度", browse.PanelGlassBrightness * 100.0, 0, 200, 5);
-        panel.Children.Add(btnOpacitySlider);
-        panel.Children.Add(btnBlurSlider);
-        panel.Children.Add(btnBrightnessSlider);
-        panel.Children.Add(panelOpacitySlider);
-        panel.Children.Add(panelBlurSlider);
-        panel.Children.Add(panelBrightnessSlider);
+        FrameworkElement btnOpacityRow = CreatePercentSliderRow("悬浮按钮（4 个）背景不透明度", browse.ButtonGlassOpacity * 100.0, BrowseSettings.DefaultButtonGlassOpacity * 100.0, 0, 100, 5, out Slider btnOpacitySlider);
+        FrameworkElement btnBlurRow = CreatePercentSliderRow("悬浮按钮（4 个）模糊强度", browse.ButtonGlassBlur * 100.0, BrowseSettings.DefaultButtonGlassBlur * 100.0, 0, 200, 10, out Slider btnBlurSlider);
+        FrameworkElement btnBrightnessRow = CreatePercentSliderRow("悬浮按钮（4 个）明度", browse.ButtonGlassBrightness * 100.0, BrowseSettings.DefaultButtonGlassBrightness * 100.0, 0, 200, 5, out Slider btnBrightnessSlider);
+        FrameworkElement panelOpacityRow = CreatePercentSliderRow("Dock 栏与侧边面板背景不透明度", browse.PanelGlassOpacity * 100.0, BrowseSettings.DefaultPanelGlassOpacity * 100.0, 0, 100, 5, out Slider panelOpacitySlider);
+        FrameworkElement panelBlurRow = CreatePercentSliderRow("Dock 栏与侧边面板模糊强度", browse.PanelGlassBlur * 100.0, BrowseSettings.DefaultPanelGlassBlur * 100.0, 0, 200, 10, out Slider panelBlurSlider);
+        FrameworkElement panelBrightnessRow = CreatePercentSliderRow("Dock 栏与侧边面板明度", browse.PanelGlassBrightness * 100.0, BrowseSettings.DefaultPanelGlassBrightness * 100.0, 0, 200, 5, out Slider panelBrightnessSlider);
+        panel.Children.Add(btnOpacityRow);
+        panel.Children.Add(btnBlurRow);
+        panel.Children.Add(btnBrightnessRow);
+        panel.Children.Add(panelOpacityRow);
+        panel.Children.Add(panelBlurRow);
+        panel.Children.Add(panelBrightnessRow);
 
         // ---- controls & browsing
         panel.Children.Add(SectionHeader("操控与浏览"));
@@ -325,9 +325,10 @@ internal static partial class SettingsDialog
         return header;
     }
 
-    private static Slider CreatePercentSlider(string label, double initialPercent, double min, double max, double step)
+    private static FrameworkElement CreatePercentSliderRow(string label, double initialPercent, double defaultPercent,
+                                                           double min, double max, double step, out Slider slider)
     {
-        var slider = new Slider
+        var s = new Slider
         {
             Minimum = min,
             Maximum = max,
@@ -337,15 +338,48 @@ internal static partial class SettingsDialog
             Value = Math.Clamp(initialPercent, min, max),
             MaxWidth = 360,
             MinWidth = 280,
-            HorizontalAlignment = HorizontalAlignment.Left,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             ThumbToolTipValueConverter = new PercentFormatter(),
         };
-        var header = new TextBlock();
-        void UpdateHeader() => header.Text = string.Create(CultureInfo.InvariantCulture, $"{label}：{Math.Round(slider.Value):0}%");
-        UpdateHeader();
-        slider.Header = header;
-        slider.ValueChanged += (_, _) => UpdateHeader();
-        return slider;
+        var headerText = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var resetButton = new Button
+        {
+            Width = 26,
+            Height = 26,
+            Padding = new Thickness(0),
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(4),
+            Content = new FontIcon { Glyph = "\uE7A7", FontSize = 12 },
+        };
+        ToolTipService.SetToolTip(resetButton, string.Create(CultureInfo.InvariantCulture, $"恢复默认 ({Math.Round(defaultPercent):0}%)"));
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(resetButton, $"恢复{label}默认值");
+
+        void SyncState()
+        {
+            headerText.Text = string.Create(CultureInfo.InvariantCulture, $"{label}：{Math.Round(s.Value):0}%");
+            bool isDefault = Math.Abs(s.Value - defaultPercent) < 0.5;
+            resetButton.Opacity = isDefault ? 0.35 : 0.9;
+            resetButton.IsEnabled = !isDefault;
+        }
+        SyncState();
+        s.ValueChanged += (_, _) => SyncState();
+        resetButton.Click += (_, _) => s.Value = defaultPercent;
+
+        var headerRow = new Grid { ColumnSpacing = 8, MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left };
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        headerRow.Children.Add(headerText);
+        Grid.SetColumn(resetButton, 1);
+        headerRow.Children.Add(resetButton);
+
+        var container = new StackPanel { Spacing = 2, MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left };
+        container.Children.Add(headerRow);
+        container.Children.Add(s);
+        slider = s;
+        return container;
     }
 
     /// <summary>Slider thumb tooltip: "1.6x".</summary>
