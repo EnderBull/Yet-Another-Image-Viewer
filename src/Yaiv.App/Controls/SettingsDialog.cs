@@ -6,7 +6,9 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Animation;
 using Microsoft.UI.Xaml.Shapes;
+using Windows.Foundation;
 using Yaiv.App.Interop;
 using Yaiv.App.Settings;
 
@@ -174,9 +176,10 @@ internal static partial class SettingsDialog
     }
 
     /// <summary>
-    /// Replaces ContentDialog's abrupt built-in SmokeLayerBackground snap with a smooth fade on
-    /// our own ModalScrim. Leaves ContentDialog's built-in entrance animation and RenderTransform
-    /// completely untouched so XAML pointer hit-testing and scrolling remain 100% native.
+    /// Replaces ContentDialog's abrupt built-in SmokeLayerBackground snap with a smooth 220ms
+    /// fade on ModalScrim and a synchronized pure-XAML Storyboard entrance (0 -> 1 opacity,
+    /// 0.95 -> 1.0 ScaleTransform bloom) triggered on Opened after initial layout finishes.
+    /// Avoids ElementCompositionPreview completely so XAML hit-testing and scrolling stay 100% native.
     /// </summary>
     internal static void AttachSmoothDim(ContentDialog dialog, Action<bool>? onDimChanged)
     {
@@ -196,12 +199,97 @@ internal static partial class SettingsDialog
             }
         }
 
-        // Loading fires right before Loaded/Opened as WinUI starts the built-in DialogShowing
-        // transition, keeping the 220ms ModalScrim fade synchronized with the dialog appearance.
-        dialog.Loading += (_, _) => onDimChanged?.Invoke(true);
+        // Start hidden so initial first-open layout never flashes opaque before the 220ms open animation.
+        dialog.Opacity = 0.0;
+        Storyboard? openStoryboard = null;
+
         dialog.Loaded += (_, _) => ClearSmokeRectangle(dialog);
-        dialog.Opened += (sender, _) => ClearSmokeRectangle(sender);
-        dialog.Closing += (_, _) => onDimChanged?.Invoke(false);
+        dialog.Opened += (sender, _) =>
+        {
+            ClearSmokeRectangle(sender);
+            onDimChanged?.Invoke(true);
+
+            var duration = new Duration(TimeSpan.FromMilliseconds(220));
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var sb = new Storyboard { FillBehavior = FillBehavior.Stop };
+
+            dialog.Opacity = 1.0;
+            var opacityAnim = new DoubleAnimation
+            {
+                From = 0.0,
+                To = 1.0,
+                Duration = duration,
+                EasingFunction = ease,
+            };
+            Storyboard.SetTarget(opacityAnim, dialog);
+            Storyboard.SetTargetProperty(opacityAnim, "Opacity");
+            sb.Children.Add(opacityAnim);
+
+            if (FindNamedElement<FrameworkElement>(sender, "BackgroundElement") is FrameworkElement card)
+            {
+                ScaleTransform? scale = card.RenderTransform as ScaleTransform;
+                if (scale is null && card.RenderTransform is null)
+                {
+                    scale = new ScaleTransform { ScaleX = 1.0, ScaleY = 1.0 };
+                    card.RenderTransformOrigin = new Point(0.5, 0.5);
+                    card.RenderTransform = scale;
+                }
+                if (scale is not null)
+                {
+                    scale.ScaleX = 1.0;
+                    scale.ScaleY = 1.0;
+                    var sx = new DoubleAnimation
+                    {
+                        From = 0.95,
+                        To = 1.0,
+                        Duration = duration,
+                        EasingFunction = ease,
+                    };
+                    Storyboard.SetTarget(sx, scale);
+                    Storyboard.SetTargetProperty(sx, "ScaleX");
+                    sb.Children.Add(sx);
+
+                    var sy = new DoubleAnimation
+                    {
+                        From = 0.95,
+                        To = 1.0,
+                        Duration = duration,
+                        EasingFunction = ease,
+                    };
+                    Storyboard.SetTarget(sy, scale);
+                    Storyboard.SetTargetProperty(sy, "ScaleY");
+                    sb.Children.Add(sy);
+                }
+            }
+
+            openStoryboard = sb;
+            sb.Begin();
+        };
+        dialog.Closing += (_, _) =>
+        {
+            openStoryboard?.Stop();
+            openStoryboard = null;
+            dialog.Opacity = 1.0;
+            onDimChanged?.Invoke(false);
+        };
+    }
+
+    private static T? FindNamedElement<T>(DependencyObject root, string name) where T : FrameworkElement
+    {
+        int count = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < count; i++)
+        {
+            DependencyObject child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match && string.Equals(match.Name, name, StringComparison.Ordinal))
+            {
+                return match;
+            }
+            if (FindNamedElement<T>(child, name) is T nested)
+            {
+                return nested;
+            }
+        }
+        return null;
     }
 
     private static void ClearSmokeRectangle(DependencyObject root)
