@@ -58,6 +58,16 @@ foreach(name edit_pipeline edit_history gainmap_encode save_policy_exif)
     add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
 endforeach()
 
+# Phase 6: thumbnail gallery — format badges / format sort / RAW+JPG pairing /
+# format groups, on-disk thumbnail cache + compact thumbnail blocks, variable
+# capsule batch rename (two-phase plan + rollback).
+foreach(name gallery_model thumb_disk_cache batch_rename)
+    add_executable(yaiv_${name}_tests ${name}_tests.cpp)
+    target_link_libraries(yaiv_${name}_tests PRIVATE Yaiv::Core)
+    target_include_directories(yaiv_${name}_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
+endforeach()
+
 # The platform-neutral C ABI (the exact surface the C# app P/Invokes, incl. the
 # v2 yaiv_cache_* and the v3 yaiv_anim_* / yaiv_renderer_* / sub-images)
 # compiled statically together with fake decoders and a recording fake GPU
@@ -74,6 +84,10 @@ add_executable(yaiv_native_abi_tests
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/edit/atomic_file.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/edit/edit_encoders.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/edit/text_rasterizer.cpp
+    # Phase 6: thumbnail cache / thumbnail decode, gallery model, batch rename
+    # (folder picker: YAIV_E_UNSUPPORTED off Windows).
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_thumb_abi.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_gallery_abi.cpp
 )
 target_compile_definitions(yaiv_native_abi_tests PRIVATE YAIV_NATIVE_STATIC)
 target_include_directories(yaiv_native_abi_tests PRIVATE
@@ -83,6 +97,6 @@ target_include_directories(yaiv_native_abi_tests PRIVATE
 )
 target_link_libraries(yaiv_native_abi_tests PRIVATE Yaiv::Core)
 if(WIN32)
-    target_link_libraries(yaiv_native_abi_tests PRIVATE d2d1 dwrite windowscodecs ole32)
+    target_link_libraries(yaiv_native_abi_tests PRIVATE d2d1 dwrite windowscodecs ole32 shell32 uuid)
 endif()
 add_test(NAME native_abi_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_native_abi_tests>)

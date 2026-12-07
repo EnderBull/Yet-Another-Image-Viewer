@@ -20,6 +20,12 @@ internal sealed class AppSettings
     /// <summary>Phase 4: theme, mouse wheel, RAW refinement, folder sort order, filmstrip.</summary>
     public BrowseSettings Browse { get; set; } = new();
 
+    /// <summary>Phase 6 (decision Q23): on-disk thumbnail cache of the gallery.</summary>
+    public ThumbnailCacheSettings ThumbnailCache { get; set; } = new();
+
+    /// <summary>Phase 6 (decisions Q17-Q22): thumbnail gallery, pinned folders, card-copy targets.</summary>
+    public GallerySettings Gallery { get; set; } = new();
+
     public static string FilePath { get; } = Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
         "YetAnotherImageViewer",
@@ -41,6 +47,10 @@ internal sealed class AppSettings
                     loaded.Viewer.Normalize();
                     loaded.Browse ??= new BrowseSettings();
                     loaded.Browse.Normalize();
+                    loaded.ThumbnailCache ??= new ThumbnailCacheSettings();
+                    loaded.ThumbnailCache.Normalize();
+                    loaded.Gallery ??= new GallerySettings();
+                    loaded.Gallery.Normalize();
                     return loaded;
                 }
             }
@@ -63,6 +73,10 @@ internal sealed class AppSettings
             Viewer.Normalize();
             Browse ??= new BrowseSettings();
             Browse.Normalize();
+            ThumbnailCache ??= new ThumbnailCacheSettings();
+            ThumbnailCache.Normalize();
+            Gallery ??= new GallerySettings();
+            Gallery.Normalize();
             string? directory = Path.GetDirectoryName(FilePath);
             if (!string.IsNullOrEmpty(directory))
             {
@@ -267,6 +281,145 @@ internal sealed class BrowseSettings
         PanelGlassBrightness = double.IsFinite(PanelGlassBrightness)
             ? Math.Round(Math.Clamp(PanelGlassBrightness, 0.0, 2.0), 2)
             : DefaultPanelGlassBrightness;
+    }
+}
+
+/// <summary>
+/// Phase 6 (decision Q23): on-disk thumbnail cache. Only pictures on fixed local disks use
+/// it; SD cards / USB sticks / network drives are served from memory only, and nothing is
+/// ever written next to the photos.
+/// </summary>
+internal sealed class ThumbnailCacheSettings
+{
+    public const int DefaultMaxSizeMB = 512;
+    public const int MinMaxSizeMB = 32;
+    public const int MaxMaxSizeMB = 65536;
+    public const int DefaultMaxAgeDays = 30;
+    public const int MaxMaxAgeDays = 3650;
+
+    public bool DiskCacheEnabled { get; set; } = true;
+
+    /// <summary>Empty = default <c>%LOCALAPPDATA%\YetAnotherImageViewer\ThumbCache</c>.</summary>
+    public string CacheDirectory { get; set; } = string.Empty;
+
+    public int MaxSizeMB { get; set; } = DefaultMaxSizeMB;
+
+    /// <summary>Entries not used for this many days are evicted; 0 = no time limit.</summary>
+    public int MaxAgeDays { get; set; } = DefaultMaxAgeDays;
+
+    public ThumbnailCacheSettings Clone() => (ThumbnailCacheSettings)MemberwiseClone();
+
+    public static string DefaultDirectory { get; } = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "YetAnotherImageViewer",
+        "ThumbCache");
+
+    public string EffectiveDirectory => string.IsNullOrWhiteSpace(CacheDirectory) ? DefaultDirectory : CacheDirectory;
+
+    public void Normalize()
+    {
+        CacheDirectory = (CacheDirectory ?? string.Empty).Trim();
+        MaxSizeMB = Math.Clamp(MaxSizeMB, MinMaxSizeMB, MaxMaxSizeMB);
+        MaxAgeDays = Math.Clamp(MaxAgeDays, 0, MaxMaxAgeDays);
+    }
+}
+
+/// <summary>Grid grouping (decision Q21).</summary>
+internal enum GalleryGrouping
+{
+    None = 0,
+    ByFormat = 1,
+}
+
+/// <summary>
+/// Phase 6 gallery preferences: pinned folders of the tree (Q18), recent card-copy targets and
+/// the folder picker's last directory (Q20), tile size (Q22), RAW+JPG combining / grouping and
+/// collapsed groups (Q21), docked tree width / state (Q18).
+/// </summary>
+internal sealed class GallerySettings
+{
+    public const double DefaultTileSize = 160;
+    public const double MinTileSize = 100;
+    public const double MaxTileSize = 320;
+    public const double DefaultTreeWidth = 240;
+    public const double MinTreeWidth = 170;
+    public const double MaxTreeWidth = 420;
+    public const int MaxRecentFolders = 5;
+    public const int MaxPinnedFolders = 64;
+
+    public List<string> PinnedFolders { get; set; } = new();
+
+    /// <summary>Most recent first, at most <see cref="MaxRecentFolders"/>.</summary>
+    public List<string> RecentTransferFolders { get; set; } = new();
+
+    public string LastTransferDirectory { get; set; } = string.Empty;
+
+    public double GalleryTileSize { get; set; } = DefaultTileSize;
+
+    public bool CombineRawJpg { get; set; }
+
+    public bool GroupByFormat { get; set; }
+
+    public List<string> CollapsedGroups { get; set; } = new();
+
+    public double DockedTreeWidth { get; set; } = DefaultTreeWidth;
+
+    public bool DockedTreeCollapsed { get; set; }
+
+    /// <summary>Last batch rename template (capsule syntax of Yaiv.Core batch_rename.h); empty = default.</summary>
+    public string LastRenameTemplate { get; set; } = string.Empty;
+
+    public void RememberTransferTarget(string folder)
+    {
+        RecentTransferFolders.RemoveAll(f => string.Equals(f, folder, StringComparison.OrdinalIgnoreCase));
+        RecentTransferFolders.Insert(0, folder);
+        if (RecentTransferFolders.Count > MaxRecentFolders)
+        {
+            RecentTransferFolders.RemoveRange(MaxRecentFolders, RecentTransferFolders.Count - MaxRecentFolders);
+        }
+        LastTransferDirectory = folder;
+    }
+
+    public void Normalize()
+    {
+        PinnedFolders = Distinct(PinnedFolders, MaxPinnedFolders);
+        RecentTransferFolders = Distinct(RecentTransferFolders, MaxRecentFolders);
+        CollapsedGroups = Distinct(CollapsedGroups, 64);
+        LastTransferDirectory = (LastTransferDirectory ?? string.Empty).Trim();
+        LastRenameTemplate ??= string.Empty;
+        if (LastRenameTemplate.Length > 512)
+        {
+            LastRenameTemplate = string.Empty;
+        }
+        GalleryTileSize = double.IsFinite(GalleryTileSize)
+            ? Math.Round(Math.Clamp(GalleryTileSize, MinTileSize, MaxTileSize))
+            : DefaultTileSize;
+        DockedTreeWidth = double.IsFinite(DockedTreeWidth)
+            ? Math.Round(Math.Clamp(DockedTreeWidth, MinTreeWidth, MaxTreeWidth))
+            : DefaultTreeWidth;
+    }
+
+    private static List<string> Distinct(List<string>? source, int max)
+    {
+        var result = new List<string>();
+        if (source is null)
+        {
+            return result;
+        }
+        foreach (string item in source)
+        {
+            if (string.IsNullOrWhiteSpace(item) ||
+                result.Exists(r => string.Equals(r, item, StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+            result.Add(item.Trim());
+            if (result.Count >= max)
+            {
+                break;
+            }
+        }
+        return result;
     }
 }
 

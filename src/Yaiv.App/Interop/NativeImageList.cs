@@ -62,6 +62,21 @@ internal sealed unsafe class NativeImageList : IDisposable
     /// <summary>Index of a path (case / separator insensitive), -1 when not listed.</summary>
     public int IndexOf(string path) => NativeMethods.ListIndexOf(Handle, path);
 
+    /// <summary>
+    /// Phase 6: size and modified time captured by the folder scan (no file system access,
+    /// so thousands of SD card photos never cause a FileInfo I/O storm).
+    /// </summary>
+    public bool TryGetItemMeta(int index, out ulong size, out DateTime modifiedUtc)
+    {
+        modifiedUtc = default;
+        if (NativeMethods.ListGetItemMeta(Handle, index, out size, out long ns) != NativeStatus.Ok)
+        {
+            return false;
+        }
+        modifiedUtc = DateTime.UnixEpoch.AddTicks(ns / 100);
+        return true;
+    }
+
     public string? GetPath(int index)
     {
         nint h = Handle;

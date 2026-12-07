@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Phase 6 (decision Q23): drive type check, on-disk thumbnail cache and the fast
+// thumbnail decode of the gallery (yaiv_is_removable_drive, yaiv_thumb_cache_*,
+// yaiv_decode_thumbnail). Platform neutral except the drive type / default
+// folder lookups (#ifdef _WIN32). No COM: nothing here holds a COM object.
+#include "yaiv_native.h"
+
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
+#include <filesystem>
+#include <iterator>
+#include <memory>
+#include <new>
+#include <string>
+#include <system_error>
+#include <vector>
+
+#include "abi_types.h"
+#include "platform_decoders.h"
+#include "yaiv/core/directory_scanner.h"
+#include "yaiv/core/pixel_convert.h"
+#include "yaiv/core/thumb_blob.h"
+#include "yaiv/core/thumb_disk_cache.h"
+#include "yaiv/core/utf8.h"
+
+#if defined(_WIN32)
+#  include <windows.h>
+#endif
+
+#if defined(YAIV_HAVE_TURBOJPEG)
+#  include <turbojpeg.h>
+#  include "codecs/jpeg_decoder.h"
+#endif
+
+namespace {
+
+namespace core = yaiv::core;
+namespace fs = std::filesystem;
+using yaiv::native::abi::CopyString;
+using yaiv::native::abi::FromDecodeStatus;
+
+constexpr std::uint32_t kDefaultThumbEdge = 360;
+constexpr std::uint32_t kMinThumbEdge = 16;
+constexpr std::uint32_t kMaxThumbEdge = 2048;
+constexpr int kThumbJpegQuality = 85;
+
+// Process-wide cache: a function-local static (thread-safe initialisation,
+// plain C++ members only, so destruction at process exit is harmless).
+core::ThumbDiskCache& Cache() {
+    static core::ThumbDiskCache cache(core::ThumbCacheConfig{false, "", 0, core::kDefaultThumbCacheAgeDays});
+    return cache;
+}
+
+std::string DefaultCacheDirectory() {
+#if defined(_WIN32)
+    wchar_t buffer[32768];
+    const DWORD n = ::GetEnvironmentVariableW(L"LOCALAPPDATA", buffer, static_cast<DWORD>(std::size(buffer)));
+    if (n == 0 || n >= std::size(buffer)) {
+        return {};
+    }
+    const fs::path dir = fs::path(std::wstring(buffer, n)) / L"YetAnotherImageViewer" / L"ThumbCache";
+    return core::PathToUtf8(dir);
+#else
+    fs::path base;
+    if (const char* xdg = std::getenv("XDG_CACHE_HOME"); xdg != nullptr && *xdg != '\0') {
+        base = core::PathFromUtf8(xdg);
+    } else if (const char* home = std::getenv("HOME"); home != nullptr && *home != '\0') {
+        base = core::PathFromUtf8(home) / ".cache";
+    } else {
+        return {};
+    }
+    return core::PathToUtf8(base / "YetAnotherImageViewer" / "ThumbCache");
+#endif
+}
+
+bool IsRemovable(std::string_view utf8Path) {
+#if defined(_WIN32)
+    try {
+        const std::wstring wide = core::PathFromUtf8(utf8Path).wstring();
+        std::vector<wchar_t> root(wide.size() + 2, L'\0');
+        if (!::GetVolumePathNameW(wide.c_str(), root.data(), static_cast<DWORD>(root.size()))) {
+            return true;  // unknown volume: never cache on disk
+        }
+        const UINT type = ::GetDriveTypeW(root.data());
+        return !(type == DRIVE_FIXED || type == DRIVE_RAMDISK);
+    } catch (...) {
+        return true;
+    }
+#else
+    (void)utf8Path;
+    return false;
+#endif
+}
+
+std::shared_ptr<const core::DecodedImage> FromBlob(const std::vector<std::uint8_t>& blob) {
+    std::span<const std::uint8_t> payload;
+    const auto info = core::ReadThumbBlob(blob, &payload);
+    if (!info) {
+        return nullptr;
+    }
+    core::DecodedImage image;
+    if (info->codec == core::ThumbCodec::Qoi) {
+        const auto pixels = core::QoiDecodeBgra(payload, info->width, info->height);
+        if (!pixels) {
+            return nullptr;
+        }
+        image.frame = core::FrameBuffer::Allocate(info->width, info->height, core::PixelFormat::Bgra8Premultiplied);
+        if (!image.frame.Valid()) {
+            return nullptr;
+        }
+        const std::size_t rowBytes = static_cast<std::size_t>(info->width) * 4u;
+        for (std::uint32_t y = 0; y < info->height; ++y) {
+            std::memcpy(image.frame.Row(y), pixels->data() + y * rowBytes, rowBytes);
+        }
+    } else {
+#if defined(YAIV_HAVE_TURBOJPEG)
+        core::DecodeRequest request;
+        request.format = core::PixelFormat::Bgra8Premultiplied;
+        request.quality = core::QualityTier::Full;
+        request.applyExifOrientation = false;
+        request.allowHdrPromotion = false;
+        core::DecodeResult decoded =
+            yaiv::native::codecs::DecodeJpegMemory(payload.data(), payload.size(), request, 1);
+        if (decoded.status != core::DecodeStatus::Ok || decoded.image.frame.Width() != info->width ||
+            decoded.image.frame.Height() != info->height ||
+            decoded.image.frame.Format() != core::PixelFormat::Bgra8Premultiplied) {
+            return nullptr;
+        }
+        image.frame = std::move(decoded.image.frame);
+#else
+        return nullptr;  // written by a build with libjpeg-turbo: a miss here
+#endif
+    }
+    image.sourceWidth = info->sourceWidth;
+    image.sourceHeight = info->sourceHeight;
+    image.exifOrientation = info->exifOrientation;
+    image.flags = info->flags | core::kImageFlagThumbCache;
+    image.formatName = info->formatName;
+    return std::make_shared<const core::DecodedImage>(std::move(image));
+}
+
+std::vector<std::uint8_t> ToBlob(const core::DecodedImage& image) {
+    const core::FrameBuffer& f = image.frame;
+    core::ThumbBlobInfo info;
+    info.flags = image.flags & ~static_cast<std::uint32_t>(core::kImageFlagThumbCache);
+    info.width = f.Width();
+    info.height = f.Height();
+    info.sourceWidth = image.sourceWidth;
+    info.sourceHeight = image.sourceHeight;
+    info.exifOrientation = image.exifOrientation;
+    info.formatName = image.formatName;
+    const auto* base = reinterpret_cast<const std::uint8_t*>(f.Data());
+#if defined(YAIV_HAVE_TURBOJPEG)
+    if (core::IsOpaqueBgra(base, f.Width(), f.Height(), f.Stride())) {
+        tjhandle tj = tj3Init(TJINIT_COMPRESS);
+        if (tj != nullptr) {
+            unsigned char* jpeg = nullptr;
+            size_t jpegSize = 0;
+            const bool ok = tj3Set(tj, TJPARAM_QUALITY, kThumbJpegQuality) == 0 &&
+                            tj3Set(tj, TJPARAM_SUBSAMP, TJSAMP_420) == 0 &&
+                            tj3Compress8(tj, base, static_cast<int>(f.Width()), static_cast<int>(f.Stride()),
+                                         static_cast<int>(f.Height()), TJPF_BGRA, &jpeg, &jpegSize) == 0 &&
+                            jpeg != nullptr && jpegSize > 0;
+            std::vector<std::uint8_t> blob;
+            if (ok) {
+                info.codec = core::ThumbCodec::Jpeg;
+                blob = core::WriteThumbBlob(info, std::span<const std::uint8_t>(jpeg, jpegSize));
+            }
+            tj3Free(jpeg);
+            tj3Destroy(tj);
+            if (ok) {
+                return blob;
+            }
+        }
+    }
+#endif
+    // Lossless compact block (transparency, or no JPEG encoder in this build).
+    info.codec = core::ThumbCodec::Qoi;
+    const std::size_t rowBytes = static_cast<std::size_t>(f.Width()) * 4u;
+    std::vector<std::uint8_t> packed;
+    const std::uint8_t* pixels = base;
+    if (f.Stride() != rowBytes) {
+        packed.resize(rowBytes * f.Height());
+        for (std::uint32_t y = 0; y < f.Height(); ++y) {
+            std::memcpy(packed.data() + y * rowBytes, f.Row(y), rowBytes);
+        }
+        pixels = packed.data();
+    }
+    const std::vector<std::uint8_t> qoi = core::QoiEncodeBgra(pixels, f.Width(), f.Height());
+    if (qoi.empty()) {
+        return {};
+    }
+    return core::WriteThumbBlob(info, qoi);
+}
+
+}  // namespace
+
+extern "C" {
+
+int32_t YAIV_CALL yaiv_is_removable_drive(const char* utf8Path) {
+    if (utf8Path == nullptr || *utf8Path == '\0') {
+        return 0;
+    }
+    return IsRemovable(utf8Path) ? 1 : 0;
+}
+
+yaiv_status YAIV_CALL yaiv_thumb_cache_configure(int32_t enabled, const char* utf8Dir, uint64_t maxBytes,
+                                                 uint32_t maxAgeDays) {
+    try {
+        core::ThumbCacheConfig config;
+        config.enabled = enabled != 0;
+        config.cacheDir = (utf8Dir != nullptr && *utf8Dir != '\0') ? std::string(utf8Dir) : DefaultCacheDirectory();
+        config.maxBytes = maxBytes;
+        config.maxAgeDays = maxAgeDays;
+        Cache().Configure(config);
+        return config.cacheDir.empty() && config.enabled ? YAIV_E_NOT_FOUND : YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_thumb_cache_get_directory(char* buffer, int32_t bufferSize, int32_t* requiredSize) {
+    try {
+        std::string dir = Cache().Config().cacheDir;
+        if (dir.empty()) {
+            dir = DefaultCacheDirectory();
+        }
+        return CopyString(dir, buffer, bufferSize, requiredSize);
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_thumb_cache_stats(uint64_t* outBytes, uint32_t* outEntries) {
+    if (outBytes != nullptr) *outBytes = 0;
+    if (outEntries != nullptr) *outEntries = 0;
+    try {
+        const core::ThumbCacheStats stats = Cache().QueryStats();
+        if (outBytes != nullptr) *outBytes = stats.totalBytes;
+        if (outEntries != nullptr) *outEntries = stats.entryCount;
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_thumb_cache_clear(void) {
+    try {
+        return Cache().ClearAll() ? YAIV_OK : YAIV_E_IO;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_thumb_cache_prune(void) {
+    try {
+        Cache().Prune();
+        return YAIV_OK;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEdge, int32_t useDiskCache,
+                                            int32_t* cancelFlag, yaiv_image** outImage) {
+    if (outImage == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    *outImage = nullptr;
+    if (utf8Path == nullptr || *utf8Path == '\0') {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        const std::uint32_t edge = maxEdge == 0 ? kDefaultThumbEdge : std::clamp(maxEdge, kMinThumbEdge, kMaxThumbEdge);
+        const core::CancellationToken cancel(cancelFlag);
+        if (cancel.IsCancelled()) {
+            return YAIV_E_CANCELLED;
+        }
+        std::error_code ec;
+        const fs::path path = core::PathFromUtf8(utf8Path);
+        const std::uintmax_t size = fs::file_size(path, ec);
+        if (ec) {
+            return fs::exists(path, ec) ? YAIV_E_IO : YAIV_E_NOT_FOUND;
+        }
+        const fs::file_time_type mtime = fs::last_write_time(path, ec);
+        if (ec) {
+            return YAIV_E_IO;
+        }
+
+        const core::ThumbCacheKey key{utf8Path, static_cast<std::uint64_t>(size), core::FileTimeToUnixNs(mtime), edge};
+        const bool disk = useDiskCache != 0 && Cache().Enabled() && !IsRemovable(utf8Path);
+        if (disk) {
+            if (const auto blob = Cache().Get(key)) {
+                if (auto cached = FromBlob(*blob)) {
+                    *outImage = new yaiv_image{std::move(cached)};
+                    return YAIV_OK;
+                }
+            }
+        }
+
+        core::DecodeRequest request;
+        request.format = core::PixelFormat::Bgra8Premultiplied;
+        request.quality = core::QualityTier::Preview;  // RAW embedded JPEG, DCT scaling, ...
+        request.maxWidth = edge;
+        request.maxHeight = edge;
+        request.applyExifOrientation = true;
+        request.allowHdrPromotion = false;
+        request.cancel = cancel;
+        core::DecodeResult result = yaiv::native::Registry().Decode(utf8Path, request);
+        if (result.status != core::DecodeStatus::Ok) {
+            return FromDecodeStatus(result.status);
+        }
+        if (!result.image.frame.Valid()) {
+            return YAIV_E_FAILED;
+        }
+        core::DecodedImage image = std::move(result.image);
+        if (image.frame.Format() != core::PixelFormat::Bgra8Premultiplied) {
+            core::ToBgra8Options options;
+            options.hdrContent = (image.flags & core::kImageFlagHdr) != 0;
+            options.contentPeakNits = image.contentPeakNits;
+            core::FrameBuffer converted = core::ConvertToBgra8(image.frame, options);
+            if (!converted.Valid()) {
+                return YAIV_E_OUT_OF_MEMORY;
+            }
+            image.frame = std::move(converted);
+            image.flags &= ~static_cast<std::uint32_t>(core::kImageFlagHdr);
+            image.contentPeakNits = 0.0f;
+        }
+        if (disk && !cancel.IsCancelled()) {
+            const std::vector<std::uint8_t> blob = ToBlob(image);
+            if (!blob.empty()) {
+                Cache().Put(key, blob);  // best effort: a failed write is just a future miss
+            }
+        }
+        *outImage = new yaiv_image{std::make_shared<const core::DecodedImage>(std::move(image))};
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+}  // extern "C"

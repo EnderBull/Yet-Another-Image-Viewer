@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -25,10 +26,16 @@ enum class ScanStatus : std::int32_t {
 // modified-time / file-size sort orders. 0 when unknown.
 struct ImageFileInfo {
     std::uint64_t size = 0;
-    std::int64_t modifiedTime = 0;  // file clock ticks (ns); only the order matters
+    // Phase 6: nanoseconds since the Unix epoch (UTC), converted from the file
+    // clock (FILETIME on Windows) so it can be handed out as yaiv_list_get_item_meta.
+    std::int64_t modifiedTime = 0;
 
     friend bool operator==(const ImageFileInfo&, const ImageFileInfo&) = default;
 };
+
+// Phase 6: file clock time -> nanoseconds since the Unix epoch (UTC), and back.
+std::int64_t FileTimeToUnixNs(std::filesystem::file_time_type time) noexcept;
+std::filesystem::file_time_type UnixNsToFileTime(std::int64_t unixNs) noexcept;
 
 struct ScanResult {
     ScanStatus status = ScanStatus::NotFound;

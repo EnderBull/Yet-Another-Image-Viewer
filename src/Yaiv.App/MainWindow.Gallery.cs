@@ -1,0 +1,1008 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Diagnostics;
+using System.Globalization;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Media;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using WinRT.Interop;
+using Yaiv.App.Controls;
+using Yaiv.App.Imaging;
+using Yaiv.App.Interop;
+using Yaiv.App.Settings;
+using Yaiv.App.Transfers;
+using SortKey = Yaiv.App.Interop.SortKey;
+
+namespace Yaiv.App;
+
+/// <summary>
+/// Phase 6 (decisions Q17-Q23): thumbnail grid mode of the main window.
+/// <list type="bullet">
+/// <item>Opening a folder (button, drag &amp; drop, folder tree, command line) shows the grid;
+/// a single picture still opens the viewer directly.</item>
+/// <item>Grid → viewer (double click / Enter) and viewer → grid ("← 返回", Backspace, Esc) with
+/// the photo flying between its card and the canvas (non-linear ease-out), falling back to a
+/// fade when a rectangle cannot be measured.</item>
+/// <item>Docked, resizable folder tree with pinned folders; photos dragged onto a folder are
+/// copied (other volume) or moved (same volume; Ctrl = copy, Shift = move).</item>
+/// <item>Context menu: open, copy to / move to (folder picker opened at the last target +
+/// up to five recent targets), batch rename (F2), delete to the Recycle Bin (Delete),
+/// reveal in Explorer, copy path.</item>
+/// <item>Background multi-task transfers with the collapsible progress tray; the grid and the
+/// image list refresh when a task touches the open folder.</item>
+/// </list>
+/// Windows-only UI: statically written, to be compiled and verified on Windows 11.
+/// </summary>
+public sealed partial class MainWindow
+{
+    private static readonly TimeSpan EnterTransition = TimeSpan.FromMilliseconds(280);
+    private static readonly TimeSpan ReturnTransition = TimeSpan.FromMilliseconds(260);
+
+    private bool _galleryMode;
+    private ThumbnailGalleryView? _gallery;
+    private GalleryThumbnailService? _galleryThumbs;
+    private FolderTreePanel? _dockedTree;
+    private FileTransferManager? _transfers;
+    private TransferProgressTray? _tray;
+    private GalleryTransitionOverlay? _transition;
+    private bool _cacheListBound;
+    private bool _galleryDialogOpen;
+    private bool _transitionFrameShown;
+    private double _treeWidthAtDragStart;
+    private int _galleryReloadGeneration;
+
+    private bool AnyDialogOpen => _settingsOpen || _deleteDialogOpen || _galleryDialogOpen;
+
+    // ================================================================== setup
+
+    private ThumbnailGalleryView EnsureGallery()
+    {
+        if (_gallery is not null)
+        {
+            return _gallery;
+        }
+        ConfigureThumbnailCache();
+        _galleryThumbs = new GalleryThumbnailService(DispatcherQueue);
+        _gallery = new ThumbnailGalleryView();
+        GallerySettings g = AppConfig.Gallery;
+        _gallery.SetToolbarState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending, g.GroupByFormat,
+                                 g.CombineRawJpg, g.GalleryTileSize);
+        _gallery.OpenRequested += (_, entry) => OpenFromGallery(entry);
+        _gallery.ContextMenuRequested += (_, args) => ShowGalleryContextMenu(args);
+        _gallery.ActionRequested += (_, action) => OnGalleryAction(action);
+        _gallery.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
+        _gallery.GroupingChanged += (_sender, group) =>
+        {
+            AppConfig.Gallery.GroupByFormat = group;
+            AppConfig.TrySave(out _);
+            RebuildGallery(focusPath: null, resetScroll: true);
+        };
+        _gallery.CombineChanged += (_sender, combine) =>
+        {
+            AppConfig.Gallery.CombineRawJpg = combine;
+            AppConfig.TrySave(out _);
+            RebuildGallery(focusPath: null, resetScroll: false);
+        };
+        _gallery.TileSizeChanged += (_sender, size) =>
+        {
+            AppConfig.Gallery.GalleryTileSize = size;
+            AppConfig.TrySave(out _);
+        };
+        _gallery.GroupCollapsedChanged += (_sender, change) =>
+        {
+            List<string> collapsed = AppConfig.Gallery.CollapsedGroups;
+            collapsed.RemoveAll(k => string.Equals(k, change.Key, StringComparison.OrdinalIgnoreCase));
+            if (change.Collapsed)
+            {
+                collapsed.Add(change.Key);
+            }
+            AppConfig.TrySave(out _);
+        };
+        GalleryViewHost.Children.Add(_gallery);
+
+        TreeSplitter.DragDelta += (_, dx) =>
+        {
+            if (_treeWidthAtDragStart <= 0)
+            {
+                _treeWidthAtDragStart = DockedTreeColumn.ActualWidth;
+            }
+            double width = Math.Clamp(_treeWidthAtDragStart + dx, GallerySettings.MinTreeWidth, GallerySettings.MaxTreeWidth);
+            DockedTreeColumn.Width = new GridLength(width);
+        };
+        TreeSplitter.DragCompleted += (_, _) =>
+        {
+            _treeWidthAtDragStart = 0;
+            AppConfig.Gallery.DockedTreeWidth = DockedTreeColumn.ActualWidth;
+            AppConfig.TrySave(out _);
+        };
+        ApplyDockedTreeLayout();
+        return _gallery;
+    }
+
+    private void ConfigureThumbnailCache()
+    {
+        ThumbnailCacheSettings t = AppConfig.ThumbnailCache;
+        NativeGallery.ConfigureThumbnailCache(t.DiskCacheEnabled, t.CacheDirectory,
+                                              (ulong)t.MaxSizeMB * 1024UL * 1024UL, (uint)t.MaxAgeDays);
+        if (_galleryThumbs is not null && _list?.Directory is string dir)
+        {
+            _galleryThumbs.UseDiskCache = t.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
+        }
+    }
+
+    private FolderTreePanel EnsureDockedTree()
+    {
+        if (_dockedTree is not null)
+        {
+            return _dockedTree;
+        }
+        _dockedTree = new FolderTreePanel(docked: true);
+        HookTreeCommon(_dockedTree);
+        _dockedTree.CloseRequested += (_, _) => SetDockedTreeCollapsed(true);
+        DockedTreeHost.Children.Add(_dockedTree);
+        _dockedTree.SetOpen(true);
+        return _dockedTree;
+    }
+
+    /// <summary>Pinned folders + drop target, shared by the floating and the docked tree.</summary>
+    private void HookTreeCommon(FolderTreePanel tree)
+    {
+        tree.SetPinnedFolders(AppConfig.Gallery.PinnedFolders);
+        tree.PinRequested += (_, request) => SetPinned(request.Path, request.Pin);
+        tree.FilesDropped += (_, drop) => StartTransfer(drop.Copy ? TransferKind.Copy : TransferKind.Move, drop.Groups,
+                                                        drop.Folder, remember: false);
+        if (tree.IsDocked)
+        {
+            tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
+        }
+    }
+
+    private void SetPinned(string path, bool pin)
+    {
+        List<string> pinned = AppConfig.Gallery.PinnedFolders;
+        pinned.RemoveAll(p => string.Equals(Path.TrimEndingDirectorySeparator(p), Path.TrimEndingDirectorySeparator(path),
+                                            StringComparison.OrdinalIgnoreCase));
+        if (pin)
+        {
+            pinned.Add(path);
+        }
+        AppConfig.TrySave(out _);
+        _tree?.SetPinnedFolders(pinned);
+        _dockedTree?.SetPinnedFolders(pinned);
+        ShowHint(pin ? $"已固定到顶部：{Path.GetFileName(Path.TrimEndingDirectorySeparator(path))}" : "已取消固定");
+    }
+
+    private void SetDockedTreeCollapsed(bool collapsed)
+    {
+        AppConfig.Gallery.DockedTreeCollapsed = collapsed;
+        AppConfig.TrySave(out _);
+        ApplyDockedTreeLayout();
+        if (!collapsed && _galleryMode)
+        {
+            _ = EnsureDockedTree().RevealAsync(_list?.Directory);
+        }
+        _gallery?.Focus(FocusState.Programmatic);
+    }
+
+    private void ApplyDockedTreeLayout()
+    {
+        bool collapsed = AppConfig.Gallery.DockedTreeCollapsed;
+        DockedTreeColumn.Width = collapsed ? new GridLength(0) : new GridLength(AppConfig.Gallery.DockedTreeWidth);
+        DockedTreeHost.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+        TreeSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
+    }
+
+    private void DockedTreeToggleButton_Click(object sender, RoutedEventArgs e) =>
+        SetDockedTreeCollapsed(!AppConfig.Gallery.DockedTreeCollapsed);
+
+    private void BackButton_Click(object sender, RoutedEventArgs e) => BackToGallery();
+
+    // ================================================================== mode switches
+
+    /// <summary>A folder was opened: show its grid (decision Q17).</summary>
+    private void EnterGalleryForList(string? focusPath)
+    {
+        if (_list is null)
+        {
+            return;
+        }
+        ThumbnailGalleryView gallery = EnsureGallery();
+        if (_galleryThumbs is not null && _list.Directory is string dir)
+        {
+            _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
+        }
+        ShowGalleryVisuals();
+        RebuildGallery(focusPath, resetScroll: focusPath is null);
+        if (focusPath is not null)
+        {
+            int index = gallery.IndexOfPath(focusPath);
+            gallery.FocusEntry(index, select: true, center: true);
+        }
+        gallery.Focus(FocusState.Programmatic);
+    }
+
+    /// <summary>Leaves the viewer (if shown) and makes the grid + docked tree visible.</summary>
+    private void ShowGalleryVisuals()
+    {
+        LeaveViewerForGallery();
+        _galleryMode = true;
+        WelcomePanel.Visibility = Visibility.Collapsed;
+        WelcomeError.Visibility = Visibility.Collapsed;
+        GalleryHost.Opacity = 1.0;
+        GalleryHost.Visibility = Visibility.Visible;
+        TreeGlassButton.Visibility = Visibility.Collapsed;
+        DockedTreeToggleButton.Visibility = Visibility.Visible;
+        BackButton.Visibility = Visibility.Collapsed;
+        if (!AppConfig.Gallery.DockedTreeCollapsed)
+        {
+            _ = EnsureDockedTree().RevealAsync(_list?.Directory);
+        }
+        UpdateTitle(_list?.Directory);
+        if (_list?.Directory is string dir && string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(dir))))
+        {
+            TitleText.Text = dir;
+        }
+        UpdateGlassSuppression();
+    }
+
+    /// <summary>Stops everything the viewer does and hides it (the grid takes over).</summary>
+    private void LeaveViewerForGallery()
+    {
+        if (!_viewerMode)
+        {
+            return;
+        }
+        ReleaseHeldKey();
+        CancelPendingDeleteDoubleTap();
+        StopAnimationPlayback();
+        HideFilmstrip();
+        SetInfoOpen(false);
+        SetTreeOpen(false);
+        _loader.CancelFull();
+        _dwellTimer.Stop();
+        _awaitIndex = -1;
+        _awaitFullIndex = -1;
+        _sequence++;
+        _shownIndex = -1;
+        _viewerMode = false;
+        Viewer.Clear();
+        Viewer.Visibility = Visibility.Collapsed;
+        StatusBar.Visibility = Visibility.Collapsed;
+        EditButton.Visibility = Visibility.Collapsed;
+        PrevGlassButton.Visibility = Visibility.Collapsed;
+        NextGlassButton.Visibility = Visibility.Collapsed;
+        InfoGlassButton.Visibility = Visibility.Collapsed;
+        _cache?.ReleaseBurst();
+        UpdateFloatingBackdropMode();
+    }
+
+    /// <summary>Hides the grid (a single picture was opened, or back to the welcome canvas).</summary>
+    private void HideGalleryVisuals()
+    {
+        if (!_galleryMode)
+        {
+            return;
+        }
+        _galleryMode = false;
+        _galleryThumbs?.CancelAll();
+        GalleryHost.Visibility = Visibility.Collapsed;
+        DockedTreeToggleButton.Visibility = Visibility.Collapsed;
+        TreeGlassButton.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateBackButton()
+    {
+        BackButton.Visibility = _viewerMode && !_editing && _list is not null && _list.Count > 0
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+    }
+
+    /// <summary>Rebuilds the cards from the current list (sort / group / RAW+JPG settings).</summary>
+    private void RebuildGallery(string? focusPath, bool resetScroll)
+    {
+        if (_gallery is null || _galleryThumbs is null)
+        {
+            return;
+        }
+        if (_list is null)
+        {
+            _gallery.SetData(GallerySnapshot.Empty, _galleryThumbs, resetScroll: true);
+            return;
+        }
+        GallerySnapshot snapshot;
+        try
+        {
+            GallerySettings g = AppConfig.Gallery;
+            snapshot = NativeGallery.Build(_list, g.CombineRawJpg, g.GroupByFormat, g.CollapsedGroups);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            ShowHint("当前 Yaiv.Native.dll 不支持缩略图网格，请重新编译原生模块");
+            snapshot = GallerySnapshot.Empty;
+        }
+        _gallery.SetData(snapshot, _galleryThumbs, focusPath, resetScroll);
+    }
+
+    // ================================================================== grid -> viewer
+
+    private void OpenFromGallery(GalleryEntry entry)
+    {
+        if (_list is null || _gallery is null || _editing || AnyDialogOpen)
+        {
+            return;
+        }
+        int listIndex = _list.IndexOf(entry.PrimaryPath);
+        if (listIndex < 0)
+        {
+            return;
+        }
+        GalleryTransitionOverlay transition = _transition ??= new GalleryTransitionOverlay(TransitionLayer, DispatcherQueue);
+        bool measured = _gallery.TryGetCardImageRect(entry.EntryIndex, ContentHost, out Rect from, out var bitmap);
+        uint sourceWidth = 0;
+        uint sourceHeight = 0;
+        bool sized = _galleryThumbs?.TryGetSourceSize(entry.ThumbnailPath, out sourceWidth, out sourceHeight) == true;
+
+        // Switch to the viewer underneath the flying photo.
+        _galleryMode = false;
+        _galleryThumbs?.CancelAll();
+        _list.Select(listIndex);
+        if (!_cacheListBound)
+        {
+            EnsureCache()?.SetList(_list);
+            _cacheListBound = true;
+        }
+        RefreshFilmstripSource();
+        EnterViewerMode();
+        DockedTreeToggleButton.Visibility = Visibility.Collapsed;
+        TreeGlassButton.Visibility = Visibility.Visible;
+        UpdateBackButton();
+        _shownIndex = -1;
+        _transitionFrameShown = false;
+        ShowIndex(listIndex);
+
+        if (!measured || bitmap is null || !sized)
+        {
+            GalleryHost.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ContentHost.UpdateLayout();
+        Rect to = FitRect(sourceWidth, sourceHeight);
+        Viewer.Opacity = 0.0;
+        transition.Play(bitmap, from, to, EnterTransition, quintic: true,
+            onProgress: p => GalleryHost.Opacity = 1.0 - p,
+            onCompleted: () =>
+            {
+                GalleryHost.Visibility = Visibility.Collapsed;
+                GalleryHost.Opacity = 1.0;
+                Viewer.Opacity = 1.0;
+                if (_transitionFrameShown)
+                {
+                    transition.Release();  // the frame was already on screen (prefetched)
+                }
+            },
+            holdAtEnd: true);
+    }
+
+    /// <summary>Where the viewer's "fit" shows a picture (never enlarged), in ContentHost DIPs.</summary>
+    private Rect FitRect(uint sourceWidth, uint sourceHeight)
+    {
+        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
+        double viewW = Viewer.ActualWidth;
+        double viewH = Viewer.ActualHeight;
+        if (viewW <= 0 || viewH <= 0 || sourceWidth == 0 || sourceHeight == 0)
+        {
+            return default;
+        }
+        double fit = Math.Min(Math.Min(viewW * scale / sourceWidth, viewH * scale / sourceHeight), 1.0);
+        double w = sourceWidth * fit / scale;
+        double h = sourceHeight * fit / scale;
+        Point origin = new(0, 0);
+        try
+        {
+            origin = Viewer.TransformToVisual(ContentHost).TransformPoint(new Point(0, 0));
+        }
+        catch (ArgumentException)
+        {
+        }
+        return new Rect(origin.X + (viewW - w) / 2, origin.Y + (viewH - h) / 2, w, h);
+    }
+
+    // ================================================================== viewer -> grid
+
+    private bool CanReturnToGallery => _viewerMode && !_editing && !_editorStarting && _list is not null && _list.Count > 0;
+
+    private void BackToGallery()
+    {
+        if (!CanReturnToGallery || _list is null)
+        {
+            return;
+        }
+        string? current = _currentPath;
+        bool galleryExisted = _gallery is not null;
+        ThumbnailGalleryView gallery = EnsureGallery();
+        GalleryTransitionOverlay transition = _transition ??= new GalleryTransitionOverlay(TransitionLayer, DispatcherQueue);
+
+        // Capture the picture's on-screen rectangle before the viewer goes away.
+        Rect from = default;
+        bool haveFrom = false;
+        if (Viewer.HasImage && Viewer.SourceWidth > 0)
+        {
+            try
+            {
+                Point a = Viewer.ImageToView(0, 0);
+                Point b = Viewer.ImageToView(Viewer.SourceWidth, Viewer.SourceHeight);
+                GeneralTransform t = Viewer.TransformToVisual(ContentHost);
+                Rect r = t.TransformBounds(new Rect(Math.Min(a.X, b.X), Math.Min(a.Y, b.Y),
+                                                    Math.Abs(b.X - a.X), Math.Abs(b.Y - a.Y)));
+                // Zoomed in: only the visible part flies back.
+                double left = Math.Max(r.X, 0);
+                double top = Math.Max(r.Y, 0);
+                double right = Math.Min(r.X + r.Width, ContentHost.ActualWidth);
+                double bottom = Math.Min(r.Y + r.Height, ContentHost.ActualHeight);
+                if (right - left > 4 && bottom - top > 4)
+                {
+                    from = new Rect(left, top, right - left, bottom - top);
+                    haveFrom = true;
+                }
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        if (_galleryThumbs is not null && _list.Directory is string dir)
+        {
+            _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
+        }
+        ShowGalleryVisuals();
+        // The list may have changed while viewing (delete, export, re-sort): always rebuild.
+        RebuildGallery(current, resetScroll: !galleryExisted);
+        int index = current is null ? -1 : gallery.IndexOfPath(current);
+        GalleryHost.Opacity = 0.0;
+        GalleryHost.UpdateLayout();
+        gallery.FocusEntry(index, select: true, center: true);
+        GalleryHost.UpdateLayout();
+        gallery.Focus(FocusState.Programmatic);
+
+        if (haveFrom && index >= 0 && gallery.TryGetCardImageRect(index, ContentHost, out Rect to, out var bitmap) &&
+            bitmap is not null)
+        {
+            transition.Play(bitmap, from, to, ReturnTransition, quintic: false,
+                onProgress: p => GalleryHost.Opacity = p,
+                onCompleted: () => GalleryHost.Opacity = 1.0);
+        }
+        else
+        {
+            FadeInGallery();  // no measurable target: plain cross-fade, never a stuck overlay
+        }
+    }
+
+    private void FadeInGallery()
+    {
+        var clock = Stopwatch.StartNew();
+        void Tick(object? sender, object e)
+        {
+            double t = Math.Clamp(clock.Elapsed.TotalSeconds / 0.2, 0, 1);
+            GalleryHost.Opacity = 1 - Math.Pow(1 - t, 3);
+            if (t >= 1)
+            {
+                CompositionTarget.Rendering -= Tick;
+            }
+        }
+        CompositionTarget.Rendering += Tick;
+    }
+
+    // ================================================================== context menu & actions
+
+    private void ShowGalleryContextMenu(GalleryContextMenuArgs args)
+    {
+        if (_gallery is null)
+        {
+            return;
+        }
+        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
+        if (selected.Count == 0)
+        {
+            return;
+        }
+        var menu = new MenuFlyout();
+
+        var open = new MenuFlyoutItem { Text = "打开大图", Icon = new FontIcon { Glyph = "\uE8A7" } };
+        GalleryEntry clicked = args.EntryIndex >= 0 && args.EntryIndex < _gallery.Snapshot.Entries.Count
+            ? _gallery.Snapshot.Entries[args.EntryIndex]
+            : selected[0];
+        open.Click += (_, _) => OpenFromGallery(clicked);
+        menu.Items.Add(open);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy));
+        menu.Items.Add(BuildTransferSubMenu(TransferKind.Move));
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var rename = new MenuFlyoutItem
+        {
+            Text = selected.Count > 1 ? "批量重命名…" : "重命名…",
+            Icon = new FontIcon { Glyph = "\uE8AC" },
+            KeyboardAcceleratorTextOverride = "F2",
+        };
+        rename.Click += (_, _) => OnGalleryAction(GalleryAction.Rename);
+        menu.Items.Add(rename);
+        var delete = new MenuFlyoutItem
+        {
+            Text = "删除…",
+            Icon = new FontIcon { Glyph = "\uE74D" },
+            KeyboardAcceleratorTextOverride = "Delete",
+        };
+        delete.Click += (_, _) => OnGalleryAction(GalleryAction.Delete);
+        menu.Items.Add(delete);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
+        var reveal = new MenuFlyoutItem { Text = "在资源管理器中显示", Icon = new FontIcon { Glyph = "\uE838" } };
+        reveal.Click += (_, _) => RevealInExplorer(clicked.PrimaryPath);
+        menu.Items.Add(reveal);
+        var copyPath = new MenuFlyoutItem { Text = "复制路径", Icon = new FontIcon { Glyph = "\uE8C8" } };
+        copyPath.Click += (_, _) =>
+        {
+            var package = new DataPackage();
+            package.SetText(string.Join(Environment.NewLine, selected.SelectMany(e => e.Files)));
+            Clipboard.SetContent(package);
+            ShowHint(selected.Count > 1 ? $"已复制 {selected.Count} 项的路径" : "已复制路径");
+        };
+        menu.Items.Add(copyPath);
+
+        menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position });
+    }
+
+    private MenuFlyoutSubItem BuildTransferSubMenu(TransferKind kind)
+    {
+        var sub = new MenuFlyoutSubItem
+        {
+            Text = kind == TransferKind.Copy ? "复制到…" : "移动到…",
+            Icon = new FontIcon { Glyph = kind == TransferKind.Copy ? "\uE8C8" : "\uE8DE" },
+        };
+        var pick = new MenuFlyoutItem { Text = "选择文件夹…", Icon = new FontIcon { Glyph = "\uE838" } };
+        pick.Click += (_, _) => PickAndTransfer(kind);
+        sub.Items.Add(pick);
+        List<string> recent = AppConfig.Gallery.RecentTransferFolders;
+        if (recent.Count > 0)
+        {
+            sub.Items.Add(new MenuFlyoutSeparator());
+            foreach (string folder in recent)
+            {
+                string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(folder));
+                var item = new MenuFlyoutItem
+                {
+                    Text = string.IsNullOrEmpty(name) ? folder : name,
+                    Icon = new FontIcon { Glyph = "\uE8B7" },
+                };
+                ToolTipService.SetToolTip(item, folder);
+                string target = folder;
+                item.Click += (_, _) => TransferSelection(kind, target);
+                sub.Items.Add(item);
+            }
+        }
+        return sub;
+    }
+
+    private void OnGalleryAction(GalleryAction action)
+    {
+        switch (action)
+        {
+            case GalleryAction.CopyTo:
+                PickAndTransfer(TransferKind.Copy);
+                break;
+            case GalleryAction.MoveTo:
+                PickAndTransfer(TransferKind.Move);
+                break;
+            case GalleryAction.Rename:
+                _ = RenameSelectionAsync();
+                break;
+            case GalleryAction.Delete:
+                _ = DeleteSelectionAsync();
+                break;
+        }
+    }
+
+    private static void RevealInExplorer(string path)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = $"/select,\"{path}\"",
+                UseShellExecute = false,
+            });
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+        {
+        }
+    }
+
+    // ================================================================== transfers (decision Q20)
+
+    private void PickAndTransfer(TransferKind kind)
+    {
+        if (_gallery is null || _gallery.SelectedCount == 0 || AnyDialogOpen)
+        {
+            return;
+        }
+        string? initial = AppConfig.Gallery.LastTransferDirectory;
+        if (string.IsNullOrEmpty(initial) || !Directory.Exists(initial))
+        {
+            initial = _list?.Directory;
+        }
+        string? folder = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this),
+                                                  kind == TransferKind.Copy ? "复制到文件夹" : "移动到文件夹", initial);
+        if (string.IsNullOrEmpty(folder))
+        {
+            return;
+        }
+        TransferSelection(kind, folder);
+    }
+
+    private void TransferSelection(TransferKind kind, string folder)
+    {
+        if (_gallery is null)
+        {
+            return;
+        }
+        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
+        if (selected.Count == 0)
+        {
+            return;
+        }
+        var groups = selected.Select(e => (IReadOnlyList<string>)e.Files.ToArray()).ToArray();
+        StartTransfer(kind, groups, folder, remember: true);
+    }
+
+    private void StartTransfer(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string folder, bool remember)
+    {
+        if (groups.Count == 0)
+        {
+            return;
+        }
+        if (!Directory.Exists(folder))
+        {
+            ShowHint($"找不到文件夹：{folder}");
+            return;
+        }
+        if (remember)
+        {
+            AppConfig.Gallery.RememberTransferTarget(folder);
+            AppConfig.TrySave(out _);
+        }
+        FileTransferManager transfers = EnsureTransfers();
+        if (kind == TransferKind.Move && _galleryThumbs is not null)
+        {
+            foreach (string f in groups.SelectMany(g => g))
+            {
+                _galleryThumbs.Remove(f);  // stop any decode still reading the file
+            }
+        }
+        transfers.Start(kind, groups, folder);
+    }
+
+    private FileTransferManager EnsureTransfers()
+    {
+        if (_transfers is not null)
+        {
+            return _transfers;
+        }
+        _transfers = new FileTransferManager(DispatcherQueue, ResolveConflictAsync);
+        _transfers.TaskFinished += OnTransferFinished;
+        _tray = new TransferProgressTray();
+        _tray.Attach(_transfers);
+        TransferTrayHost.Children.Add(_tray);
+        return _transfers;
+    }
+
+    private void OnTransferFinished(TransferTask task)
+    {
+        string? current = _list?.Directory is string d ? Path.TrimEndingDirectorySeparator(d) : null;
+        bool touchesCurrent = current is not null &&
+            (string.Equals(Path.TrimEndingDirectorySeparator(task.Destination), current, StringComparison.OrdinalIgnoreCase) ||
+             (task.Kind == TransferKind.Move && task.SourceFolders.Contains(current, StringComparer.OrdinalIgnoreCase)));
+        if (touchesCurrent)
+        {
+            _ = ReloadFolderAsync(focusPath: null);
+        }
+        if (task.State == TransferState.Completed && task.FailedFiles == 0)
+        {
+            ShowHint(string.Create(CultureInfo.CurrentCulture,
+                $"{(task.Kind == TransferKind.Copy ? "复制" : "移动")}完成：{task.DoneFiles} 个文件"));
+        }
+    }
+
+    /// <summary>UI thread: one conflict question at a time (after any other dialog has closed).</summary>
+    private async Task<ConflictAnswer> ResolveConflictAsync(ConflictRequest request)
+    {
+        while (AnyDialogOpen)
+        {
+            await Task.Delay(200);
+        }
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (root is null)
+        {
+            return new ConflictAnswer(ConflictChoice.Skip, false);
+        }
+        _galleryDialogOpen = true;
+        try
+        {
+            var choices = new RadioButtons();
+            choices.Items.Add("自动重命名（追加 _1 等序号）");
+            choices.Items.Add("跳过");
+            choices.Items.Add("覆盖目标文件");
+            choices.SelectedIndex = 0;
+            var applyAll = new CheckBox { Content = "对当前任务后续冲突全部应用" };
+            var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
+            panel.Children.Add(new TextBlock
+            {
+                Text = $"目标文件夹已存在同名文件：\n{Path.GetFileName(request.TargetPath)}",
+                TextWrapping = TextWrapping.Wrap,
+            });
+            panel.Children.Add(choices);
+            if (request.RemainingGroups > 0)
+            {
+                panel.Children.Add(applyAll);
+            }
+            var dialog = new ContentDialog
+            {
+                XamlRoot = root,
+                RequestedTheme = RootGrid.ActualTheme,
+                Title = request.Kind == TransferKind.Copy ? "复制：文件名冲突" : "移动：文件名冲突",
+                Content = panel,
+                PrimaryButtonText = "确定",
+                CloseButtonText = "跳过",
+                DefaultButton = ContentDialogButton.Primary,
+            };
+            SettingsDialog.AttachSmoothDim(dialog, active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+            ContentDialogResult result = await dialog.ShowAsync();
+            ConflictChoice choice = result != ContentDialogResult.Primary
+                ? ConflictChoice.Skip
+                : choices.SelectedIndex switch
+                {
+                    1 => ConflictChoice.Skip,
+                    2 => ConflictChoice.Overwrite,
+                    _ => ConflictChoice.AutoRename,
+                };
+            return new ConflictAnswer(choice, applyAll.IsChecked == true);
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+            ModalScrim.Opacity = 0.0;
+        }
+    }
+
+    // ================================================================== batch rename (decision Q21)
+
+    private async Task RenameSelectionAsync()
+    {
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (_gallery is null || _galleryThumbs is null || root is null || AnyDialogOpen)
+        {
+            return;
+        }
+        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
+        if (selected.Count == 0)
+        {
+            return;
+        }
+        var inputs = new List<RenameInput>(selected.Count);
+        foreach (GalleryEntry e in selected)
+        {
+            _galleryThumbs.TryGetSourceSize(e.ThumbnailPath, out uint w, out uint h);
+            DateTime? local = e.ModifiedUtc > DateTime.UnixEpoch ? e.ModifiedUtc.ToLocalTime() : null;
+            inputs.Add(new RenameInput(e.PrimaryPath, e.CompanionPath, local, w, h));
+        }
+        _galleryDialogOpen = true;
+        BatchRenameOutcome? outcome;
+        try
+        {
+            outcome = await BatchRenameDialog.ShowAsync(root, RootGrid.ActualTheme, inputs,
+                                                        AppConfig.Gallery.LastRenameTemplate,
+                                                        active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            ShowHint("当前 Yaiv.Native.dll 不支持批量重命名，请重新编译原生模块");
+            return;
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+            ModalScrim.Opacity = 0.0;
+            _gallery.Focus(FocusState.Programmatic);
+        }
+        if (outcome is null)
+        {
+            return;
+        }
+        AppConfig.Gallery.LastRenameTemplate = outcome.Template;
+        AppConfig.TrySave(out _);
+        foreach (GalleryEntry e in selected)
+        {
+            foreach (string f in e.Files)
+            {
+                _galleryThumbs.Remove(f);
+            }
+        }
+        ShowHint(string.Create(CultureInfo.CurrentCulture, $"已重命名 {outcome.RenamedFiles} 个文件"));
+        await ReloadFolderAsync(focusPath: null);
+    }
+
+    // ================================================================== delete (decision Q21)
+
+    private async Task DeleteSelectionAsync()
+    {
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (_gallery is null || root is null || AnyDialogOpen)
+        {
+            return;
+        }
+        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
+        if (selected.Count == 0)
+        {
+            return;
+        }
+        string[] files = selected.SelectMany(e => e.Files).ToArray();
+        int pairs = selected.Count(e => e.IsPair);
+
+        var panel = new StackPanel { Spacing = 8, MinWidth = 360 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = selected.Count == 1
+                ? $"确定要将“{selected[0].Name}”移入回收站吗？"
+                : string.Create(CultureInfo.CurrentCulture, $"确定要将这 {selected.Count} 张照片移入回收站吗？"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        IEnumerable<string> sample = selected.Take(5).Select(e => e.IsPair ? $"{e.Name}（RAW+JPG）" : e.Name);
+        string list = string.Join("\n", sample) + (selected.Count > 5
+            ? string.Create(CultureInfo.CurrentCulture, $"\n… 等 {selected.Count} 项")
+            : string.Empty);
+        panel.Children.Add(new TextBlock { Text = list, Opacity = 0.75, TextWrapping = TextWrapping.Wrap });
+        if (pairs > 0)
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = string.Create(CultureInfo.CurrentCulture, $"其中 {pairs} 组 RAW+JPG 将成对移入回收站（共 {files.Length} 个文件）。"),
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.75,
+            });
+        }
+        var dialog = new ContentDialog
+        {
+            XamlRoot = root,
+            RequestedTheme = RootGrid.ActualTheme,
+            Title = "删除",
+            Content = panel,
+            PrimaryButtonText = "移入回收站",
+            CloseButtonText = "取消",
+            DefaultButton = ContentDialogButton.Close,
+        };
+        SettingsDialog.AttachSmoothDim(dialog, active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+        _galleryDialogOpen = true;
+        ContentDialogResult result;
+        try
+        {
+            result = await dialog.ShowAsync();
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+            ModalScrim.Opacity = 0.0;
+        }
+        if (result != ContentDialogResult.Primary)
+        {
+            _gallery.Focus(FocusState.Programmatic);
+            return;
+        }
+
+        foreach (string f in files)
+        {
+            _galleryThumbs?.Remove(f);  // release any decode still reading the file
+        }
+        nint hwnd = WindowNative.GetWindowHandle(this);
+        (int recycled, RecycleResult? failure) = await Task.Run(() =>
+        {
+            int done = 0;
+            foreach (string f in files)
+            {
+                RecycleResult r = RecycleBin.MoveToRecycleBin(f, hwnd);
+                if (r.Outcome == RecycleOutcome.Failed)
+                {
+                    Thread.Sleep(150);  // a decoder may have had the file open for a moment
+                    r = RecycleBin.MoveToRecycleBin(f, hwnd);
+                }
+                if (r.Succeeded || r.Outcome == RecycleOutcome.NotFound)
+                {
+                    done++;
+                    continue;
+                }
+                return (done, (RecycleResult?)r);
+            }
+            return (done, (RecycleResult?)null);
+        });
+        if (failure is RecycleResult f2)
+        {
+            ShowHint(f2.Outcome switch
+            {
+                RecycleOutcome.Unsupported => "该位置不支持回收站，已停止删除（为安全不会永久删除）",
+                RecycleOutcome.Cancelled => "已取消删除",
+                _ => $"无法移至回收站：{f2.Message ?? "文件可能正被占用"}",
+            });
+        }
+        else
+        {
+            ShowHint(string.Create(CultureInfo.CurrentCulture, $"已移至回收站：{recycled} 个文件"));
+        }
+        await ReloadFolderAsync(focusPath: null);
+    }
+
+    // ================================================================== folder refresh
+
+    /// <summary>
+    /// Rescans the open folder after files changed (transfer / rename / delete): new image list,
+    /// prefetch cache synchronised (frames of unchanged files kept), grid rebuilt.
+    /// </summary>
+    private async Task ReloadFolderAsync(string? focusPath)
+    {
+        string? directory = _list?.Directory;
+        if (directory is null)
+        {
+            return;
+        }
+        int generation = ++_galleryReloadGeneration;
+        int openGeneration = _openGeneration;
+        var list = new NativeImageList();
+        list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
+        int status = await Task.Run(() => list.Open(directory));
+        if (generation != _galleryReloadGeneration || openGeneration != _openGeneration || _list is null)
+        {
+            list.Dispose();
+            return;
+        }
+        if (status != NativeStatus.Ok && status != NativeStatus.Empty)
+        {
+            list.Dispose();
+            ShowHint($"{DescribeStatus(status)}：{directory}");
+            return;
+        }
+        string? current = _currentPath;
+        _list.Dispose();
+        _list = list;
+        if (_cacheListBound)
+        {
+            _cache?.SyncList(list);
+        }
+        RefreshFilmstripSource();
+        if (_galleryMode)
+        {
+            RebuildGallery(focusPath, resetScroll: false);
+            return;
+        }
+        if (_viewerMode)
+        {
+            if (list.Count == 0)
+            {
+                ReturnToWelcome();
+                return;
+            }
+            int index = current is null ? -1 : list.IndexOf(current);
+            if (index >= 0)
+            {
+                list.Select(index);
+                _currentIndex = index;
+                _shownIndex = index;
+                _cache?.SetCurrent(index);
+                UpdateIndexText(index);
+            }
+            else
+            {
+                ShowIndex(Math.Clamp(_currentIndex, 0, list.Count - 1));
+            }
+        }
+    }
+}

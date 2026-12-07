@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <numeric>
 
+#include "yaiv/core/gallery_model.h"
 #include "yaiv/core/natural_sort.h"
 #include "yaiv/core/utf8.h"
 
@@ -42,6 +43,7 @@ bool SortLess(const SortOrder& order, std::string_view pathA, const ImageFileInf
     switch (order.key) {
         case SortKey::ModifiedTime: primary = Compare3(infoA.modifiedTime, infoB.modifiedTime); break;
         case SortKey::FileSize: primary = Compare3(infoA.size, infoB.size); break;
+        case SortKey::Format: primary = FormatBadgeFromPath(pathA).compare(FormatBadgeFromPath(pathB)); break;
         case SortKey::NaturalName:
         default: primary = NaturalByName(pathA, pathB); break;
     }
