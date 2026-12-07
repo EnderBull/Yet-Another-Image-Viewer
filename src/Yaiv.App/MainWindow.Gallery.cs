@@ -73,24 +73,24 @@ public sealed partial class MainWindow
         _gallery.ContextMenuRequested += (_, args) => ShowGalleryContextMenu(args);
         _gallery.ActionRequested += (_, action) => OnGalleryAction(action);
         _gallery.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
-        _gallery.GroupingChanged += (_, group) =>
+        _gallery.GroupingChanged += (_sender, group) =>
         {
             AppConfig.Gallery.GroupByFormat = group;
             AppConfig.TrySave(out _);
             RebuildGallery(focusPath: null, resetScroll: true);
         };
-        _gallery.CombineChanged += (_, combine) =>
+        _gallery.CombineChanged += (_sender, combine) =>
         {
             AppConfig.Gallery.CombineRawJpg = combine;
             AppConfig.TrySave(out _);
             RebuildGallery(focusPath: null, resetScroll: false);
         };
-        _gallery.TileSizeChanged += (_, size) =>
+        _gallery.TileSizeChanged += (_sender, size) =>
         {
             AppConfig.Gallery.GalleryTileSize = size;
             AppConfig.TrySave(out _);
         };
-        _gallery.GroupCollapsedChanged += (_, change) =>
+        _gallery.GroupCollapsedChanged += (_sender, change) =>
         {
             List<string> collapsed = AppConfig.Gallery.CollapsedGroups;
             collapsed.RemoveAll(k => string.Equals(k, change.Key, StringComparison.OrdinalIgnoreCase));
