@@ -334,6 +334,11 @@ public:
             const std::uint64_t layer1Id =
                 (layer1 && layer1->gpu) ? static_cast<const D3D11Texture*>(layer1->gpu.get())->textureId : 0;
 
+            core::RenderConstants gpuConstants = constants;
+            // SDR swap chains (R10G10B10A2_UNORM / B8G8R8A8_UNORM, G22_NONE_P709) require exact
+            // linear-to-sRGB encoding in PSMain; HDR swap chains (FP16, G10_NONE_P709) stay linear.
+            gpuConstants.frostedBrightness[3] = hdrSwapChain_ ? 0.0f : 1.0f;
+
             D3D11_MAPPED_SUBRESOURCE mapped{};
             HRESULT hr = context_->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
             if (FAILED(hr)) {
@@ -343,26 +348,25 @@ public:
                 error = HrMessage("Map(constants)", hr);
                 return IsDeviceLost(hr) ? YAIV_E_DEVICE_LOST : YAIV_E_FAILED;
             }
-            std::memcpy(mapped.pData, &constants, sizeof(constants));
+            std::memcpy(mapped.pData, &gpuConstants, sizeof(gpuConstants));
             context_->Unmap(constants_.Get(), 0);
 
-            const bool useBlur = NeedsFrostedBlur(constants) && EnsureBlurPyramid(constants, views, layer0Id, layer1Id);
+            const bool useBlur = NeedsFrostedBlur(gpuConstants) && EnsureBlurPyramid(gpuConstants, views, layer0Id, layer1Id);
 
             ID3D11RenderTargetView* rtv = rtv_.Get();
             const D3D11_VIEWPORT viewport{0.0f, 0.0f, static_cast<float>(width_), static_cast<float>(height_), 0.0f, 1.0f};
-            // When the swap chain uses DXGI_ALPHA_MODE_IGNORE (for unclamped HDR
-            // MPO scanout), clear to a clean theme-matched matte canvas scaled to
-            // the desktop SDR white level; in PREMULTIPLIED fallback, clear to 0.
+            // When the swap chain uses DXGI_ALPHA_MODE_IGNORE, clear to a clean theme-matched
+            // matte canvas (linear scaled to SDR white on FP16 HDR, direct sRGB on G22 SDR);
+            // in PREMULTIPLIED fallback, clear to 0.
             float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
             if (alphaIgnored_) {
-                const bool dark = constants.peaks[3] > 0.5f;
+                const bool dark = gpuConstants.peaks[3] > 0.5f;
                 const float srgbLevel = dark ? (0x1C / 255.0f) : (0xF3 / 255.0f);
-                const float bgScale = constants.peaks[2] > 0.0f ? constants.peaks[2] : constants.tone[2];
-                const float modalGain = 1.0f - std::clamp(constants.frostedBrightness[2], 0.0f, 1.0f);
-                const float linear = core::SrgbToLinear(srgbLevel) * bgScale * modalGain;
-                clear[0] = linear;
-                clear[1] = linear;
-                clear[2] = linear;
+                const float bgScale = gpuConstants.peaks[2] > 0.0f ? gpuConstants.peaks[2] : gpuConstants.tone[2];
+                const float clearVal = hdrSwapChain_ ? (core::SrgbToLinear(srgbLevel) * bgScale) : srgbLevel;
+                clear[0] = clearVal;
+                clear[1] = clearVal;
+                clear[2] = clearVal;
                 clear[3] = 1.0f;
             }
             ID3D11SamplerState* samplers[3] = {linear_.Get(), point_.Get(), bilinear_.Get()};
@@ -431,6 +435,12 @@ public:
         out = lastDisplay_;
         // The SDR brightness slider does not invalidate the factory: re-read it every time.
         out.state.sdrWhiteNits = out.state.hdrEnabled ? SdrWhiteNitsFor(monitor) : kDefaultSdrWhiteNits;
+        // Dynamically switch between native SDR (10-bit G22) and true HDR (FP16 G10) swap chains
+        // when the user toggles Windows HDR or drags the window across SDR/HDR monitors.
+        if (swapChain_ && out.state.hdrEnabled != hdrSwapChain_) {
+            std::string swapError;
+            RecreateSwapChainForMode(out.state.hdrEnabled, swapError);
+        }
         return YAIV_OK;
     }
 
@@ -618,6 +628,37 @@ private:
     }
 
     bool CreateSwapChain(std::string& error) {
+        if (!displayValid_) {
+            DisplayQuery init{};
+            std::string ignored;
+            QueryDisplay(nullptr, init, ignored);
+        }
+        return CreateSwapChainForMode(lastDisplay_.state.hdrEnabled, error);
+    }
+
+    bool RecreateSwapChainForMode(bool wantHdr, std::string& error) {
+        ReleaseBlurPyramid();
+        rtv_.Reset();
+        if (context_) {
+            context_->OMSetRenderTargets(0, nullptr, nullptr);
+            context_->Flush();
+        }
+        swapChain_.Reset();
+        if (!CreateSwapChainForMode(wantHdr, error)) {
+            return false;
+        }
+        if (panelNative_) {
+            const HRESULT hr = panelNative_->SetSwapChain(swapChain_.Get());
+            if (FAILED(hr)) {
+                error = HrMessage("ISwapChainPanelNative::SetSwapChain (HDR/SDR switch)", hr);
+                return false;
+            }
+            ApplyColorSpace();
+        }
+        return true;
+    }
+
+    bool CreateSwapChainForMode(bool wantHdr, std::string& error) {
         ComPtr<IDXGIDevice> dxgiDevice;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
@@ -632,46 +673,55 @@ private:
             error = HrMessage("IDXGIFactory2 from device", hr);
             return false;
         }
+
+        // On HDR displays: use FP16 linear scRGB (R16G16B16A16_FLOAT + G10_NONE_P709) for unclamped HDR.
+        // On SDR displays: use native 10-bit G22 sRGB (R10G10B10A2_UNORM -> B8G8R8A8_UNORM fallback)
+        // matching the desktop's G22 color space, completely preventing Windows 11 DWM MPO idle
+        // demotion gamma shifts (4-second brightness jump on FP16-on-SDR) while preserving 10-bit gradation.
+        const DXGI_FORMAT hdrFormats[] = {DXGI_FORMAT_R16G16B16A16_FLOAT};
+        const DXGI_FORMAT sdrFormats[] = {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
+        const DXGI_FORMAT* formats = wantHdr ? hdrFormats : sdrFormats;
+        const std::size_t formatCount = wantHdr ? std::size(hdrFormats) : std::size(sdrFormats);
+
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width = std::max<std::uint32_t>(width_, 1u);
         desc.Height = std::max<std::uint32_t>(height_, 1u);
-        desc.Format = kSwapChainFormat;
         desc.Stereo = FALSE;
         desc.SampleDesc.Count = 1;
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount = 2;
         desc.Scaling = DXGI_SCALING_STRETCH;  // the only scaling composition swap chains accept
-        desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-        // Prefer IGNORE over PREMULTIPLIED on FP16 HDR composition swap chains:
-        // avoids WinUI 3 / DWM premultiplied RGB <= A clamping (which caps scRGB
-        // highlights at 1.0 == 80 nits) and keeps MPO direct scanout eligible.
-        desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+
         bool alphaIgnored = true;
         ComPtr<IDXGISwapChain1> swapChain;
-        hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
-        if (FAILED(hr)) {
-            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-            alphaIgnored = false;
-            hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
+        hr = E_FAIL;
+        for (std::size_t fi = 0; fi < formatCount && FAILED(hr); ++fi) {
+            desc.Format = formats[fi];
+            const DXGI_SWAP_EFFECT effects[] = {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL};
+            const DXGI_ALPHA_MODE alphas[] = {DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED};
+            for (DXGI_SWAP_EFFECT fx : effects) {
+                for (DXGI_ALPHA_MODE am : alphas) {
+                    desc.SwapEffect = fx;
+                    desc.AlphaMode = am;
+                    alphaIgnored = (am == DXGI_ALPHA_MODE_IGNORE);
+                    hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
+                    if (SUCCEEDED(hr)) {
+                        break;
+                    }
+                }
+                if (SUCCEEDED(hr)) {
+                    break;
+                }
+            }
         }
         if (FAILED(hr)) {
-            desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL;  // older composition stacks
-            desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
-            alphaIgnored = true;
-            hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
-        }
-        if (FAILED(hr)) {
-            desc.AlphaMode = DXGI_ALPHA_MODE_PREMULTIPLIED;
-            alphaIgnored = false;
-            hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
-        }
-        if (FAILED(hr)) {
-            error = HrMessage("CreateSwapChainForComposition(R16G16B16A16_FLOAT)", hr);
+            error = HrMessage(wantHdr ? "CreateSwapChainForComposition(HDR FP16)" : "CreateSwapChainForComposition(SDR G22)", hr);
             return false;
         }
         width_ = desc.Width;
         height_ = desc.Height;
         alphaIgnored_ = alphaIgnored;
+        hdrSwapChain_ = wantHdr;
         swapChain_ = swapChain;
         ApplyColorSpace();
         if (!CreateRenderTarget(error)) {
@@ -687,12 +737,13 @@ private:
         if (!swapChain_ || FAILED(swapChain_.As(&swapChain3))) {
             return;
         }
-        // Always set scRGB unconditionally: CheckColorSpaceSupport can return 0
-        // on composition swap chains before they are attached to an output.
-        const HRESULT hr = swapChain3->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709);
+        const DXGI_COLOR_SPACE_TYPE cs = hdrSwapChain_ ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+                                                       : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
+        const HRESULT hr = swapChain3->SetColorSpace1(cs);
         char msg[160];
         std::snprintf(msg, sizeof(msg),
-                      "D3D11 renderer: SetColorSpace1(G10_NONE_P709) hr=0x%08lX alphaIgnored=%d\n",
+                      "D3D11 renderer: SetColorSpace1(%s) hr=0x%08lX alphaIgnored=%d\n",
+                      hdrSwapChain_ ? "G10_NONE_P709" : "G22_NONE_P709",
                       static_cast<unsigned long>(hr), alphaIgnored_ ? 1 : 0);
         ::OutputDebugStringA(msg);
     }
@@ -1066,6 +1117,7 @@ private:
     float scaleX_ = 1.0f;
     float scaleY_ = 1.0f;
     bool alphaIgnored_ = false;
+    bool hdrSwapChain_ = false;
 
     // Display (UI thread).
     ComPtr<IDXGIFactory1> displayFactory_;

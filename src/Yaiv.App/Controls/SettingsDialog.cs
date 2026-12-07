@@ -27,7 +27,7 @@ internal static partial class SettingsDialog
 {
     public static async Task<SettingsResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, AppSettings current,
                                                         NativeFrameCache? cache, DispatcherQueue dispatcher,
-                                                        bool suppressSmokeLayer = false)
+                                                        Action<bool>? onDimChanged = null)
     {
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
@@ -135,10 +135,7 @@ internal static partial class SettingsDialog
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
-        if (suppressSmokeLayer)
-        {
-            SuppressSmokeLayer(dialog);
-        }
+        AttachSmoothDim(dialog, onDimChanged);
 
         cacheSection.Start(dispatcher);
         ContentDialogResult result;
@@ -177,11 +174,10 @@ internal static partial class SettingsDialog
     }
 
     /// <summary>
-    /// Replaces a ContentDialog's translucent XAML SmokeLayerBackground with a transparent
-    /// hit-blocking brush when our D3D11 FP16 scRGB SwapChainPanel is active behind it,
-    /// avoiding Windows 11's MPO-to-DWM idle gamma shift (3-5s double-dimming bug).
+    /// Replaces ContentDialog's abrupt built-in SmokeLayerBackground snap with transparent
+    /// hit-blocking and synchronizes a smooth GPU-composited fade scrim with Opened / Closing.
     /// </summary>
-    internal static void SuppressSmokeLayer(ContentDialog dialog)
+    internal static void AttachSmoothDim(ContentDialog dialog, Action<bool>? onDimChanged)
     {
         var clear = new SolidColorBrush(Colors.Transparent);
         dialog.Resources["ContentDialogSmokeFill"] = clear;
@@ -198,7 +194,12 @@ internal static partial class SettingsDialog
                 dialog.Resources.ThemeDictionaries[key] = dict;
             }
         }
-        dialog.Opened += (sender, _) => ClearSmokeRectangle(sender);
+        dialog.Opened += (sender, _) =>
+        {
+            ClearSmokeRectangle(sender);
+            onDimChanged?.Invoke(true);
+        };
+        dialog.Closing += (_, _) => onDimChanged?.Invoke(false);
     }
 
     private static void ClearSmokeRectangle(DependencyObject root)

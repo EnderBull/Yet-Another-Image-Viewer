@@ -160,7 +160,7 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
     c.frostedStyle[3] = std::clamp(in.frostedStyle.panelBlur, 0.0f, 2.0f);
     c.frostedBrightness[0] = std::clamp(in.frostedStyle.buttonBrightness, 0.0f, 2.0f);
     c.frostedBrightness[1] = std::clamp(in.frostedStyle.panelBrightness, 0.0f, 2.0f);
-    c.frostedBrightness[2] = std::clamp(in.frostedStyle.modalDim, 0.0f, 1.0f);
+    c.frostedBrightness[2] = 0.0f;
     c.frostedBrightness[3] = 0.0f;
     return c;
 }

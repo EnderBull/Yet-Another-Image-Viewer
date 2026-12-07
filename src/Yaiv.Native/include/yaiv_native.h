@@ -546,8 +546,6 @@ typedef struct yaiv_frosted_style {
     float panel_blur;        /* 0..2 blur strength for Dock + Left/Right panels */
     float button_brightness; /* 0..2 perceptual brightness for 4 circular buttons (1.0 = default) */
     float panel_brightness;  /* 0..2 perceptual brightness for Dock + Left/Right panels (1.0 = default) */
-    float modal_dim;         /* 0..1 GPU-baked modal dim (0 = none, avoids MPO/DWM smoke jump) */
-    float reserved;
 } yaiv_frosted_style;
 
 /* Sets up to 3 GPU-blurred frosted-glass rounded-rectangle panels (folder tree,

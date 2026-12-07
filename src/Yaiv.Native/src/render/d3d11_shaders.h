@@ -29,7 +29,7 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedPanelsRect[3];  // cx, cy, halfW, halfH (swap chain pixels)
     float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
-    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, modalDim, 0
+    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, 0, sdrEncode
 };
 
 cbuffer BlurConstants : register(b1)
@@ -68,6 +68,14 @@ float3 SrgbToLinear(float3 c)
     float3 l = lerp(lo, hi, step(0.04045001, a));
     float3 s = 1.0 - 2.0 * (float3)(c < 0.0);
     return s * l;
+}
+
+float3 LinearToSrgb(float3 c)
+{
+    c = saturate(c);
+    float3 lo = c * 12.92;
+    float3 hi = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
+    return lerp(lo, hi, step(0.0031308, c));
 }
 
 float Shoulder(float x, float white)
@@ -375,14 +383,16 @@ float4 PSMain(VSOut input) : SV_Target
 
     bool insideImage = false;
     float3 baseCol = SampleScene(p, 1.0, true, insideImage);
-    float modalGain = 1.0 - saturate(FrostedBrightness.z);
+    bool encodeSdr = FrostedBrightness.w > 0.5;
 
     // Fast path: untouched crisp image or transparent/matte discard.
     [branch] if (panelMask <= 0.001 && btnMask <= 0.001)
     {
         if (!insideImage)
             discard;
-        return float4(baseCol * modalGain, 1.0);
+        if (encodeSdr)
+            baseCol = LinearToSrgb(baseCol);
+        return float4(baseCol, 1.0);
     }
 
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
@@ -413,7 +423,9 @@ float4 PSMain(VSOut input) : SV_Target
         col = lerp(col, frosted, panelMask);
     }
 
-    return float4(col * modalGain, 1.0);
+    if (encodeSdr)
+        col = LinearToSrgb(col);
+    return float4(col, 1.0);
 }
 )hlsl";
 
