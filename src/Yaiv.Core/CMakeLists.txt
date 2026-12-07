@@ -48,6 +48,12 @@ add_library(Yaiv.Core STATIC
     src/save_policy.cpp
     src/exif_preserve.cpp
     src/bmp_encoder.cpp
+    # Phase 6: thumbnail gallery — format badges / RAW+JPG pairing / format groups,
+    # on-disk thumbnail cache + compact thumbnail blocks, variable-capsule batch rename
+    src/gallery_model.cpp
+    src/thumb_disk_cache.cpp
+    src/thumb_blob.cpp
+    src/batch_rename.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC

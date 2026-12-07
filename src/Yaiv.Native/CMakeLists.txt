@@ -58,6 +58,10 @@ add_library(Yaiv.Native SHARED
     src/edit/edit_encoders.cpp
     src/edit/text_rasterizer.h
     src/edit/text_rasterizer.cpp
+    # Phase 6: thumbnail gallery — disk thumbnail cache / fast thumbnail decode,
+    # gallery card model, folder picker, variable-capsule batch rename.
+    src/native_thumb_abi.cpp
+    src/native_gallery_abi.cpp
 )
 
 target_include_directories(Yaiv.Native
@@ -70,6 +74,8 @@ target_compile_definitions(Yaiv.Native PRIVATE YAIV_NATIVE_BUILD)
 target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler d2d1 shlwapi user32)
 # Phase 5: DirectWrite text annotations (rendered through Direct2D into WIC bitmaps).
 target_link_libraries(Yaiv.Native PRIVATE dwrite)
+# Phase 6: IFileOpenDialog folder picker (SHCreateItemFromParsingName, CLSID_FileOpenDialog).
+target_link_libraries(Yaiv.Native PRIVATE shell32 uuid)
 
 # Phase 3B: Optional vcpkg static codec & ICC libraries (x64-windows-static).
 # Every library is detected via QUIET find_package / find_library and exposed as a

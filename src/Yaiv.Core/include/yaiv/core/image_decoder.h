@@ -99,6 +99,8 @@ enum ImageFlags : std::uint32_t {
     kImageFlagMultiSize = 1u << 7,     // several embedded sizes (ICO): see ListSubImages
     // Phase 3B
     kImageFlagFits = 1u << 8,          // astronomical FITS (Auto-STF / linear toggle: DecodeRequest::fitsLinear)
+    // Phase 6
+    kImageFlagThumbCache = 1u << 9,    // thumbnail served by the on-disk thumbnail cache
 };
 
 struct DecodedImage {

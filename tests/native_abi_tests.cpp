@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <fstream>
+#include <functional>
 #include <cstring>
 #include <filesystem>
 #include <memory>
@@ -18,6 +19,7 @@
 #include "test_harness.h"
 #include "test_temp_dir.h"
 #include "yaiv/core/color_transfer.h"
+#include "yaiv/core/directory_scanner.h"
 #include "yaiv/core/image_probe.h"
 #include "yaiv/core/utf8.h"
 #include "yaiv_native.h"
@@ -1715,6 +1717,346 @@ TEST_CASE("abi phase 5: export — BMP written atomically, protected sources, ex
     CHECK_EQ(hdrFile[28], 24);
     CHECK(hdrFile[54] >= 250);  // B of the first pixel
     yaiv_image_release(src);
+}
+
+// ---- Phase 6: thumbnail gallery / card-copy workflow --------------------------------
+
+namespace {
+
+std::string BufferString(const std::function<yaiv_status(char*, int32_t, int32_t*)>& get) {
+    int32_t required = 0;
+    if (get(nullptr, 0, &required) != YAIV_E_BUFFER_TOO_SMALL || required <= 0) {
+        return "<error>";
+    }
+    std::string buffer(static_cast<std::size_t>(required), '\0');
+    if (get(buffer.data(), required, nullptr) != YAIV_OK) {
+        return "<error>";
+    }
+    buffer.resize(static_cast<std::size_t>(required - 1));
+    return buffer;
+}
+
+std::size_t CountRegularFiles(const std::filesystem::path& dir) {
+    std::size_t n = 0;
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+        n += e.is_regular_file() ? 1 : 0;
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("abi phase 6: struct layouts mirrored by NativeMethods.cs, constants") {
+    CHECK_EQ(sizeof(yaiv_gallery_entry), static_cast<std::size_t>(40));
+    CHECK_EQ(offsetof(yaiv_gallery_entry, thumbnail_index), static_cast<std::size_t>(12));
+    CHECK_EQ(offsetof(yaiv_gallery_entry, group_index), static_cast<std::size_t>(16));
+    CHECK_EQ(offsetof(yaiv_gallery_entry, total_size), static_cast<std::size_t>(24));
+    CHECK_EQ(offsetof(yaiv_gallery_entry, mtime_utc_ns), static_cast<std::size_t>(32));
+    CHECK_EQ(sizeof(yaiv_gallery_group), static_cast<std::size_t>(16));
+    CHECK_EQ(offsetof(yaiv_gallery_group, collapsed), static_cast<std::size_t>(12));
+    CHECK_EQ(sizeof(yaiv_rename_item), static_cast<std::size_t>(40));
+    CHECK_EQ(offsetof(yaiv_rename_item, utf8_path), static_cast<std::size_t>(8));
+    CHECK_EQ(offsetof(yaiv_rename_item, utf8_companion_path), static_cast<std::size_t>(16));
+    CHECK_EQ(offsetof(yaiv_rename_item, modified_local_seconds), static_cast<std::size_t>(24));
+    CHECK_EQ(offsetof(yaiv_rename_item, width), static_cast<std::size_t>(32));
+    CHECK_EQ(static_cast<int>(YAIV_SORT_FORMAT), 3);
+    CHECK_EQ(static_cast<std::uint32_t>(YAIV_IMAGE_THUMB_CACHE), 512u);
+    // Earlier layouts are untouched by Phase 6.
+    CHECK_EQ(sizeof(yaiv_decode_options), static_cast<std::size_t>(64));
+    CHECK_EQ(sizeof(yaiv_image_info), static_cast<std::size_t>(48));
+    CHECK_EQ(sizeof(yaiv_edit_params), static_cast<std::size_t>(64));
+    CHECK_EQ(yaiv_native_abi_version(), 3u);
+}
+
+TEST_CASE("abi phase 6: format sort, item meta from the scan, badges") {
+    yaiv::test::ScopedTempDir dir("abi-p6-list");
+    auto write = [&](const char* name, std::size_t bytes, std::int64_t unixSeconds) {
+        const auto p = dir.Path() / name;
+        std::ofstream(p, std::ios::binary) << std::string(bytes, 'x');
+        std::error_code ec;
+        std::filesystem::last_write_time(p, yaiv::core::UnixNsToFileTime(unixSeconds * 1'000'000'000), ec);
+        return yaiv::core::PathToUtf8(p);
+    };
+    const std::string b = write("b.png", 30, 1'600'000'000);
+    const std::string a = write("a.jpg", 20, 1'600'000'100);
+    const std::string c = write("c.JPEG", 10, 1'600'000'200);
+    yaiv_list* list = yaiv_list_create();
+    REQUIRE(list != nullptr);
+    REQUIRE(yaiv_list_open(list, dir.Utf8().c_str()) == YAIV_OK);
+    CHECK_EQ(yaiv_list_set_sort(list, YAIV_SORT_FORMAT, 0), YAIV_OK);
+    CHECK_EQ(GetPath(list, 0), a);
+    CHECK_EQ(GetPath(list, 1), c);
+    CHECK_EQ(GetPath(list, 2), b);
+    yaiv_sort_key key = -1;
+    int32_t desc = -1;
+    CHECK_EQ(yaiv_list_get_sort(list, &key, &desc), YAIV_OK);
+    CHECK_EQ(key, YAIV_SORT_FORMAT);
+    CHECK_EQ(yaiv_list_set_sort(list, YAIV_SORT_FORMAT, 1), YAIV_OK);
+    CHECK_EQ(GetPath(list, 0), b);
+    CHECK_EQ(yaiv_list_set_sort(list, 4, 0), YAIV_E_INVALID_ARG);
+
+    uint64_t size = 0;
+    int64_t mtime = 0;
+    CHECK_EQ(yaiv_list_get_item_meta(list, 0, &size, &mtime), YAIV_OK);
+    CHECK_EQ(size, 30u);
+    CHECK_EQ(mtime, 1'600'000'000LL * 1'000'000'000LL);
+    CHECK_EQ(yaiv_list_get_item_meta(list, 2, &size, nullptr), YAIV_OK);
+    CHECK_EQ(size, 10u);  // PNG, then JPG a / c ascending: c.JPEG last
+    CHECK_EQ(yaiv_list_get_item_meta(list, 3, &size, &mtime), YAIV_E_INVALID_ARG);
+    CHECK_EQ(size, 0u);
+    CHECK_EQ(yaiv_list_get_item_meta(nullptr, 0, &size, &mtime), YAIV_E_INVALID_ARG);
+
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_format_badge("D:\\x\\IMG.jpeg", p, n, r); }),
+             std::string("JPG"));
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_format_badge("/x/a.NEF", p, n, r); }),
+             std::string("NEF"));
+    CHECK_EQ(yaiv_format_badge(nullptr, nullptr, 0, nullptr), YAIV_E_INVALID_ARG);
+    yaiv_list_destroy(list);
+}
+
+TEST_CASE("abi phase 6: gallery cards and collapsible format groups") {
+    yaiv::test::ScopedTempDir dir("abi-p6-gallery");
+    for (const char* name : {"IMG_2.jpg", "IMG_10.jpg", "IMG_1.png", "IMG_3.JPEG"}) {
+        dir.Touch(name);
+    }
+    yaiv_list* list = yaiv_list_create();
+    REQUIRE(yaiv_list_open(list, dir.Utf8().c_str()) == YAIV_OK);
+    yaiv_gallery* g = nullptr;
+    REQUIRE(yaiv_gallery_build(list, YAIV_GALLERY_COMBINE_RAW_JPG, nullptr, &g) == YAIV_OK);
+    CHECK_EQ(yaiv_gallery_entry_count(g), 4);
+    CHECK_EQ(yaiv_gallery_group_count(g), 0);
+    yaiv_gallery_entry entries[4]{};
+    CHECK_EQ(yaiv_gallery_get_entries(g, 0, entries, 4, sizeof(yaiv_gallery_entry)), YAIV_OK);
+    for (int i = 0; i < 4; ++i) {
+        CHECK_EQ(entries[i].struct_size, static_cast<uint32_t>(sizeof(yaiv_gallery_entry)));
+        CHECK_EQ(entries[i].primary_index, i);  // list order kept (natural name)
+        CHECK_EQ(entries[i].companion_index, -1);
+        CHECK_EQ(entries[i].thumbnail_index, i);
+        CHECK_EQ(entries[i].group_index, -1);
+        CHECK_EQ(entries[i].total_size, 1u);
+    }
+    CHECK_EQ(yaiv_gallery_get_entries(g, 2, entries, 3, sizeof(yaiv_gallery_entry)), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_gallery_get_entries(g, 0, entries, 1, 8), YAIV_E_INVALID_ARG);
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_gallery_get_badge(g, 0, p, n, r); }),
+             std::string("PNG"));
+    yaiv_gallery_destroy(g);
+
+    REQUIRE(yaiv_gallery_build(list, YAIV_GALLERY_GROUP_BY_FORMAT, "png;nope", &g) == YAIV_OK);
+    REQUIRE(yaiv_gallery_group_count(g) == 2);
+    yaiv_gallery_group group{};
+    CHECK_EQ(yaiv_gallery_get_group(g, 0, &group), YAIV_OK);
+    CHECK_EQ(group.first_entry, 0);
+    CHECK_EQ(group.entry_count, 3);
+    CHECK_EQ(group.collapsed, 0);
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_gallery_get_group_key(g, 0, p, n, r); }),
+             std::string("JPG"));
+    CHECK_EQ(yaiv_gallery_get_group(g, 1, &group), YAIV_OK);
+    CHECK_EQ(group.first_entry, 3);
+    CHECK_EQ(group.entry_count, 1);
+    CHECK_EQ(group.collapsed, 1);
+    CHECK_EQ(yaiv_gallery_get_entries(g, 0, entries, 4, sizeof(yaiv_gallery_entry)), YAIV_OK);
+    CHECK_EQ(GetPath(list, entries[0].primary_index), yaiv::core::PathToUtf8(dir.Path() / "IMG_2.jpg"));
+    CHECK_EQ(entries[3].group_index, 1);
+    CHECK_EQ(GetPath(list, entries[3].primary_index), yaiv::core::PathToUtf8(dir.Path() / "IMG_1.png"));
+    CHECK_EQ(yaiv_gallery_get_group(g, 2, &group), YAIV_E_INVALID_ARG);
+    yaiv_gallery_destroy(g);
+    CHECK_EQ(yaiv_gallery_build(nullptr, 0, nullptr, &g), YAIV_E_INVALID_ARG);
+    CHECK(g == nullptr);
+    yaiv_gallery_destroy(nullptr);
+    CHECK_EQ(yaiv_gallery_entry_count(nullptr), 0);
+    yaiv_list_destroy(list);
+}
+
+TEST_CASE("abi phase 6: thumbnails — disk cache hit, removable check, clear, disabled cache") {
+    yaiv::test::ScopedTempDir photos("abi-p6-photos");
+    yaiv::test::ScopedTempDir cacheDir("abi-p6-thumbs");
+    const std::string photo = photos.Touch("IMG_1.jpg");
+    CHECK_EQ(yaiv_is_removable_drive(photo.c_str()), 0);  // always 0 off Windows
+    CHECK_EQ(yaiv_is_removable_drive(nullptr), 0);
+
+    REQUIRE(yaiv_thumb_cache_configure(1, cacheDir.Utf8().c_str(), 0, 30) == YAIV_OK);
+    CHECK_EQ(BufferString([](char* p, int32_t n, int32_t* r) { return yaiv_thumb_cache_get_directory(p, n, r); }),
+             cacheDir.Utf8());
+    CHECK_EQ(yaiv_thumb_cache_clear(), YAIV_OK);
+
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_decode_thumbnail(photo.c_str(), 200, 1, nullptr, &image) == YAIV_OK);
+    yaiv_image_info info{};
+    REQUIRE(yaiv_image_get_info(image, &info) == YAIV_OK);
+    CHECK_EQ(info.width, 200u);
+    CHECK_EQ(info.height, 150u);
+    CHECK_EQ(info.source_width, 400u);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    CHECK((info.flags & YAIV_IMAGE_THUMB_CACHE) == 0);
+    CHECK((info.flags & YAIV_IMAGE_DOWNSCALED) != 0);
+    std::vector<uint8_t> first(yaiv_image_get_pixels(image), yaiv_image_get_pixels(image) + info.pixels_size);
+    yaiv_image_release(image);
+    CHECK_EQ(CountRegularFiles(cacheDir.Path()), 1u);  // written into the cache folder only
+    CHECK_EQ(CountRegularFiles(photos.Path()), 1u);    // nothing beside the photo
+
+    uint64_t bytes = 0;
+    uint32_t entries = 0;
+    CHECK_EQ(yaiv_thumb_cache_stats(&bytes, &entries), YAIV_OK);
+    CHECK_EQ(entries, 1u);
+    CHECK(bytes > 0);
+
+    image = nullptr;
+    REQUIRE(yaiv_decode_thumbnail(photo.c_str(), 200, 1, nullptr, &image) == YAIV_OK);
+    REQUIRE(yaiv_image_get_info(image, &info) == YAIV_OK);
+    CHECK((info.flags & YAIV_IMAGE_THUMB_CACHE) != 0);  // served from disk
+    CHECK((info.flags & YAIV_IMAGE_DOWNSCALED) != 0);
+    CHECK_EQ(info.width, 200u);
+    CHECK_EQ(info.source_height, 300u);
+    std::vector<uint8_t> second(yaiv_image_get_pixels(image), yaiv_image_get_pixels(image) + info.pixels_size);
+    CHECK(first == second);  // lossless block (transparent fake pixels)
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_image_get_format_name(image, p, n, r); }),
+             std::string("FAKE"));
+    yaiv_image_release(image);
+
+    // Another edge is another key; use_disk_cache 0 never touches the cache.
+    image = nullptr;
+    REQUIRE(yaiv_decode_thumbnail(photo.c_str(), 100, 0, nullptr, &image) == YAIV_OK);
+    REQUIRE(yaiv_image_get_info(image, &info) == YAIV_OK);
+    CHECK((info.flags & YAIV_IMAGE_THUMB_CACHE) == 0);
+    yaiv_image_release(image);
+    CHECK_EQ(CountRegularFiles(cacheDir.Path()), 1u);
+
+    // A modified photo misses (size / time are part of the key).
+    std::ofstream(yaiv::core::PathFromUtf8(photo), std::ios::binary | std::ios::app) << "more";
+    image = nullptr;
+    REQUIRE(yaiv_decode_thumbnail(photo.c_str(), 200, 1, nullptr, &image) == YAIV_OK);
+    REQUIRE(yaiv_image_get_info(image, &info) == YAIV_OK);
+    CHECK((info.flags & YAIV_IMAGE_THUMB_CACHE) == 0);
+    yaiv_image_release(image);
+    CHECK_EQ(CountRegularFiles(cacheDir.Path()), 2u);
+
+    CHECK_EQ(yaiv_thumb_cache_prune(), YAIV_OK);
+    CHECK_EQ(yaiv_thumb_cache_clear(), YAIV_OK);
+    CHECK_EQ(yaiv_thumb_cache_stats(&bytes, &entries), YAIV_OK);
+    CHECK_EQ(entries, 0u);
+    CHECK_EQ(bytes, 0u);
+    CHECK_EQ(CountRegularFiles(cacheDir.Path()), 0u);
+
+    // Errors and cancellation.
+    int32_t cancel = 1;
+    image = nullptr;
+    CHECK_EQ(yaiv_decode_thumbnail(photo.c_str(), 200, 1, &cancel, &image), YAIV_E_CANCELLED);
+    CHECK(image == nullptr);
+    const std::string missing = yaiv::core::PathToUtf8(photos.Path() / "missing.jpg");
+    CHECK_EQ(yaiv_decode_thumbnail(missing.c_str(), 200, 1, nullptr, &image), YAIV_E_NOT_FOUND);
+    CHECK_EQ(yaiv_decode_thumbnail(nullptr, 200, 1, nullptr, &image), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_decode_thumbnail(photo.c_str(), 200, 1, nullptr, nullptr), YAIV_E_INVALID_ARG);
+
+    // Disabled: decodes still work, nothing is written.
+    REQUIRE(yaiv_thumb_cache_configure(0, cacheDir.Utf8().c_str(), 0, 0) == YAIV_OK);
+    image = nullptr;
+    REQUIRE(yaiv_decode_thumbnail(photo.c_str(), 200, 1, nullptr, &image) == YAIV_OK);
+    yaiv_image_release(image);
+    CHECK_EQ(CountRegularFiles(cacheDir.Path()), 0u);
+}
+
+TEST_CASE("abi phase 6: folder picker is Windows only") {
+    char buffer[64];
+    int32_t required = -1;
+#if !defined(_WIN32)
+    CHECK_EQ(yaiv_pick_folder(nullptr, "t", nullptr, buffer, 64, &required), YAIV_E_UNSUPPORTED);
+    CHECK_EQ(required, 0);
+#endif
+    CHECK_EQ(yaiv_pick_folder(nullptr, "t", nullptr, nullptr, 0, &required), YAIV_E_INVALID_ARG);
+    (void)buffer;
+}
+
+TEST_CASE("abi phase 6: batch rename session — plan, statuses, names, execute, conflicts") {
+    yaiv::test::ScopedTempDir dir("abi-p6-rename");
+    const std::string base = dir.Utf8() + "/";
+    for (const char* name : {"IMG_1.jpg", "IMG_2.jpg", "IMG_3.ARW", "IMG_3.JPG"}) {
+        std::ofstream(dir.Path() / name, std::ios::binary) << name;
+    }
+    const std::string p1 = base + "IMG_1.jpg";
+    const std::string p2 = base + "IMG_2.jpg";
+    const std::string raw = base + "IMG_3.ARW";
+    const std::string jpg = base + "IMG_3.JPG";
+    yaiv_rename_item items[3]{};
+    const std::string* paths[3] = {&p1, &p2, &raw};
+    for (int i = 0; i < 3; ++i) {
+        items[i].struct_size = sizeof(yaiv_rename_item);
+        items[i].utf8_path = paths[i]->c_str();
+        items[i].modified_local_seconds = 1'709'210'096 + i;  // 2024-02-29 12:34:56 (+i s)
+        items[i].width = 6000;
+        items[i].height = 4000;
+    }
+    items[2].utf8_companion_path = jpg.c_str();
+
+    yaiv_batch_rename* s = nullptr;
+    REQUIRE(yaiv_batch_rename_create(items, 3, YAIV_RENAME_READ_METADATA, nullptr, &s) == YAIV_OK);
+    int32_t ok = -1;
+    int32_t conflicts = -1;
+    int32_t offset = 0;
+    CHECK_EQ(yaiv_batch_rename_plan(s, "bad{oops}", &ok, &conflicts, &offset), YAIV_E_INVALID_ARG);
+    CHECK_EQ(offset, 3);
+    yaiv_rename_status status = -1;
+    CHECK_EQ(yaiv_batch_rename_get_status(s, 0, &status), YAIV_E_INVALID_ARG);  // not planned yet
+
+    CHECK_EQ(yaiv_batch_rename_plan(s, "same", &ok, &conflicts, &offset), YAIV_OK);
+    CHECK_EQ(ok, 0);
+    CHECK_EQ(conflicts, 3);  // same.jpg twice, and the pair's same.JPG is the same name (case-insensitive)
+    CHECK_EQ(yaiv_batch_rename_get_status(s, 0, &status), YAIV_OK);
+    CHECK_EQ(status, YAIV_RENAME_DUPLICATE_IN_BATCH);
+    CHECK_EQ(yaiv_batch_rename_execute(s, nullptr), YAIV_E_FILE_EXISTS);
+    CHECK(std::filesystem::exists(dir.Path() / "IMG_1.jpg"));
+
+    // Reversed sequence: IMG_1 <-> IMG_2 swap (a cycle) and the pair -> IMG_0.
+    CHECK_EQ(yaiv_batch_rename_plan(s, "IMG_{seq:digits=1,start=2,step=-1}", &ok, &conflicts, &offset), YAIV_OK);
+    CHECK_EQ(ok, 3);
+    CHECK_EQ(conflicts, 0);
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_batch_rename_get_new_name(s, 2, 0, p, n, r); }),
+             std::string("IMG_0.ARW"));
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_batch_rename_get_new_name(s, 2, 1, p, n, r); }),
+             std::string("IMG_0.JPG"));
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_batch_rename_get_new_name(s, 0, 0, p, n, r); }),
+             std::string("IMG_2.jpg"));
+    // Date / resolution capsules use the supplied facts.
+    CHECK_EQ(yaiv_batch_rename_plan(s, "{date:YYYYMMDD}_{time:HHmmss}_{res}", &ok, &conflicts, &offset), YAIV_OK);
+    CHECK_EQ(BufferString([&](char* p, int32_t n, int32_t* r) { return yaiv_batch_rename_get_new_name(s, 1, 0, p, n, r); }),
+             std::string("20240229_123457_6000x4000.jpg"));
+    CHECK_EQ(yaiv_batch_rename_plan(s, "IMG_{seq:digits=1,start=2,step=-1}", &ok, &conflicts, &offset), YAIV_OK);
+    int32_t renamed = -1;
+    CHECK_EQ(yaiv_batch_rename_execute(s, &renamed), YAIV_OK);
+    CHECK_EQ(renamed, 4);
+    auto read = [&](const char* name) {
+        std::ifstream in(dir.Path() / name, std::ios::binary);
+        return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    };
+    CHECK_EQ(read("IMG_2.jpg"), std::string("IMG_1.jpg"));
+    CHECK_EQ(read("IMG_1.jpg"), std::string("IMG_2.jpg"));
+    CHECK_EQ(read("IMG_0.ARW"), std::string("IMG_3.ARW"));
+    CHECK_EQ(read("IMG_0.JPG"), std::string("IMG_3.JPG"));
+    CHECK_EQ(CountRegularFiles(dir.Path()), 4u);  // no temporary left
+    yaiv_batch_rename_destroy(s);
+
+    // A file appearing after planning is caught by execute (fresh listing).
+    yaiv_rename_item one{};
+    one.struct_size = sizeof(yaiv_rename_item);
+    const std::string p0 = base + "IMG_0.ARW";
+    one.utf8_path = p0.c_str();
+    one.modified_local_seconds = INT64_MIN;
+    REQUIRE(yaiv_batch_rename_create(&one, 1, 0, nullptr, &s) == YAIV_OK);
+    CHECK_EQ(yaiv_batch_rename_plan(s, "late", &ok, &conflicts, nullptr), YAIV_OK);
+    CHECK_EQ(ok, 1);
+    std::ofstream(dir.Path() / "LATE.arw") << "x";
+    CHECK_EQ(yaiv_batch_rename_execute(s, &renamed), YAIV_E_FILE_EXISTS);
+    CHECK(std::filesystem::exists(dir.Path() / "IMG_0.ARW"));
+    yaiv_batch_rename_destroy(s);
+
+    int32_t cancel = 1;
+    CHECK_EQ(yaiv_batch_rename_create(&one, 1, 0, &cancel, &s), YAIV_E_CANCELLED);
+    yaiv_rename_item broken = one;
+    broken.struct_size = 8;
+    CHECK_EQ(yaiv_batch_rename_create(&broken, 1, 0, nullptr, &s), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_batch_rename_create(nullptr, 1, 0, nullptr, &s), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_batch_rename_execute(nullptr, nullptr), YAIV_E_INVALID_ARG);
+    yaiv_batch_rename_destroy(nullptr);
 }
 
 YAIV_TEST_MAIN()

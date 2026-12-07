@@ -38,7 +38,12 @@
  * Phase 5 (still v3, additive only): secondary editor — yaiv_edit_* preview /
  * export / inscribed crop / trim, yaiv_is_overwritable_path,
  * yaiv_export_format_supported and the
- * status codes YAIV_E_PROTECTED_SOURCE / YAIV_E_FILE_EXISTS. */
+ * status codes YAIV_E_PROTECTED_SOURCE / YAIV_E_FILE_EXISTS.
+ * Phase 6 (still v3, additive only: every existing signature, value and struct
+ * is unchanged): YAIV_SORT_FORMAT, yaiv_list_get_item_meta, format badges,
+ * yaiv_gallery_* (RAW+JPG cards, format groups), YAIV_IMAGE_THUMB_CACHE,
+ * yaiv_is_removable_drive, yaiv_thumb_cache_*, yaiv_decode_thumbnail,
+ * yaiv_pick_folder and yaiv_batch_rename_*. */
 #define YAIV_NATIVE_ABI_VERSION 3u
 
 #if defined(YAIV_NATIVE_STATIC)
@@ -138,7 +143,14 @@ YAIV_API yaiv_status YAIV_CALL yaiv_list_get_directory(const yaiv_list* list, ch
  * yaiv_cache_sync_list. Time / size come from the folder scan (no extra I/O).
  * Ties always fall back to the ascending natural name order. */
 typedef int32_t yaiv_sort_key;
-enum { YAIV_SORT_NATURAL_NAME = 0, YAIV_SORT_MODIFIED_TIME = 1, YAIV_SORT_FILE_SIZE = 2 };
+enum {
+    YAIV_SORT_NATURAL_NAME = 0,
+    YAIV_SORT_MODIFIED_TIME = 1,
+    YAIV_SORT_FILE_SIZE = 2,
+    /* Phase 6 (decision Q21): upper-case format badge ("ARW" < "JPG" < "PNG"),
+     * natural name inside a format. */
+    YAIV_SORT_FORMAT = 3
+};
 YAIV_API yaiv_status YAIV_CALL yaiv_list_set_sort(yaiv_list* list, yaiv_sort_key key, int32_t descending);
 YAIV_API yaiv_status YAIV_CALL yaiv_list_get_sort(const yaiv_list* list, yaiv_sort_key* out_key,
                                                   int32_t* out_descending);
@@ -200,7 +212,9 @@ enum {
     YAIV_IMAGE_HIGH_BIT_DEPTH = 1u << 6, /* > 8 bits per channel in the source */
     YAIV_IMAGE_MULTI_SIZE = 1u << 7,     /* several embedded sizes (ICO): yaiv_probe_sub_images */
     /* Phase 3B */
-    YAIV_IMAGE_FITS = 1u << 8            /* astronomical FITS: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
+    YAIV_IMAGE_FITS = 1u << 8,           /* astronomical FITS: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
+    /* Phase 6 */
+    YAIV_IMAGE_THUMB_CACHE = 1u << 9     /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
 };
 
 /* yaiv_decode_options.decode_flags (v3) */
@@ -788,6 +802,170 @@ YAIV_API yaiv_status YAIV_CALL yaiv_edit_measure_text(const char* utf8_text, flo
 /* Releases the preview proxy kept between yaiv_edit_render_preview calls
  * (call when the editor closes; previews keep working afterwards). */
 YAIV_API void YAIV_CALL yaiv_edit_trim(void);
+
+/* ---- Phase 6: thumbnail gallery / card-copy workflow (decisions Q17-Q23) ---- */
+
+/* Size (bytes) and modified time (nanoseconds since 1970-01-01 UTC) of a list
+ * entry, as captured by the folder scan: no file system access, so thousands
+ * of SD card photos cost nothing. Either pointer may be NULL. */
+YAIV_API yaiv_status YAIV_CALL yaiv_list_get_item_meta(const yaiv_list* list, int32_t index, uint64_t* out_size,
+                                                       int64_t* out_mtime_utc_ns);
+
+/* Short upper-case format badge of a path: "JPG" (jpg / jpeg / jpe / jfif),
+ * "TIFF", "FITS", "ARW", "CR3", "HEIC", ... ("FILE" without extension).
+ * Buffer protocol as yaiv_list_get_path. */
+YAIV_API yaiv_status YAIV_CALL yaiv_format_badge(const char* utf8_path, char* buffer, int32_t buffer_size,
+                                                 int32_t* required_size);
+
+/*
+ * Gallery model: the cards of the thumbnail grid built from a yaiv_list
+ * (its current sort order). With YAIV_GALLERY_COMBINE_RAW_JPG a camera RAW
+ * and the JPEG with the same case-insensitive stem in the same folder form one
+ * card (badge "RAW+JPG", thumbnail decoded from the JPEG, file operations act
+ * on both). With YAIV_GALLERY_GROUP_BY_FORMAT the cards are grouped by badge
+ * (group-major order), each group independently collapsible. Immutable after
+ * creation; any thread.
+ */
+typedef struct yaiv_gallery yaiv_gallery;
+
+enum {
+    YAIV_GALLERY_COMBINE_RAW_JPG = 1u << 0,
+    YAIV_GALLERY_GROUP_BY_FORMAT = 1u << 1
+};
+
+typedef struct yaiv_gallery_entry {
+    uint32_t struct_size;     /* written: sizeof(yaiv_gallery_entry) == 40 */
+    int32_t primary_index;    /* yaiv_list index of the file (the RAW of a pair) */
+    int32_t companion_index;  /* JPEG of a RAW+JPG pair, -1 otherwise */
+    int32_t thumbnail_index;  /* file to decode the card from */
+    int32_t group_index;      /* -1 without grouping */
+    int32_t reserved;
+    uint64_t total_size;      /* bytes of the primary (+ companion) */
+    int64_t mtime_utc_ns;     /* primary's modified time */
+} yaiv_gallery_entry;
+
+typedef struct yaiv_gallery_group {
+    uint32_t struct_size;     /* written: sizeof(yaiv_gallery_group) == 16 */
+    int32_t first_entry;
+    int32_t entry_count;
+    int32_t collapsed;
+} yaiv_gallery_group;
+
+/* utf8_collapsed_keys: ';' separated group keys that start collapsed (may be NULL). */
+YAIV_API yaiv_status YAIV_CALL yaiv_gallery_build(const yaiv_list* list, uint32_t flags,
+                                                  const char* utf8_collapsed_keys, yaiv_gallery** out_gallery);
+YAIV_API void YAIV_CALL yaiv_gallery_destroy(yaiv_gallery* gallery);
+YAIV_API int32_t YAIV_CALL yaiv_gallery_entry_count(const yaiv_gallery* gallery);
+YAIV_API int32_t YAIV_CALL yaiv_gallery_group_count(const yaiv_gallery* gallery);
+/* Copies entries [first, first + count); entry_struct_size = sizeof(yaiv_gallery_entry). */
+YAIV_API yaiv_status YAIV_CALL yaiv_gallery_get_entries(const yaiv_gallery* gallery, int32_t first,
+                                                        yaiv_gallery_entry* items, int32_t count,
+                                                        uint32_t entry_struct_size);
+YAIV_API yaiv_status YAIV_CALL yaiv_gallery_get_group(const yaiv_gallery* gallery, int32_t index,
+                                                      yaiv_gallery_group* out_group);
+YAIV_API yaiv_status YAIV_CALL yaiv_gallery_get_badge(const yaiv_gallery* gallery, int32_t entry_index, char* buffer,
+                                                      int32_t buffer_size, int32_t* required_size);
+YAIV_API yaiv_status YAIV_CALL yaiv_gallery_get_group_key(const yaiv_gallery* gallery, int32_t group_index,
+                                                          char* buffer, int32_t buffer_size, int32_t* required_size);
+
+/*
+ * Thumbnails (decision Q23). The on-disk cache lives in one folder chosen by
+ * the app (default %LOCALAPPDATA%\YetAnotherImageViewer\ThumbCache); only
+ * pictures on fixed local disks use it: SD cards, USB sticks, optical and
+ * network drives are served from memory only, and nothing is ever written
+ * next to the photos. Entries: "<16 hex>.ytc", lossless compact blocks for
+ * thumbnails with transparency, Q85 JPEG (libjpeg-turbo) for opaque ones.
+ * The cache is disabled until yaiv_thumb_cache_configure is called.
+ */
+
+/* 1 for DRIVE_REMOVABLE / DRIVE_CDROM / DRIVE_REMOTE (and unknown drive types),
+ * 0 for fixed local disks. Always 0 off Windows. */
+YAIV_API int32_t YAIV_CALL yaiv_is_removable_drive(const char* utf8_path);
+/* utf8_dir NULL / "" = the default folder. max_bytes 0 = 512 MiB; max_age_days
+ * 0 = no time limit (entries are evicted after max_age_days without access). */
+YAIV_API yaiv_status YAIV_CALL yaiv_thumb_cache_configure(int32_t enabled, const char* utf8_dir, uint64_t max_bytes,
+                                                          uint32_t max_age_days);
+/* Folder in use (after resolving the default). Buffer protocol as yaiv_list_get_path. */
+YAIV_API yaiv_status YAIV_CALL yaiv_thumb_cache_get_directory(char* buffer, int32_t buffer_size,
+                                                              int32_t* required_size);
+YAIV_API yaiv_status YAIV_CALL yaiv_thumb_cache_stats(uint64_t* out_bytes, uint32_t* out_entries);
+/* Deletes every cache file of the folder (only "*.ytc" cache files). */
+YAIV_API yaiv_status YAIV_CALL yaiv_thumb_cache_clear(void);
+/* Applies the age and size limits now. */
+YAIV_API yaiv_status YAIV_CALL yaiv_thumb_cache_prune(void);
+/* Fast BGRA8 thumbnail fitting max_edge x max_edge (0 = 360): disk cache hit
+ * (YAIV_IMAGE_THUMB_CACHE) when use_disk_cache is non-zero and the picture is
+ * on a fixed disk, otherwise the preview tier (RAW embedded JPEG, TurboJPEG
+ * DCT scaling, PSD composite, FITS Auto-STF, no HDR promotion, orientation
+ * applied), which is then stored in the cache. Blocking: worker threads only. */
+YAIV_API yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8_path, uint32_t max_edge, int32_t use_disk_cache,
+                                                     int32_t* cancel_flag, yaiv_image** out_image);
+
+/* Native folder picker (IFileOpenDialog, FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
+ * | FOS_PATHMUSTEXIST) opened at utf8_initial_dir when it exists. Runs on the
+ * calling (UI) thread. Pass a buffer of at least 32768 bytes: the dialog cannot
+ * be replayed, so YAIV_E_BUFFER_TOO_SMALL loses the choice. YAIV_E_CANCELLED
+ * when dismissed; YAIV_E_UNSUPPORTED off Windows. */
+YAIV_API yaiv_status YAIV_CALL yaiv_pick_folder(void* owner_hwnd, const char* utf8_title, const char* utf8_initial_dir,
+                                                char* buffer, int32_t buffer_size, int32_t* required_size);
+
+/*
+ * Variable-capsule batch rename (decision Q21). Template syntax (Yaiv.Core
+ * batch_rename.h): literal text, "{{" / "}}" for braces, and the capsules
+ * {name} {seq:digits=3,start=1,step=1} {date:YYYY-MM-DD,exif|modified}
+ * {time:HH-mm-ss|HHmmss,exif|modified} {camera:fallback=...} {res:sep=x|×|_}
+ * {folder} {format}. Every file keeps its own extension; both files of a
+ * RAW+JPG pair get the same new stem. Execution is two-phase (all sources to
+ * unique temporary names in their folder, then to the final names, never
+ * replacing an existing file) and rolled back on failure.
+ */
+typedef struct yaiv_batch_rename yaiv_batch_rename;
+
+typedef struct yaiv_rename_item {
+    uint32_t struct_size;            /* sizeof(yaiv_rename_item) == 40 */
+    int32_t reserved;
+    const char* utf8_path;           /* primary file */
+    const char* utf8_companion_path; /* JPEG of a RAW+JPG pair, NULL otherwise */
+    int64_t modified_local_seconds;  /* modified time as local wall clock seconds since 1970-01-01;
+                                        INT64_MIN = unknown */
+    uint32_t width;                  /* pixels, 0 = unknown */
+    uint32_t height;
+} yaiv_rename_item;
+
+enum {
+    /* Read EXIF capture time and camera model of every item at creation. */
+    YAIV_RENAME_READ_METADATA = 1u << 0
+};
+
+typedef int32_t yaiv_rename_status;
+enum {
+    YAIV_RENAME_OK = 0,
+    YAIV_RENAME_UNCHANGED = 1,
+    YAIV_RENAME_DUPLICATE_IN_BATCH = 2,
+    YAIV_RENAME_EXISTS_ON_DISK = 3,
+    YAIV_RENAME_INVALID_NAME = 4
+};
+
+/* Blocking (metadata reads, folder listings): call off the UI thread. */
+YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_create(const yaiv_rename_item* items, int32_t count, uint32_t flags,
+                                                        int32_t* cancel_flag, yaiv_batch_rename** out_session);
+YAIV_API void YAIV_CALL yaiv_batch_rename_destroy(yaiv_batch_rename* session);
+/* Plans the template (fast, no I/O). YAIV_E_INVALID_ARG on a template syntax
+ * error (*out_error_offset = byte offset). Counts are optional. */
+YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_plan(yaiv_batch_rename* session, const char* utf8_template,
+                                                      int32_t* out_ok_count, int32_t* out_conflict_count,
+                                                      int32_t* out_error_offset);
+YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_get_status(const yaiv_batch_rename* session, int32_t index,
+                                                            yaiv_rename_status* out_status);
+/* New file name (no folder) of item `index`; companion non-zero = the pair's JPEG. */
+YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_get_new_name(const yaiv_batch_rename* session, int32_t index,
+                                                              int32_t companion, char* buffer, int32_t buffer_size,
+                                                              int32_t* required_size);
+/* Re-lists the folders, re-plans the last template and renames. YAIV_OK;
+ * YAIV_E_FILE_EXISTS when a conflict exists now (nothing renamed); YAIV_E_IO
+ * when a step failed and everything was rolled back; YAIV_E_FAILED when the
+ * rollback was incomplete. *out_renamed_files (optional) = files at their new name. */
+YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_execute(yaiv_batch_rename* session, int32_t* out_renamed_files);
 
 #ifdef __cplusplus
 }  /* extern "C" */

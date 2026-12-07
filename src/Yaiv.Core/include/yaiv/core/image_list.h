@@ -39,6 +39,9 @@ enum class SortKey : std::int32_t {
     NaturalName = 0,   // default: Windows Explorer logical order (IMG_2 < IMG_10)
     ModifiedTime = 1,  // last write time
     FileSize = 2,      // bytes
+    // Phase 6 (decision Q21): normalised upper-case format badge
+    // (FormatBadgeFromPath: "ARW" < "JPG" < "PNG"), natural name inside a format.
+    Format = 3,
 };
 
 struct SortOrder {

@@ -13,11 +13,6 @@ namespace fs = std::filesystem;
 
 namespace {
 
-std::int64_t TicksOf(fs::file_time_type t) noexcept {
-    return static_cast<std::int64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count());
-}
-
 ImageFileInfo InfoOf(const fs::directory_entry& entry) noexcept {
     ImageFileInfo info;
     std::error_code ec;
@@ -28,7 +23,7 @@ ImageFileInfo InfoOf(const fs::directory_entry& entry) noexcept {
     ec.clear();
     const fs::file_time_type time = entry.last_write_time(ec);
     if (!ec) {
-        info.modifiedTime = TicksOf(time);
+        info.modifiedTime = FileTimeToUnixNs(time);
     }
     return info;
 }
@@ -40,6 +35,20 @@ ImageFileInfo InfoOfPath(const fs::path& path) noexcept {
 }
 
 }  // namespace
+
+std::int64_t FileTimeToUnixNs(fs::file_time_type time) noexcept {
+    // clock_cast keeps the arithmetic in the file clock's own resolution (100 ns
+    // FILETIME ticks on Windows, whose 1601 epoch would overflow int64 ns).
+    const auto sys = std::chrono::clock_cast<std::chrono::system_clock>(time);
+    return static_cast<std::int64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(sys.time_since_epoch()).count());
+}
+
+fs::file_time_type UnixNsToFileTime(std::int64_t unixNs) noexcept {
+    const std::chrono::system_clock::time_point sys(
+        std::chrono::duration_cast<std::chrono::system_clock::duration>(std::chrono::nanoseconds(unixNs)));
+    return std::chrono::clock_cast<fs::file_time_type::clock>(sys);
+}
 
 ScanResult ScanImageTarget(std::string_view utf8Target, const ExtensionFilter& filter) {
     ScanResult result;

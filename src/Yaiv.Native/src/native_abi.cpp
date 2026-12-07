@@ -39,6 +39,11 @@ static_assert(sizeof(yaiv_dock_item) == 32, "yaiv_dock_item layout is mirrored i
 static_assert(sizeof(yaiv_dock_result) == 56, "yaiv_dock_result layout is mirrored in C#");
 static_assert(static_cast<int>(YAIV_SORT_FILE_SIZE) == static_cast<int>(yaiv::core::SortKey::FileSize),
               "YAIV_SORT_* mirrors core::SortKey");
+static_assert(static_cast<int>(YAIV_SORT_FORMAT) == static_cast<int>(yaiv::core::SortKey::Format),
+              "YAIV_SORT_* mirrors core::SortKey");
+static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_THUMB_CACHE) ==
+                  static_cast<std::uint32_t>(yaiv::core::kImageFlagThumbCache),
+              "YAIV_IMAGE_* mirrors core::ImageFlags");
 static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_FITS) == static_cast<std::uint32_t>(yaiv::core::kImageFlagFits),
               "YAIV_IMAGE_* mirrors core::ImageFlags");
 static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_MULTI_SIZE) ==
@@ -181,7 +186,7 @@ uint32_t YAIV_CALL yaiv_native_abi_version(void) {
 }
 
 const char* YAIV_CALL yaiv_native_version_string(void) {
-    return "Yaiv.Native 0.5.0 (Phase 5)";
+    return "Yaiv.Native 0.6.0 (Phase 6)";
 }
 
 const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
@@ -357,7 +362,7 @@ yaiv_status YAIV_CALL yaiv_list_get_directory(const yaiv_list* list, char* buffe
 // ---- list: Phase 4 sort orders / remove ----------------------------------------
 
 yaiv_status YAIV_CALL yaiv_list_set_sort(yaiv_list* list, yaiv_sort_key key, int32_t descending) {
-    if (list == nullptr || key < YAIV_SORT_NATURAL_NAME || key > YAIV_SORT_FILE_SIZE) {
+    if (list == nullptr || key < YAIV_SORT_NATURAL_NAME || key > YAIV_SORT_FORMAT) {
         return YAIV_E_INVALID_ARG;
     }
     try {
