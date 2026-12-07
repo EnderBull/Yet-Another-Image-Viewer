@@ -640,6 +640,13 @@ public sealed partial class MainWindow
         };
         rename.Click += (_, _) => OnGalleryAction(GalleryAction.Rename);
         menu.Items.Add(rename);
+        var resize = new MenuFlyoutItem
+        {
+            Text = selected.Count > 1 ? "批量调整图像大小…" : "调整图像大小…",
+            Icon = new FontIcon { Glyph = "\uE740" },
+        };
+        resize.Click += (_, _) => _ = ResizeGallerySelectionAsync();
+        menu.Items.Add(resize);
         var delete = new MenuFlyoutItem
         {
             Text = "删除…",
@@ -951,6 +958,206 @@ public sealed partial class MainWindow
         {
             await ReloadFolderAsync(focusPath: _currentPath);
         }
+    }
+
+    private async Task ResizeGallerySelectionAsync()
+    {
+        if (_gallery is null || AnyDialogOpen)
+        {
+            return;
+        }
+        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
+        if (selected.Count == 0)
+        {
+            return;
+        }
+        XamlRoot? root = RootGrid.XamlRoot;
+        if (root is null)
+        {
+            return;
+        }
+
+        if (selected.Count == 1)
+        {
+            string path = selected[0].PrimaryPath;
+            ShowHint("正在读取图片信息…");
+            (int decStatus, NativeImage? full) = await Task.Run(() =>
+            {
+                int st = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null, out NativeImage? img,
+                                            preferEmbeddedPreview: false);
+                return (st, img);
+            });
+            using NativeImage? owned = full;
+            if (decStatus != NativeStatus.Ok || owned is null)
+            {
+                ShowHint($"无法读取原图：{DescribeStatus(decStatus)}");
+                return;
+            }
+            ResizeDialogResult? choice;
+            _galleryDialogOpen = true;
+            try
+            {
+                choice = await ResizeImageDialog.ShowAsync(root, RootGrid.ActualTheme, path, owned.Info.Width, owned.Info.Height,
+                                                           owned.IsHdr, active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+            }
+            finally
+            {
+                _galleryDialogOpen = false;
+                ModalScrim.Opacity = 0.0;
+            }
+            if (choice is null)
+            {
+                return;
+            }
+            string stem = string.Create(CultureInfo.InvariantCulture,
+                $"{Path.GetFileNameWithoutExtension(path)}_{choice.Width}x{choice.Height}");
+            string? dest = await PickExportDestinationAsync(stem, choice.Format);
+            if (string.IsNullOrEmpty(dest))
+            {
+                return;
+            }
+            ShowHint("正在调整大小并保存…");
+            var request = new ExportRequest(choice.Format, choice.Hdr, choice.Quality, choice.KeepExif, AllowOverwrite: true);
+            int status = await Task.Run(() => NativeEdit.ExportResized(owned, path, dest, choice.Width, choice.Height, request, null));
+            if (status != NativeStatus.Ok)
+            {
+                ShowHint($"保存失败：{DescribeStatus(status)}");
+                return;
+            }
+            ShowHint(string.Create(CultureInfo.InvariantCulture, $"已保存（{choice.Width} × {choice.Height}）：{Path.GetFileName(dest)}"));
+            if (_list?.Directory is string dir &&
+                string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dest) ?? string.Empty),
+                              Path.TrimEndingDirectorySeparator(dir), StringComparison.OrdinalIgnoreCase))
+            {
+                await ReloadFolderAsync(focusPath: dest);
+            }
+            return;
+        }
+
+        // Batch resize for multiple selected gallery items
+        BatchResizeDialogResult? batchChoice;
+        _galleryDialogOpen = true;
+        try
+        {
+            batchChoice = await ResizeImageDialog.ShowBatchAsync(root, RootGrid.ActualTheme, selected.Count,
+                                                                 active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+            ModalScrim.Opacity = 0.0;
+        }
+        if (batchChoice is null)
+        {
+            return;
+        }
+        string? initialDir = AppConfig.Gallery.LastTransferDirectory;
+        if (string.IsNullOrEmpty(initialDir) || !Directory.Exists(initialDir))
+        {
+            initialDir = _list?.Directory;
+        }
+        string? targetDir = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this), "选择导出文件夹", initialDir);
+        if (string.IsNullOrEmpty(targetDir))
+        {
+            return;
+        }
+        AppConfig.Gallery.RememberTransferTarget(targetDir);
+        AppConfig.TrySave(out _);
+
+        string[] paths = selected.Select(e => e.PrimaryPath).ToArray();
+        string ext = NativeEdit.Extension(batchChoice.Format);
+        int total = paths.Length;
+        int succeeded = 0;
+        int failed = 0;
+
+        ShowHint(string.Create(CultureInfo.InvariantCulture, $"正在批量调整大小：0 / {total}…"));
+        await Task.Run(() =>
+        {
+            for (int i = 0; i < total; i++)
+            {
+                string srcPath = paths[i];
+                int st = NativeImage.Decode(srcPath, NativePixelFormat.Bgra8Premultiplied, 0, 0, null, out NativeImage? full,
+                                            preferEmbeddedPreview: false);
+                if (st != NativeStatus.Ok || full is null)
+                {
+                    full?.Dispose();
+                    failed++;
+                    continue;
+                }
+                using (full)
+                {
+                    uint srcW = Math.Max(1u, full.Info.Width);
+                    uint srcH = Math.Max(1u, full.Info.Height);
+                    uint targetW;
+                    uint targetH;
+                    switch (batchChoice.Mode)
+                    {
+                        case BatchResizeMode.ByWidth:
+                            targetW = batchChoice.Width;
+                            targetH = (uint)Math.Clamp(Math.Round((double)batchChoice.Width * srcH / srcW), 1, 16384);
+                            break;
+                        case BatchResizeMode.ByHeight:
+                            targetH = batchChoice.Height;
+                            targetW = (uint)Math.Clamp(Math.Round((double)batchChoice.Height * srcW / srcH), 1, 16384);
+                            break;
+                        case BatchResizeMode.Percent:
+                            targetW = (uint)Math.Clamp(Math.Round(srcW * batchChoice.Percent / 100.0), 1, 16384);
+                            targetH = (uint)Math.Clamp(Math.Round(srcH * batchChoice.Percent / 100.0), 1, 16384);
+                            break;
+                        default:
+                            targetW = batchChoice.Width;
+                            targetH = batchChoice.Height;
+                            break;
+                    }
+                    string stem = Path.GetFileNameWithoutExtension(srcPath);
+                    string destPath = UniqueResizeDestPath(targetDir, stem, ext);
+                    bool useHdr = batchChoice.Hdr && full.IsHdr && NativeEdit.IsFormatSupported(batchChoice.Format, true);
+                    var req = new ExportRequest(batchChoice.Format, useHdr, batchChoice.Quality, batchChoice.KeepExif, AllowOverwrite: false);
+                    int expSt = NativeEdit.ExportResized(full, srcPath, destPath, targetW, targetH, req, null);
+                    if (expSt == NativeStatus.Ok)
+                    {
+                        succeeded++;
+                    }
+                    else
+                    {
+                        failed++;
+                    }
+                }
+                int done = i + 1;
+                if (done < total)
+                {
+                    DispatcherQueue.TryEnqueue(() => ShowHint(string.Create(CultureInfo.InvariantCulture, $"正在批量调整大小：{done} / {total}…")));
+                }
+            }
+        });
+
+        ShowHint(failed == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"批量调整大小完成：共导出 {succeeded} 张")
+            : string.Create(CultureInfo.InvariantCulture, $"批量调整大小完成：成功 {succeeded} 张，失败 {failed} 张"));
+        if (_list?.Directory is string curDir &&
+            string.Equals(Path.TrimEndingDirectorySeparator(targetDir),
+                          Path.TrimEndingDirectorySeparator(curDir), StringComparison.OrdinalIgnoreCase))
+        {
+            await ReloadFolderAsync(focusPath: null);
+        }
+    }
+
+    private static string UniqueResizeDestPath(string folder, string stem, string ext)
+    {
+        string candidate = Path.Combine(folder, stem + ext);
+        if (!File.Exists(candidate))
+        {
+            return candidate;
+        }
+        for (int n = 1; n < 100000; n++)
+        {
+            candidate = Path.Combine(folder, string.Create(CultureInfo.InvariantCulture, $"{stem}_{n}{ext}"));
+            if (!File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+        return Path.Combine(folder, $"{stem}_{Guid.NewGuid():N}{ext}");
     }
 
     private void OnGalleryAction(GalleryAction action)
