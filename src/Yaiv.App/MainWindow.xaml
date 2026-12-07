@@ -507,10 +507,15 @@
             </Grid>
         </Border>
 
-        <!-- Smooth GPU-composited fade backdrop scrim synced 1:1 with modal ContentDialog entrance/exit -->
+        <!-- Smooth fade backdrop scrim synced with modal ContentDialog Loading/Closing -->
         <Border x:Name="ModalScrim"
                 Grid.RowSpan="3"
                 Background="#4D000000"
-                IsHitTestVisible="False" />
+                Opacity="0"
+                IsHitTestVisible="False">
+            <Border.OpacityTransition>
+                <ScalarTransition Duration="0:0:0.22" />
+            </Border.OpacityTransition>
+        </Border>
     </Grid>
 </Window>

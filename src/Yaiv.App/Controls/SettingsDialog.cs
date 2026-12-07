@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
-using System.Numerics;
 using Microsoft.UI;
-using Microsoft.UI.Composition;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
-using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
 using Yaiv.App.Interop;
@@ -30,7 +27,7 @@ internal static partial class SettingsDialog
 {
     public static async Task<SettingsResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, AppSettings current,
                                                         NativeFrameCache? cache, DispatcherQueue dispatcher,
-                                                        UIElement? modalScrim = null)
+                                                        Action<bool>? onDimChanged = null)
     {
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
@@ -138,7 +135,7 @@ internal static partial class SettingsDialog
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
-        AttachSmoothDim(dialog, modalScrim);
+        AttachSmoothDim(dialog, onDimChanged);
 
         cacheSection.Start(dispatcher);
         ContentDialogResult result;
@@ -177,11 +174,11 @@ internal static partial class SettingsDialog
     }
 
     /// <summary>
-    /// Replaces ContentDialog's abrupt built-in SmokeLayerBackground snap with a synchronized
-    /// 240ms GPU Composition entrance (dialog 0.95x bloom + fade locked 1:1 with the backdrop
-    /// scrim fade) starting on Loaded (frame 0 of popup presentation), and a 180ms smooth exit.
+    /// Replaces ContentDialog's abrupt built-in SmokeLayerBackground snap with a smooth fade on
+    /// our own ModalScrim. Leaves ContentDialog's built-in entrance animation and RenderTransform
+    /// completely untouched so XAML pointer hit-testing and scrolling remain 100% native.
     /// </summary>
-    internal static void AttachSmoothDim(ContentDialog dialog, UIElement? modalScrim)
+    internal static void AttachSmoothDim(ContentDialog dialog, Action<bool>? onDimChanged)
     {
         var clear = new SolidColorBrush(Colors.Transparent);
         dialog.Resources["ContentDialogSmokeFill"] = clear;
@@ -199,89 +196,12 @@ internal static partial class SettingsDialog
             }
         }
 
-        bool entranceStarted = false;
-        void StartEntrance(DependencyObject root)
-        {
-            ClearSmokeRectangle(root);
-            if (entranceStarted)
-            {
-                return;
-            }
-            entranceStarted = true;
-            AnimateModalScrim(modalScrim, show: true);
-
-            if (FindNamedElement<FrameworkElement>(root, "BackgroundElement") is FrameworkElement card)
-            {
-                Visual cardVisual = ElementCompositionPreview.GetElementVisual(card);
-                Compositor compositor = cardVisual.Compositor;
-                CubicBezierEasingFunction easeOut = compositor.CreateCubicBezierEasingFunction(
-                    new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f));
-                TimeSpan duration = TimeSpan.FromMilliseconds(240);
-
-                float w = (float)Math.Max(card.ActualWidth, 320.0);
-                float h = (float)Math.Max(card.ActualHeight, 184.0);
-                cardVisual.CenterPoint = new Vector3(w * 0.5f, h * 0.5f, 0f);
-
-                ScalarKeyFrameAnimation opacityAnim = compositor.CreateScalarKeyFrameAnimation();
-                opacityAnim.InsertKeyFrame(0.0f, 0.0f);
-                opacityAnim.InsertKeyFrame(1.0f, 1.0f, easeOut);
-                opacityAnim.Duration = duration;
-
-                Vector3KeyFrameAnimation scaleAnim = compositor.CreateVector3KeyFrameAnimation();
-                scaleAnim.InsertKeyFrame(0.0f, new Vector3(0.95f, 0.95f, 1.0f));
-                scaleAnim.InsertKeyFrame(1.0f, Vector3.One, easeOut);
-                scaleAnim.Duration = duration;
-
-                cardVisual.StartAnimation(nameof(Visual.Opacity), opacityAnim);
-                cardVisual.StartAnimation(nameof(Visual.Scale), scaleAnim);
-            }
-        }
-
-        dialog.Loaded += (_, _) => StartEntrance(dialog);
-        dialog.Opened += (sender, _) => StartEntrance(sender);
-        dialog.Closing += (_, _) => AnimateModalScrim(modalScrim, show: false);
-    }
-
-    internal static void AnimateModalScrim(UIElement? scrim, bool show, bool immediate = false)
-    {
-        if (scrim is null)
-        {
-            return;
-        }
-        Visual visual = ElementCompositionPreview.GetElementVisual(scrim);
-        float target = show ? 1.0f : 0.0f;
-        if (immediate)
-        {
-            visual.StopAnimation(nameof(Visual.Opacity));
-            visual.Opacity = target;
-            return;
-        }
-        Compositor compositor = visual.Compositor;
-        CubicBezierEasingFunction easing = show
-            ? compositor.CreateCubicBezierEasingFunction(new Vector2(0.16f, 1.0f), new Vector2(0.30f, 1.0f))
-            : compositor.CreateCubicBezierEasingFunction(new Vector2(0.40f, 0.0f), new Vector2(0.20f, 1.0f));
-        ScalarKeyFrameAnimation anim = compositor.CreateScalarKeyFrameAnimation();
-        anim.InsertKeyFrame(1.0f, target, easing);
-        anim.Duration = TimeSpan.FromMilliseconds(show ? 240 : 180);
-        visual.StartAnimation(nameof(Visual.Opacity), anim);
-    }
-
-    private static T? FindNamedElement<T>(DependencyObject root, string name) where T : FrameworkElement
-    {
-        int count = VisualTreeHelper.GetChildrenCount(root);
-        for (int i = 0; i < count; i++)
-        {
-            DependencyObject child = VisualTreeHelper.GetChild(root, i);
-            if (child is T match && string.Equals(match.Name, name, StringComparison.Ordinal))
-            {
-                return match;
-            }
-            if (FindNamedElement<T>(child, name) is T nested)
-            {
-                return nested;
-            }
-        }
-        return null;
+        // Loading fires right before Loaded/Opened as WinUI starts the built-in DialogShowing
+        // transition, keeping the 220ms ModalScrim fade synchronized with the dialog appearance.
+        dialog.Loading += (_, _) => onDimChanged?.Invoke(true);
+        dialog.Loaded += (_, _) => ClearSmokeRectangle(dialog);
+        dialog.Opened += (sender, _) => ClearSmokeRectangle(sender);
+        dialog.Closing += (_, _) => onDimChanged?.Invoke(false);
     }
 
     private static void ClearSmokeRectangle(DependencyObject root)
