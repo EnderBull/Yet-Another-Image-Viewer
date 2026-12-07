@@ -28,6 +28,7 @@ using Windows.System;
 using WinRT.Interop;
 using Yaiv.App.Editing;
 using Yaiv.App.Interop;
+using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace Yaiv.App.Controls;
 

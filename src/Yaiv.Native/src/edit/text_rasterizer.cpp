@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <mutex>
 #include <new>
 #include <string>
 #include <vector>
@@ -27,44 +26,27 @@ using Microsoft::WRL::ComPtr;
 // Largest text bitmap (pixels) rendered in one go (~ 8192 x 8192).
 constexpr std::uint64_t kMaxMaskPixels = 64ull << 20;
 
-struct Factories {
-    std::mutex mutex;
-    ComPtr<IDWriteFactory> dwrite;
-    ComPtr<ID2D1Factory> d2d;
-    ComPtr<IWICImagingFactory> wic;
-    bool tried = false;
-
-    bool Get(ComPtr<IDWriteFactory>& dw, ComPtr<ID2D1Factory>& d2, ComPtr<IWICImagingFactory>& w) {
-        std::lock_guard lock(mutex);
-        if (!tried) {
-            tried = true;
-            HRESULT hr = ::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                                               reinterpret_cast<IUnknown**>(dwrite.GetAddressOf()));
-            if (SUCCEEDED(hr)) {
-                D2D1_FACTORY_OPTIONS options{};
-                hr = ::D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory), &options,
-                                         reinterpret_cast<void**>(d2d.GetAddressOf()));
-            }
-            if (SUCCEEDED(hr)) {
-                hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                        IID_PPV_ARGS(wic.GetAddressOf()));
-            }
-            if (FAILED(hr)) {
-                dwrite.Reset();
-                d2d.Reset();
-                wic.Reset();
-            }
-        }
-        dw = dwrite;
-        d2 = d2d;
-        w = wic;
-        return dw && d2 && w;
+// Creates DWrite / D2D / WIC factories within the caller's live ThreadComScope so every
+// COM interface is released strictly before CoUninitialize (and never during DLL / static teardown).
+bool CreateFactories(ComPtr<IDWriteFactory>& dw, ComPtr<ID2D1Factory>& d2, ComPtr<IWICImagingFactory>& w) {
+    HRESULT hr = ::DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                       reinterpret_cast<IUnknown**>(dw.GetAddressOf()));
+    if (SUCCEEDED(hr)) {
+        D2D1_FACTORY_OPTIONS options{};
+        hr = ::D2D1CreateFactory(D2D1_FACTORY_TYPE_MULTI_THREADED, __uuidof(ID2D1Factory), &options,
+                                 reinterpret_cast<void**>(d2.GetAddressOf()));
     }
-};
-
-Factories& Shared() {
-    static Factories f;
-    return f;
+    if (SUCCEEDED(hr)) {
+        hr = ::CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(w.GetAddressOf()));
+    }
+    if (FAILED(hr)) {
+        dw.Reset();
+        d2.Reset();
+        w.Reset();
+        return false;
+    }
+    return dw && d2 && w;
 }
 
 std::wstring Widen(std::string_view utf8) {
@@ -95,7 +77,7 @@ bool Rasterize(std::string_view utf8, float fontPx, core::TextMask& out) {
     ComPtr<IDWriteFactory> dwrite;
     ComPtr<ID2D1Factory> d2d;
     ComPtr<IWICImagingFactory> wicFactory;
-    if (!Shared().Get(dwrite, d2d, wicFactory)) {
+    if (!CreateFactories(dwrite, d2d, wicFactory)) {
         return false;
     }
     ComPtr<IDWriteTextFormat> format;

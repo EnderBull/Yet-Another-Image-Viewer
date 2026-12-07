@@ -82,4 +82,7 @@ target_include_directories(yaiv_native_abi_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src
 )
 target_link_libraries(yaiv_native_abi_tests PRIVATE Yaiv::Core)
+if(WIN32)
+    target_link_libraries(yaiv_native_abi_tests PRIVATE d2d1 dwrite windowscodecs ole32)
+endif()
 add_test(NAME native_abi_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_native_abi_tests>)
