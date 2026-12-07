@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- 盯帧 | Yet Another Image Viewer — Application Icon (5C-1)
+<!-- 盯帧 | Yet Another Image Viewer — Application Icon (5C-1 · G2 Continuous Squircle)
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
@@ -28,15 +28,15 @@
     </filter>
 
     <clipPath id="clip-back">
-      <rect x="42" y="42" width="126" height="122" rx="26"/>
+      <path d="M 81.52 42 L 128.48 42 C 141.87 42 152.76 42 160.38 49.62 C 168 57.24 168 68.13 168 81.52 L 168 124.48 C 168 137.87 168 148.76 160.38 156.38 C 152.76 164 141.87 164 128.48 164 L 81.52 164 C 68.13 164 57.24 164 49.62 156.38 C 42 148.76 42 137.87 42 124.48 L 42 81.52 C 42 68.13 42 57.24 49.62 49.62 C 57.24 42 68.13 42 81.52 42 Z"/>
     </clipPath>
     <clipPath id="clip-front">
-      <rect x="92" y="92" width="122" height="122" rx="28"/>
+      <path d="M 134.56 92 L 171.44 92 C 185.86 92 197.59 92 205.8 100.2 C 214 108.41 214 120.14 214 134.56 L 214 171.44 C 214 185.86 214 197.59 205.8 205.8 C 197.59 214 185.86 214 171.44 214 L 134.56 214 C 120.14 214 108.41 214 100.2 205.8 C 92 197.59 92 185.86 92 171.44 L 92 134.56 C 92 120.14 92 108.41 100.2 100.2 C 108.41 92 120.14 92 134.56 92 Z"/>
     </clipPath>
 
     <!-- Top & bottom 35mm film sprocket punch-outs -->
     <mask id="mask-sprockets">
-      <rect x="42" y="42" width="126" height="122" rx="26" fill="#FFFFFF"/>
+      <path d="M 81.52 42 L 128.48 42 C 141.87 42 152.76 42 160.38 49.62 C 168 57.24 168 68.13 168 81.52 L 168 124.48 C 168 137.87 168 148.76 160.38 156.38 C 152.76 164 141.87 164 128.48 164 L 81.52 164 C 68.13 164 57.24 164 49.62 156.38 C 42 148.76 42 137.87 42 124.48 L 42 81.52 C 42 68.13 42 57.24 49.62 49.62 C 57.24 42 68.13 42 81.52 42 Z" fill="#FFFFFF"/>
       <g fill="#2A2A2A">
         <rect x="57" y="49.5" width="12" height="8" rx="2.6"/>
         <rect x="78" y="49.5" width="12" height="8" rx="2.6"/>
@@ -95,10 +95,10 @@
     </radialGradient>
   </defs>
 
-  <!-- Outer flat gradient rounded square -->
-  <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#flat-cbp)"/>
+  <!-- Outer flat gradient G2 continuous squircle -->
+  <path d="M 98.08 16 L 157.92 16 C 185.73 16 208.36 16 224.18 31.82 C 240 47.64 240 70.27 240 98.08 L 240 157.92 C 240 185.73 240 208.36 224.18 224.18 C 208.36 240 185.73 240 157.92 240 L 98.08 240 C 70.27 240 47.64 240 31.82 224.18 C 16 208.36 16 185.73 16 157.92 L 16 98.08 C 16 70.27 16 47.64 31.82 31.82 C 47.64 16 70.27 16 98.08 16 Z" fill="url(#flat-cbp)"/>
 
-  <!-- Rear 35mm frosted film frame -->
+  <!-- Rear 35mm frosted film frame (G2 continuous squircle) -->
   <g filter="url(#sh-back)">
     <g mask="url(#mask-sprockets)">
       <g clip-path="url(#clip-back)">
@@ -121,11 +121,11 @@
       <rect x="120" y="148.5" width="12" height="8" rx="2.6"/>
       <rect x="141" y="148.5" width="12" height="8" rx="2.6"/>
     </g>
-    <rect x="43" y="43" width="124" height="120" rx="25" fill="none" stroke="url(#rim-back)" stroke-width="2.2"/>
+    <path d="M 81.1 43.1 L 128.9 43.1 C 141.78 43.1 152.25 43.1 159.58 50.42 C 166.9 57.75 166.9 68.22 166.9 81.1 L 166.9 124.9 C 166.9 137.78 166.9 148.25 159.58 155.58 C 152.25 162.9 141.78 162.9 128.9 162.9 L 81.1 162.9 C 68.22 162.9 57.75 162.9 50.42 155.58 C 43.1 148.25 43.1 137.78 43.1 124.9 L 43.1 81.1 C 43.1 68.22 43.1 57.75 50.42 50.42 C 57.75 43.1 68.22 43.1 81.1 43.1 Z" fill="none" stroke="url(#rim-back)" stroke-width="2.2"/>
   </g>
 
-  <!-- Front frosted glass frame with 5C-1 subtly rounded mountain peaks & warm sun -->
-  <rect x="92" y="92" width="122" height="122" rx="28" fill="#0B1026" fill-opacity="0.16" filter="url(#sh-front)"/>
+  <!-- Front frosted glass frame (G2 continuous squircle) with 5C-1 peaks & warm sun -->
+  <path d="M 134.56 92 L 171.44 92 C 185.86 92 197.59 92 205.8 100.2 C 214 108.41 214 120.14 214 134.56 L 214 171.44 C 214 185.86 214 197.59 205.8 205.8 C 197.59 214 185.86 214 171.44 214 L 134.56 214 C 120.14 214 108.41 214 100.2 205.8 C 92 197.59 92 185.86 92 171.44 L 92 134.56 C 92 120.14 92 108.41 100.2 100.2 C 108.41 92 120.14 92 134.56 92 Z" fill="#0B1026" fill-opacity="0.16" filter="url(#sh-front)"/>
   <g clip-path="url(#clip-front)">
     <g filter="url(#frost-refract)" opacity="0.48">
       <rect x="42" y="64" width="126" height="78" fill="#E0F7FF" fill-opacity="0.34"/>
@@ -137,5 +137,5 @@
     <path d="M82 216 C104 188, 122 155, 134 145 C140 140, 146 140, 152 145 C164 155, 180 186, 200 216 Z" fill="url(#peak-grad-1)"/>
     <path d="M136 216 C152 194, 166 170, 176 161 C181 157, 186 157, 191 161 C200 170, 212 192, 226 216 Z" fill="url(#peak-grad-2)"/>
   </g>
-  <rect x="93" y="93" width="120" height="120" rx="27" fill="none" stroke="url(#rim-front)" stroke-width="2.6"/>
+  <path d="M 134.04 93.3 L 171.96 93.3 C 185.77 93.3 197 93.3 204.85 101.15 C 212.7 109 212.7 120.23 212.7 134.04 L 212.7 171.96 C 212.7 185.77 212.7 197 204.85 204.85 C 197 212.7 185.77 212.7 171.96 212.7 L 134.04 212.7 C 120.23 212.7 109 212.7 101.15 204.85 C 93.3 197 93.3 185.77 93.3 171.96 L 93.3 134.04 C 93.3 120.23 93.3 109 101.15 101.15 C 109 93.3 120.23 93.3 134.04 93.3 Z" fill="none" stroke="url(#rim-front)" stroke-width="2.6"/>
 </svg>
