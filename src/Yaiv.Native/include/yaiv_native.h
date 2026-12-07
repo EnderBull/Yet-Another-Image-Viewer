@@ -712,13 +712,13 @@ typedef struct yaiv_edit_annotation {
     yaiv_annotation_type type;
     uint8_t color[4];            /* sRGB r, g, b, a (straight) */
     uint8_t background[4];       /* text box colour (YAIV_ANNOT_FLAG_TEXT_BACKGROUND) */
-    float size;                  /* stroke width, fraction of the long edge */
+    float size;                  /* stroke width, fraction of long edge; text: outline width fraction of fontPx (0 = 0.06) */
     float strength;              /* mosaic block size / blur radius, fraction of the long edge */
     int32_t first_point;         /* index into the points array */
     int32_t point_count;
     uint32_t flags;              /* YAIV_ANNOT_FLAG_* */
     float font_size;             /* text em size, fraction of the long edge */
-    int32_t reserved;
+    uint8_t outline_color[4];    /* text outline sRGB RGBA (a == 0: auto-contrast black/white) */
     const char* utf8_text;       /* text only, NUL-terminated (may be NULL) */
 } yaiv_edit_annotation;
 

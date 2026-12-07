@@ -111,6 +111,10 @@ yaiv_status BuildState(const yaiv_edit_params* params, const yaiv_edit_annotatio
         e.textOutline = (a.flags & YAIV_ANNOT_FLAG_TEXT_OUTLINE) != 0;
         e.textBackground = (a.flags & YAIV_ANNOT_FLAG_TEXT_BACKGROUND) != 0;
         e.fontSize = a.font_size;
+        if (e.type == core::AnnotationType::Text) {
+            e.textOutlineWidth = a.size > 0.0f ? a.size : 0.0f;
+            e.outlineColor = Color(a.outline_color);
+        }
         if (e.type == core::AnnotationType::Text && a.utf8_text != nullptr) {
             std::size_t n = 0;
             while (n < kMaxTextBytes && a.utf8_text[n] != '\0') {

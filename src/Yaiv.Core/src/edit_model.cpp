@@ -73,6 +73,7 @@ void SanitizeEditState(EditState& s) noexcept {
         a.size = std::clamp(std::isfinite(a.size) ? a.size : 0.006f, 0.0005f, 0.25f);
         a.strength = std::clamp(std::isfinite(a.strength) ? a.strength : 0.02f, 0.001f, 0.25f);
         a.fontSize = std::clamp(std::isfinite(a.fontSize) ? a.fontSize : 0.04f, 0.004f, 0.5f);
+        a.textOutlineWidth = std::clamp(std::isfinite(a.textOutlineWidth) ? a.textOutlineWidth : 0.0f, 0.0f, 0.30f);
     }
 }
 

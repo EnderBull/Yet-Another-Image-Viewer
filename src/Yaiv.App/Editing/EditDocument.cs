@@ -38,6 +38,8 @@ internal sealed record EditAnnotation
     public string Text { get; init; } = string.Empty;
     public float FontSize { get; init; } = 0.04f;
     public bool TextOutline { get; init; }
+    public float TextOutlineWidth { get; init; } = 0.06f;
+    public Rgba8 OutlineColor { get; init; } = new(0, 0, 0, 230);
     public bool TextBackground { get; init; }
     public Rgba8 BackgroundColor { get; init; } = new(0, 0, 0, 160);
 
@@ -45,10 +47,11 @@ internal sealed record EditAnnotation
         other is not null && Kind == other.Kind && Points.AsSpan().SequenceEqual(other.Points.AsSpan()) &&
         Color == other.Color && Size == other.Size && Strength == other.Strength && Filled == other.Filled &&
         StrokeRegion == other.StrokeRegion && Text == other.Text && FontSize == other.FontSize &&
-        TextOutline == other.TextOutline && TextBackground == other.TextBackground &&
+        TextOutline == other.TextOutline && TextOutlineWidth == other.TextOutlineWidth &&
+        OutlineColor == other.OutlineColor && TextBackground == other.TextBackground &&
         BackgroundColor == other.BackgroundColor;
 
-    public override int GetHashCode() => HashCode.Combine(Kind, Points.Length, Color, Size, Text);
+    public override int GetHashCode() => HashCode.Combine(Kind, Points.Length, Color, Size, Text, OutlineColor, BackgroundColor);
 
     public EditAnnotation MapPoints(Func<NormPoint, NormPoint> map)
     {
@@ -69,6 +72,7 @@ internal sealed record EditState
     public float StraightenDeg { get; init; }
     public NormRect Crop { get; init; } = NormRect.Full;
     public CropAspect Aspect { get; init; } = CropAspect.Free;
+    public bool AspectPortrait { get; init; }
     public float Brightness { get; init; }
     public float Contrast { get; init; }
     public float Saturation { get; init; }
@@ -83,11 +87,12 @@ internal sealed record EditState
     public bool Equals(EditState? other) =>
         other is not null && RotateQuarter == other.RotateQuarter && FlipH == other.FlipH && FlipV == other.FlipV &&
         StraightenDeg == other.StraightenDeg && Crop == other.Crop && Aspect == other.Aspect &&
-        Brightness == other.Brightness && Contrast == other.Contrast && Saturation == other.Saturation &&
+        AspectPortrait == other.AspectPortrait && Brightness == other.Brightness &&
+        Contrast == other.Contrast && Saturation == other.Saturation &&
         Annotations.SequenceEqual(other.Annotations);
 
     public override int GetHashCode() =>
-        HashCode.Combine(RotateQuarter, FlipH, FlipV, StraightenDeg, Crop, Brightness, Contrast, Annotations.Count);
+        HashCode.Combine(RotateQuarter, FlipH, FlipV, StraightenDeg, Crop, AspectPortrait, Brightness, Annotations.Count);
 }
 
 /// <summary>Visible geometry operations (same algebra as Yaiv.Core edit_model.cpp).</summary>
@@ -119,6 +124,7 @@ internal static class EditGeometry
             FlipH = s.FlipV,
             FlipV = s.FlipH,
             RotateQuarter = (((s.RotateQuarter + (cw ? 1 : 3)) % 4) + 4) % 4,
+            AspectPortrait = s.Aspect is CropAspect.R4x3 or CropAspect.R3x2 or CropAspect.R16x9 ? !s.AspectPortrait : s.AspectPortrait,
         };
         return cw
             ? Remap(turned, p => new NormPoint(1f - p.Y, p.X), r => new NormRect(1f - (r.Y + r.H), r.X, r.H, r.W))
@@ -148,13 +154,13 @@ internal static class EditGeometry
         {
             s = RotateQuarterTurn(s, -1);
         }
-        return s with { RotateQuarter = 0, StraightenDeg = 0f, Crop = NormRect.Full, Aspect = CropAspect.Free };
+        return s with { RotateQuarter = 0, StraightenDeg = 0f, Crop = NormRect.Full, Aspect = CropAspect.Free, AspectPortrait = false };
     }
 
     public static EditState ResetColor(EditState s) => s with { Brightness = 0f, Contrast = 0f, Saturation = 0f };
 
     /// <summary>Pixel aspect (w / h) of a preset on an oriented picture; 0 = free.</summary>
-    public static double AspectRatio(CropAspect aspect, uint orientedWidth, uint orientedHeight)
+    public static double AspectRatio(CropAspect aspect, uint orientedWidth, uint orientedHeight, bool portrait = false)
     {
         double r = aspect switch
         {
@@ -165,11 +171,30 @@ internal static class EditGeometry
             CropAspect.R16x9 => 16.0 / 9.0,
             _ => 0.0,
         };
-        if ((aspect is CropAspect.R4x3 or CropAspect.R3x2 or CropAspect.R16x9) && orientedHeight > orientedWidth)
+        if ((aspect is CropAspect.R4x3 or CropAspect.R3x2 or CropAspect.R16x9) && portrait)
         {
             r = 1.0 / r;
         }
         return r;
+    }
+
+    /// <summary>
+    /// Largest centred crop rectangle (canvas space) with the given pixel aspect ratio (w / h)
+    /// that leaves zero transparent corners after straightening by <paramref name="straightenDeg"/>.
+    /// </summary>
+    public static NormRect InscribedCropForRatio(uint orientedWidth, uint orientedHeight, float straightenDeg, double targetAspect)
+    {
+        double W = Math.Max(1.0, orientedWidth);
+        double H = Math.Max(1.0, orientedHeight);
+        double r = targetAspect > 0.0 ? targetAspect : W / H;
+        double rad = Math.Abs(straightenDeg) * Math.PI / 180.0;
+        double c = Math.Cos(rad);
+        double s = Math.Sin(rad);
+        double h = Math.Min(W / (r * c + s), H / (r * s + c));
+        double w = h * r;
+        float nw = (float)Math.Clamp(w / W, 1.0 / 4096.0, 1.0);
+        float nh = (float)Math.Clamp(h / H, 1.0 / 4096.0, 1.0);
+        return new NormRect((1f - nw) * 0.5f, (1f - nh) * 0.5f, nw, nh);
     }
 }
 

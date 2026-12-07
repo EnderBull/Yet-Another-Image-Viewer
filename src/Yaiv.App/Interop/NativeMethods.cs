@@ -493,7 +493,7 @@ internal unsafe struct NativeEditAnnotation
     public int PointCount;
     public AnnotationFlags Flags;
     public float FontSize;
-    public int Reserved;
+    public fixed byte OutlineColor[4]; // text outline sRGB r, g, b, a (a == 0: auto-contrast)
     public byte* Utf8Text;             // NUL-terminated, may be null
 }
 

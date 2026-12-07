@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Phase 5 / 5.1 (decisions Q6 / Q13 / Q14): unified secondary editor workspace.
+// Phase 5 / 5.2 (decisions Q6 / Q13 / Q14): unified secondary editor workspace.
 //
 // All three tool groups (Crop/Rotate, Basic Colour, Annotations/Redaction) live
 // together in the fixed right sidebar and operate simultaneously on one unified
 // full-canvas HDR preview (ImageViewer reserves right margin for SidePanel so
 // the picture is never covered). Existing annotations & mosaics can be clicked
 // on the canvas to select, move, resize via 8 handles, or re-edit properties
-// (colour, thickness, strength, font size, toggles, text content).
+// (colour, thickness, strength, font size, outline width/colour, background
+// opacity/lightness, text content).
 using System.Collections.Immutable;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
@@ -41,20 +42,20 @@ public sealed partial class EditorOverlay : UserControl
     private static readonly TimeSpan RenderDebounce = TimeSpan.FromMilliseconds(24);
     private static readonly TimeSpan SliderCommitDelay = TimeSpan.FromMilliseconds(650);
 
-    private static readonly (CropAspect Aspect, string Label)[] AspectChoices =
+    private static readonly (CropAspect Aspect, string LandscapeLabel, string PortraitLabel, double IconW, double IconH)[] AspectChoices =
     {
-        (CropAspect.Free, "自由"),
-        (CropAspect.Original, "原图"),
-        (CropAspect.Square, "1:1"),
-        (CropAspect.R4x3, "4:3"),
-        (CropAspect.R3x2, "3:2"),
-        (CropAspect.R16x9, "16:9"),
+        (CropAspect.Free,     "自由", "自由",  0,    0),
+        (CropAspect.Original, "原图", "原图",  0,    0),
+        (CropAspect.Square,   "1:1",  "1:1",   11.0, 11.0),
+        (CropAspect.R4x3,     "4:3",  "3:4",   13.0, 10.0),
+        (CropAspect.R3x2,     "3:2",  "2:3",   14.0,  9.5),
+        (CropAspect.R16x9,    "16:9", "9:16",  15.0,  8.5),
     };
 
-    // Index 0 = Select / Crop mode (Kind is null); indices 1..7 = drawing tools.
+    // Index 0 = Select mode (pointing finger icon + "选择"); indices 1..7 = drawing tools.
     private static readonly (AnnotationKind? Kind, string Label, string Glyph, string Tip)[] ToolChoices =
     {
-        (null, "选择裁剪", "\uE7A8", "裁剪与选中已有批注/马赛克 (V)"),
+        (null, "选择", "\uE815", "选择已有批注/马赛克或拖动裁剪框 (V)"),
         (AnnotationKind.Brush, "画笔", "\uEE56", "自由画笔"),
         (AnnotationKind.Arrow, "箭头", "\uE72A", "绘制箭头"),
         (AnnotationKind.Rectangle, "矩形", "\uE739", "绘制矩形框"),
@@ -79,8 +80,11 @@ public sealed partial class EditorOverlay : UserControl
     private readonly DispatcherQueueTimer _renderTimer;
     private readonly DispatcherQueueTimer _commitTimer;
     private readonly List<ToggleButton> _aspectButtons = new();
+    private readonly List<Border?> _aspectIcons = new();
+    private readonly List<TextBlock> _aspectLabels = new();
     private readonly List<ToggleButton> _toolButtons = new();
     private readonly List<Button> _swatches = new();
+    private readonly List<Button> _outlineSwatches = new();
 
     private ImageViewer? _viewer;
     private NativeImage? _source;
@@ -91,13 +95,14 @@ public sealed partial class EditorOverlay : UserControl
     private uint _sourceHeight;
     private readonly EditHistory _history = new(EditState.Identity);
     private EditState _live = EditState.Identity;
-    private int _activeToolIndex;          // 0 = Select/Crop, 1..7 = draw tools
+    private int _activeToolIndex;          // 0 = Select, 1..7 = draw tools
     private int _selectedAnnotation = -1;  // index in _live.Annotations, or -1
     private bool _active;
     private bool _busy;
     private bool _comparing;
     private bool _syncingUi;
     private int _colorIndex;
+    private int _outlineColorIndex = 7;    // default black outline
 
     // Rendering
     private int _renderRequest;
@@ -126,6 +131,7 @@ public sealed partial class EditorOverlay : UserControl
         BuildAspectButtons();
         BuildToolButtons();
         BuildSwatches();
+        BuildOutlineSwatches();
 
         foreach (Slider s in new[] { BrightnessSlider, ContrastSlider, SaturationSlider, StraightenSlider })
         {
@@ -134,15 +140,12 @@ public sealed partial class EditorOverlay : UserControl
             s.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
         }
 
-        SizeSlider.Value = 35;
-        SizeSlider.ValueChanged += OnAnnotationSliderChanged;
-        SizeSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
-        SizeSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
-
-        StrengthSlider.Value = 35;
-        StrengthSlider.ValueChanged += OnAnnotationSliderChanged;
-        StrengthSlider.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
-        StrengthSlider.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
+        foreach (Slider s in new[] { SizeSlider, StrengthSlider, OutlineWidthSlider, BgOpacitySlider, BgLightnessSlider })
+        {
+            s.ValueChanged += OnAnnotationSliderChanged;
+            s.AddHandler(PointerReleasedEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
+            s.AddHandler(PointerCaptureLostEvent, new PointerEventHandler((_, _) => CommitLive()), handledEventsToo: true);
+        }
 
         foreach (ToggleButton t in new[] { RegionToggle, FillToggle, OutlineToggle, BackgroundToggle })
         {
@@ -172,6 +175,7 @@ public sealed partial class EditorOverlay : UserControl
 
         TopBar.SizeChanged += (_, _) => UpdateViewerMargins();
         SidePanel.SizeChanged += (_, _) => UpdateViewerMargins();
+        ActualThemeChanged += (_, _) => RefreshAspectButtonVisuals();
         Visibility = Visibility.Collapsed;
     }
 
@@ -208,8 +212,9 @@ public sealed partial class EditorOverlay : UserControl
         CompareBadge.Visibility = Visibility.Collapsed;
         CropLayer.Attach(viewer);
         AnnotationLayer.Attach(viewer);
-        SelectTool(0);   // Start in unified Select / Crop mode
+        SelectTool(0);
         SelectColor(0, applyToSelected: false);
+        SelectOutlineColor(7, applyToSelected: false);
         SyncControls();
         UpdateHistoryButtons();
         UpdateOverlayVisibility();
@@ -218,7 +223,6 @@ public sealed partial class EditorOverlay : UserControl
         RequestRender();
     }
 
-    /// <summary>Keyboard routed by the main window while editing. True = handled.</summary>
     internal bool HandleKeyDown(VirtualKey key, bool ctrl, bool shift, bool repeat)
     {
         if (!_active)
@@ -349,20 +353,86 @@ public sealed partial class EditorOverlay : UserControl
     {
         for (int i = 0; i < AspectChoices.Length; ++i)
         {
-            (CropAspect aspect, string label) = AspectChoices[i];
+            var (aspect, landLabel, _, iconW, iconH) = AspectChoices[i];
+            var stack = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 5,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            Border? iconRect = null;
+            if (iconW > 0 && iconH > 0)
+            {
+                iconRect = new Border
+                {
+                    Width = iconW,
+                    Height = iconH,
+                    BorderThickness = new Thickness(1.4),
+                    CornerRadius = new CornerRadius(1.5),
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                stack.Children.Add(iconRect);
+            }
+            var labelBlock = new TextBlock
+            {
+                Text = landLabel,
+                FontSize = 12,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            stack.Children.Add(labelBlock);
+
             var b = new ToggleButton
             {
-                Content = label,
+                Content = stack,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(4, 5, 4, 5),
-                FontSize = 12,
+                Padding = new Thickness(4, 6, 4, 6),
             };
+            if (IsRotatableAspect(aspect))
+            {
+                ToolTipService.SetToolTip(b, "再次点击切换横构图 / 竖构图");
+            }
             Grid.SetRow(b, i / 3);
             Grid.SetColumn(b, i % 3);
             CropAspect value = aspect;
             b.Click += (_, _) => OnAspectChosen(value);
             _aspectButtons.Add(b);
+            _aspectIcons.Add(iconRect);
+            _aspectLabels.Add(labelBlock);
             AspectGrid.Children.Add(b);
+        }
+    }
+
+    private static bool IsRotatableAspect(CropAspect aspect) =>
+        aspect is CropAspect.R4x3 or CropAspect.R3x2 or CropAspect.R16x9;
+
+    private void RefreshAspectButtonVisuals()
+    {
+        Brush normalBrush = Application.Current.Resources.TryGetValue("TextFillColorPrimaryBrush", out object? nb) && nb is Brush b1
+            ? b1
+            : new SolidColorBrush(Colors.White);
+        Brush checkedBrush = Application.Current.Resources.TryGetValue("TextOnAccentFillColorPrimaryBrush", out object? cb) && cb is Brush b2
+            ? b2
+            : new SolidColorBrush(Colors.Black);
+
+        (uint ow, uint oh) = Oriented;
+        bool imgPortrait = oh > ow;
+
+        for (int i = 0; i < AspectChoices.Length; ++i)
+        {
+            var (aspect, landLabel, portLabel, iconW, iconH) = AspectChoices[i];
+            bool selected = _live.Aspect == aspect;
+            _aspectButtons[i].IsChecked = selected;
+
+            bool showPortrait = IsRotatableAspect(aspect) && (selected ? _live.AspectPortrait : imgPortrait);
+            _aspectLabels[i].Text = showPortrait ? portLabel : landLabel;
+
+            if (_aspectIcons[i] is Border icon)
+            {
+                icon.Width = showPortrait ? iconH : iconW;
+                icon.Height = showPortrait ? iconW : iconH;
+                icon.BorderBrush = selected ? checkedBrush : normalBrush;
+            }
         }
     }
 
@@ -395,7 +465,7 @@ public sealed partial class EditorOverlay : UserControl
             {
                 Content = content,
                 HorizontalAlignment = HorizontalAlignment.Stretch,
-                Padding = new Thickness(2, 6, 2, 5),
+                Padding = new Thickness(2, 7, 2, 6),
             };
             ToolTipService.SetToolTip(b, tip);
             AutomationProperties.SetName(b, label);
@@ -412,28 +482,45 @@ public sealed partial class EditorOverlay : UserControl
         for (int i = 0; i < Palette.Length; ++i)
         {
             int index = i;
-            var b = new Button
-            {
-                Width = 28,
-                Height = 28,
-                Padding = new Thickness(0),
-                CornerRadius = new CornerRadius(14),
-                Background = new SolidColorBrush(Colors.Transparent),
-                BorderThickness = new Thickness(2),
-                Content = new Ellipse
-                {
-                    Width = 17,
-                    Height = 17,
-                    Fill = new SolidColorBrush(Palette[i].ToColor()),
-                    Stroke = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0x80, 0x80, 0x80)),
-                    StrokeThickness = 1,
-                },
-            };
-            ToolTipService.SetToolTip(b, "批注颜色");
-            b.Click += (_, _) => SelectColor(index, applyToSelected: true);
+            Button b = CreateSwatchButton(Palette[i], "批注颜色", () => SelectColor(index, applyToSelected: true));
             _swatches.Add(b);
             SwatchPanel.Children.Add(b);
         }
+    }
+
+    private void BuildOutlineSwatches()
+    {
+        for (int i = 0; i < Palette.Length; ++i)
+        {
+            int index = i;
+            Button b = CreateSwatchButton(Palette[i], "描边颜色", () => SelectOutlineColor(index, applyToSelected: true), size: 25, dot: 15);
+            _outlineSwatches.Add(b);
+            OutlineSwatchPanel.Children.Add(b);
+        }
+    }
+
+    private static Button CreateSwatchButton(Rgba8 color, string tooltip, Action onClick, double size = 28, double dot = 17)
+    {
+        var b = new Button
+        {
+            Width = size,
+            Height = size,
+            Padding = new Thickness(0),
+            CornerRadius = new CornerRadius(size * 0.5),
+            Background = new SolidColorBrush(Colors.Transparent),
+            BorderThickness = new Thickness(2),
+            Content = new Ellipse
+            {
+                Width = dot,
+                Height = dot,
+                Fill = new SolidColorBrush(color.ToColor()),
+                Stroke = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0x80, 0x80, 0x80)),
+                StrokeThickness = 1,
+            },
+        };
+        ToolTipService.SetToolTip(b, tooltip);
+        b.Click += (_, _) => onClick();
+        return b;
     }
 
     private void SelectTool(int index)
@@ -450,7 +537,6 @@ public sealed partial class EditorOverlay : UserControl
         if (kind is AnnotationKind drawKind)
         {
             AnnotationLayer.Tool = drawKind;
-            // Choosing a draw tool deselects an existing item so the user can immediately draw.
             if (_selectedAnnotation >= 0)
             {
                 _selectedAnnotation = -1;
@@ -463,8 +549,9 @@ public sealed partial class EditorOverlay : UserControl
     private void SelectColor(int index, bool applyToSelected)
     {
         _colorIndex = Math.Clamp(index, 0, Palette.Length - 1);
-        HighlightSwatch(_colorIndex);
+        HighlightSwatches(_swatches, _colorIndex);
         AnnotationLayer.Color = Palette[_colorIndex];
+        AnnotationLayer.UpdateLiveTextBoxStyle();
         if (applyToSelected && !_syncingUi && _selectedAnnotation >= 0 && _selectedAnnotation < _live.Annotations.Count)
         {
             EditAnnotation cur = _live.Annotations[_selectedAnnotation];
@@ -475,14 +562,30 @@ public sealed partial class EditorOverlay : UserControl
         }
     }
 
-    private void HighlightSwatch(int index)
+    private void SelectOutlineColor(int index, bool applyToSelected)
+    {
+        _outlineColorIndex = Math.Clamp(index, 0, Palette.Length - 1);
+        HighlightSwatches(_outlineSwatches, _outlineColorIndex);
+        Rgba8 oc = Palette[_outlineColorIndex];
+        AnnotationLayer.OutlineColor = oc;
+        if (applyToSelected && !_syncingUi && _selectedAnnotation >= 0 && _selectedAnnotation < _live.Annotations.Count)
+        {
+            EditAnnotation cur = _live.Annotations[_selectedAnnotation];
+            if (cur.Kind == AnnotationKind.Text && cur.OutlineColor != oc)
+            {
+                CommitSelectedAnnotationEdit(cur with { OutlineColor = oc }, immediateCommit: true);
+            }
+        }
+    }
+
+    private static void HighlightSwatches(List<Button> list, int index)
     {
         Brush accent = Application.Current.Resources.TryGetValue("AccentFillColorDefaultBrush", out object? a) && a is Brush ab
             ? ab
             : new SolidColorBrush(Colors.DodgerBlue);
-        for (int i = 0; i < _swatches.Count; ++i)
+        for (int i = 0; i < list.Count; ++i)
         {
-            _swatches[i].BorderBrush = i == index ? accent : new SolidColorBrush(Colors.Transparent);
+            list[i].BorderBrush = i == index ? accent : new SolidColorBrush(Colors.Transparent);
         }
     }
 
@@ -503,6 +606,23 @@ public sealed partial class EditorOverlay : UserControl
 
     private static double StrengthToSlider(float strength) =>
         Math.Clamp(Math.Log(Math.Max(strength, 0.002f) / 0.004) / Math.Log(12.0) * 100.0, 1.0, 100.0);
+
+    // Outline width fraction of fontPx: 5%..100% -> 0.015..0.22
+    private static float SliderToOutlineWidth(double sliderVal) =>
+        (float)(0.015 + (Math.Clamp(sliderVal, 5.0, 100.0) - 5.0) / 95.0 * 0.205);
+
+    private static double OutlineWidthToSlider(float frac)
+    {
+        float effective = frac > 0f ? frac : 0.06f;
+        return Math.Clamp(5.0 + (effective - 0.015) / 0.205 * 95.0, 5.0, 100.0);
+    }
+
+    private Rgba8 CurrentBackgroundColor()
+    {
+        byte luma = (byte)Math.Clamp(Math.Round(BgLightnessSlider.Value * 2.55), 0, 255);
+        byte alpha = (byte)Math.Clamp(Math.Round(BgOpacitySlider.Value * 2.55), 25, 255);
+        return new Rgba8(luma, luma, luma, alpha);
+    }
 
     private static string DescribeKind(AnnotationKind kind) => kind switch
     {
@@ -560,7 +680,7 @@ public sealed partial class EditorOverlay : UserControl
 
                 int swatch = FindClosestSwatch(sel.Color);
                 _colorIndex = swatch;
-                HighlightSwatch(swatch);
+                HighlightSwatches(_swatches, swatch);
 
                 SizeSlider.Value = Math.Round(sel.Kind == AnnotationKind.Text ? FontToSlider(sel.FontSize) : StrokeToSlider(sel.Size));
                 StrengthSlider.Value = Math.Round(StrengthToSlider(sel.Strength));
@@ -568,14 +688,26 @@ public sealed partial class EditorOverlay : UserControl
                 FillToggle.IsChecked = sel.Filled;
                 OutlineToggle.IsChecked = sel.TextOutline;
                 BackgroundToggle.IsChecked = sel.TextBackground;
+
+                if (sel.Kind == AnnotationKind.Text)
+                {
+                    OutlineWidthSlider.Value = Math.Round(OutlineWidthToSlider(sel.TextOutlineWidth));
+                    if (sel.OutlineColor.A > 0)
+                    {
+                        _outlineColorIndex = FindClosestSwatch(sel.OutlineColor);
+                        HighlightSwatches(_outlineSwatches, _outlineColorIndex);
+                    }
+                    BgOpacitySlider.Value = Math.Clamp(Math.Round(sel.BackgroundColor.A / 2.55), 10, 100);
+                    double bgLuma = (sel.BackgroundColor.R + sel.BackgroundColor.G + sel.BackgroundColor.B) / 3.0;
+                    BgLightnessSlider.Value = Math.Clamp(Math.Round(bgLuma / 2.55), 0, 100);
+                }
             }
             else
             {
                 SelectedTextPanel.Visibility = Visibility.Collapsed;
             }
 
-            SizeValueText.Text = $"{(int)Math.Round(SizeSlider.Value)}%";
-            StrengthValueText.Text = $"{(int)Math.Round(StrengthSlider.Value)}%";
+            UpdateAnnotationSliderLabels();
 
             bool showAnyProps = effectiveKind is not null;
             if (effectiveKind is AnnotationKind kind)
@@ -590,7 +722,6 @@ public sealed partial class EditorOverlay : UserControl
                 SizeSection.Visibility = showSize ? Visibility.Visible : Visibility.Collapsed;
                 StrengthSection.Visibility = region ? Visibility.Visible : Visibility.Collapsed;
 
-                // Existing rectangle/stroke region mode is fixed by point structure; hide toggle while editing an existing item.
                 RegionToggle.Visibility = region && !hasSelection ? Visibility.Visible : Visibility.Collapsed;
                 FillToggle.Visibility = shape ? Visibility.Visible : Visibility.Collapsed;
                 OutlineToggle.Visibility = text ? Visibility.Visible : Visibility.Collapsed;
@@ -601,6 +732,9 @@ public sealed partial class EditorOverlay : UserControl
                                           BackgroundToggle.Visibility == Visibility.Visible)
                     ? Visibility.Visible
                     : Visibility.Collapsed;
+
+                TextOutlineOptions.Visibility = text && OutlineToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+                TextBgOptions.Visibility = text && BackgroundToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
             }
             else
             {
@@ -608,13 +742,15 @@ public sealed partial class EditorOverlay : UserControl
                 SizeSection.Visibility = Visibility.Collapsed;
                 StrengthSection.Visibility = Visibility.Collapsed;
                 TogglePanel.Visibility = Visibility.Collapsed;
+                TextOutlineOptions.Visibility = Visibility.Collapsed;
+                TextBgOptions.Visibility = Visibility.Collapsed;
             }
 
             if (!showAnyProps)
             {
                 AnnotateHint.Text = _live.Annotations.Count > 0
                     ? $"提示：可直接拖裁剪框，或点击画布上已有的 {_live.Annotations.Count} 项批注/马赛克拖拽 8 个手柄调整大小与属性。"
-                    : "提示：可直接拖动裁剪框或选择上方批注工具绘制，已有批注可点击选中并拖拽 8 个手柄调整大小。";
+                    : "提示：选择模式下可直接拖动裁剪框，或点选已有批注/马赛克拖拽 8 个手柄调整大小。";
             }
             else if (hasSelection)
             {
@@ -622,7 +758,7 @@ public sealed partial class EditorOverlay : UserControl
             }
             else
             {
-                AnnotateHint.Text = "提示：在画布上左键绘制，中键/右键拖动平移，滚轮缩放，按 V 或 Esc 回到裁剪/选择模式。";
+                AnnotateHint.Text = "提示：左键绘制，中键/右键拖动平移，滚轮缩放，按 V 或 Esc 回到选择模式。";
             }
         }
         finally
@@ -630,7 +766,20 @@ public sealed partial class EditorOverlay : UserControl
             _syncingUi = false;
         }
 
-        // Push current drawing defaults into AnnotationLayer.
+        PushAnnotationDefaultsToLayer();
+    }
+
+    private void UpdateAnnotationSliderLabels()
+    {
+        SizeValueText.Text = $"{(int)Math.Round(SizeSlider.Value)}%";
+        StrengthValueText.Text = $"{(int)Math.Round(StrengthSlider.Value)}%";
+        OutlineWidthText.Text = $"{(int)Math.Round(OutlineWidthSlider.Value)}%";
+        BgOpacityText.Text = $"{(int)Math.Round(BgOpacitySlider.Value)}%";
+        BgLightnessText.Text = $"{(int)Math.Round(BgLightnessSlider.Value)}%";
+    }
+
+    private void PushAnnotationDefaultsToLayer()
+    {
         AnnotationLayer.Color = Palette[_colorIndex];
         AnnotationLayer.StrokeSize = SliderToStroke(SizeSlider.Value);
         AnnotationLayer.FontSizeFraction = SliderToFont(SizeSlider.Value);
@@ -638,30 +787,50 @@ public sealed partial class EditorOverlay : UserControl
         AnnotationLayer.RegionStroke = RegionToggle.IsChecked == true;
         AnnotationLayer.Filled = FillToggle.IsChecked == true;
         AnnotationLayer.TextOutline = OutlineToggle.IsChecked == true;
+        AnnotationLayer.TextOutlineWidth = SliderToOutlineWidth(OutlineWidthSlider.Value);
+        AnnotationLayer.OutlineColor = Palette[_outlineColorIndex];
         AnnotationLayer.TextBackground = BackgroundToggle.IsChecked == true;
+        AnnotationLayer.BackgroundColor = CurrentBackgroundColor();
+        AnnotationLayer.UpdateLiveTextBoxStyle();
     }
 
     private void OnAnnotationSliderChanged(object sender, RangeBaseValueChangedEventArgs e)
     {
-        SizeValueText.Text = $"{(int)Math.Round(SizeSlider.Value)}%";
-        StrengthValueText.Text = $"{(int)Math.Round(StrengthSlider.Value)}%";
+        UpdateAnnotationSliderLabels();
         if (_syncingUi || !_active)
         {
             return;
         }
-        AnnotationLayer.StrokeSize = SliderToStroke(SizeSlider.Value);
-        AnnotationLayer.FontSizeFraction = SliderToFont(SizeSlider.Value);
-        AnnotationLayer.Strength = SliderToStrength(StrengthSlider.Value);
+        PushAnnotationDefaultsToLayer();
 
         if (_selectedAnnotation >= 0 && _selectedAnnotation < _live.Annotations.Count)
         {
             EditAnnotation cur = _live.Annotations[_selectedAnnotation];
-            EditAnnotation next = ReferenceEquals(sender, StrengthSlider)
-                ? cur with { Strength = SliderToStrength(StrengthSlider.Value) }
-                : cur.Kind == AnnotationKind.Text
+            EditAnnotation? next = null;
+            if (ReferenceEquals(sender, StrengthSlider))
+            {
+                next = cur with { Strength = SliderToStrength(StrengthSlider.Value) };
+            }
+            else if (ReferenceEquals(sender, SizeSlider))
+            {
+                next = cur.Kind == AnnotationKind.Text
                     ? cur with { FontSize = SliderToFont(SizeSlider.Value) }
                     : cur with { Size = SliderToStroke(SizeSlider.Value) };
-            CommitSelectedAnnotationEdit(next, immediateCommit: false);
+            }
+            else if (ReferenceEquals(sender, OutlineWidthSlider) && cur.Kind == AnnotationKind.Text)
+            {
+                next = cur with { TextOutlineWidth = SliderToOutlineWidth(OutlineWidthSlider.Value) };
+            }
+            else if ((ReferenceEquals(sender, BgOpacitySlider) || ReferenceEquals(sender, BgLightnessSlider)) &&
+                     cur.Kind == AnnotationKind.Text)
+            {
+                next = cur with { BackgroundColor = CurrentBackgroundColor() };
+            }
+
+            if (next is not null)
+            {
+                CommitSelectedAnnotationEdit(next, immediateCommit: false);
+            }
         }
     }
 
@@ -671,7 +840,20 @@ public sealed partial class EditorOverlay : UserControl
         {
             return;
         }
-        SyncToggleVisibilitiesAndDefaults();
+        PushAnnotationDefaultsToLayer();
+        AnnotationKind? kind = _selectedAnnotation >= 0 && _selectedAnnotation < _live.Annotations.Count
+            ? _live.Annotations[_selectedAnnotation].Kind
+            : ToolChoices[_activeToolIndex].Kind;
+        if (kind is AnnotationKind.Mosaic or AnnotationKind.Blur)
+        {
+            SizeSection.Visibility = RegionToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        }
+        if (kind == AnnotationKind.Text)
+        {
+            TextOutlineOptions.Visibility = OutlineToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            TextBgOptions.Visibility = BackgroundToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        }
+
         if (_selectedAnnotation >= 0 && _selectedAnnotation < _live.Annotations.Count)
         {
             EditAnnotation cur = _live.Annotations[_selectedAnnotation];
@@ -679,24 +861,12 @@ public sealed partial class EditorOverlay : UserControl
             {
                 Filled = FillToggle.IsChecked == true && cur.Kind is AnnotationKind.Rectangle or AnnotationKind.Ellipse,
                 TextOutline = OutlineToggle.IsChecked == true,
+                TextOutlineWidth = SliderToOutlineWidth(OutlineWidthSlider.Value),
+                OutlineColor = Palette[_outlineColorIndex],
                 TextBackground = BackgroundToggle.IsChecked == true,
+                BackgroundColor = CurrentBackgroundColor(),
             };
             CommitSelectedAnnotationEdit(next, immediateCommit: true);
-        }
-    }
-
-    private void SyncToggleVisibilitiesAndDefaults()
-    {
-        AnnotationLayer.RegionStroke = RegionToggle.IsChecked == true;
-        AnnotationLayer.Filled = FillToggle.IsChecked == true;
-        AnnotationLayer.TextOutline = OutlineToggle.IsChecked == true;
-        AnnotationLayer.TextBackground = BackgroundToggle.IsChecked == true;
-        AnnotationKind? kind = _selectedAnnotation >= 0 && _selectedAnnotation < _live.Annotations.Count
-            ? _live.Annotations[_selectedAnnotation].Kind
-            : ToolChoices[_activeToolIndex].Kind;
-        if (kind is AnnotationKind.Mosaic or AnnotationKind.Blur)
-        {
-            SizeSection.Visibility = RegionToggle.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         }
     }
 
@@ -752,7 +922,6 @@ public sealed partial class EditorOverlay : UserControl
 
     // ------------------------------------------------------------------ state & history
 
-    /// <summary>Unified preview always renders the full straightened canvas with annotations and colour.</summary>
     private EditState DisplayState() => _live with { Crop = NormRect.Full };
 
     private (uint W, uint H) Oriented => EditGeometry.OrientedSize(_sourceWidth, _sourceHeight, _live.RotateQuarter);
@@ -839,10 +1008,7 @@ public sealed partial class EditorOverlay : UserControl
             SaturationSlider.Value = Math.Round(_live.Saturation * 100.0);
             StraightenSlider.Value = _live.StraightenDeg;
             UpdateSliderTexts();
-            for (int i = 0; i < _aspectButtons.Count; ++i)
-            {
-                _aspectButtons[i].IsChecked = AspectChoices[i].Aspect == _live.Aspect;
-            }
+            RefreshAspectButtonVisuals();
         }
         finally
         {
@@ -870,8 +1036,10 @@ public sealed partial class EditorOverlay : UserControl
         if (ReferenceEquals(sender, StraightenSlider))
         {
             float deg = (float)Math.Clamp(e.NewValue, -EditGeometry.MaxStraightenDeg, EditGeometry.MaxStraightenDeg);
+            (uint ow, uint oh) = Oriented;
             CropAspect fit = _live.Aspect == CropAspect.Free ? CropAspect.Original : _live.Aspect;
-            NormRect crop = NativeEdit.InscribedCrop(_sourceWidth, _sourceHeight, _live.RotateQuarter, deg, fit);
+            double ratio = EditGeometry.AspectRatio(fit, ow, oh, _live.AspectPortrait);
+            NormRect crop = EditGeometry.InscribedCropForRatio(ow, oh, deg, ratio);
             _live = _live with { StraightenDeg = deg, Crop = crop };
             CropLayer.Crop = crop;
         }
@@ -900,10 +1068,18 @@ public sealed partial class EditorOverlay : UserControl
         }
         Apply(s =>
         {
+            (uint ow, uint oh) = EditGeometry.OrientedSize(_sourceWidth, _sourceHeight, s.RotateQuarter);
+            bool portrait = false;
+            if (IsRotatableAspect(aspect))
+            {
+                // Re-clicking the active 4:3 / 3:2 / 16:9 button flips between landscape and portrait!
+                portrait = s.Aspect == aspect ? !s.AspectPortrait : oh > ow;
+            }
             NormRect crop = aspect == CropAspect.Free
                 ? s.Crop
-                : NativeEdit.InscribedCrop(_sourceWidth, _sourceHeight, s.RotateQuarter, s.StraightenDeg, aspect);
-            return s with { Aspect = aspect, Crop = crop };
+                : EditGeometry.InscribedCropForRatio(ow, oh, s.StraightenDeg,
+                                                     EditGeometry.AspectRatio(aspect, ow, oh, portrait));
+            return s with { Aspect = aspect, AspectPortrait = portrait, Crop = crop };
         });
         SyncControls();
     }
@@ -968,7 +1144,7 @@ public sealed partial class EditorOverlay : UserControl
     private void UpdateOverlayGeometry()
     {
         (uint ow, uint oh) = Oriented;
-        CropLayer.AspectRatio = EditGeometry.AspectRatio(_live.Aspect, ow, oh);
+        CropLayer.AspectRatio = EditGeometry.AspectRatio(_live.Aspect, ow, oh, _live.AspectPortrait);
         CropLayer.SetImageSize(ow, oh);
         CropLayer.Crop = _live.Crop;
 

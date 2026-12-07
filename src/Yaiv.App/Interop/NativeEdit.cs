@@ -58,7 +58,7 @@ internal static unsafe class NativeEdit
                 n.Background[1] = a.BackgroundColor.G;
                 n.Background[2] = a.BackgroundColor.B;
                 n.Background[3] = a.BackgroundColor.A;
-                n.Size = a.Size;
+                n.Size = a.Kind == AnnotationKind.Text ? a.TextOutlineWidth : a.Size;
                 n.Strength = a.Strength;
                 n.FirstPoint = next;
                 n.PointCount = a.Points.Length;
@@ -67,6 +67,13 @@ internal static unsafe class NativeEdit
                           (a.TextOutline ? AnnotationFlags.TextOutline : AnnotationFlags.None) |
                           (a.TextBackground ? AnnotationFlags.TextBackground : AnnotationFlags.None);
                 n.FontSize = a.FontSize;
+                if (a.Kind == AnnotationKind.Text)
+                {
+                    n.OutlineColor[0] = a.OutlineColor.R;
+                    n.OutlineColor[1] = a.OutlineColor.G;
+                    n.OutlineColor[2] = a.OutlineColor.B;
+                    n.OutlineColor[3] = a.OutlineColor.A;
+                }
                 if (a.Kind == AnnotationKind.Text && a.Text.Length > 0)
                 {
                     nint text = Marshal.StringToCoTaskMemUTF8(a.Text);

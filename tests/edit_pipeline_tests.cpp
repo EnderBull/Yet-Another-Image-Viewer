@@ -571,4 +571,39 @@ TEST_CASE("Frame conversions: BGRA8 / RGBA16F in, scRGB / BGRA8 / sRGB8 / PQ16 o
     CHECK(DownscaleFloat(Coords(8, 8), 4, 4).At(0, 0)[0] == 0.5f);
 }
 
+TEST_CASE("Text annotation: custom outline colour, outline width and background lightness/opacity") {
+    TextRasterizer fake = [](std::string_view, float, TextMask& out) {
+        out.width = 4;
+        out.height = 4;
+        out.originX = 0;
+        out.originY = 0;
+        out.alpha.assign(16, 255);
+        return true;
+    };
+    FloatImage out = Solid(40, 40, 0.2f, 0.2f, 0.2f);
+    EditAnnotation a;
+    a.type = AnnotationType::Text;
+    a.points = {{0.5f, 0.5f}};
+    a.text = "A";
+    a.fontSize = 0.25f;          // fontPx = 10
+    a.color = {255, 255, 255, 255};
+    a.textOutline = true;
+    a.textOutlineWidth = 0.20f;  // r = 2 px
+    a.outlineColor = {0, 0, 255, 255};  // blue outline
+    a.textBackground = true;
+    a.backgroundColor = {255, 255, 255, 128};  // white 50% translucent background
+
+    RasterizeAnnotation(out, a, {40.0, 40.0, 0.0, 0.0}, 1.0f, &fake);
+    // Inside glyph (20,20): white text
+    CHECK(out.At(20, 20)[0] > 0.95f && out.At(20, 20)[2] > 0.95f);
+    // 2 px outside glyph (18,20): custom blue outline dominates red channel
+    CHECK(out.At(18, 20)[2] > out.At(18, 20)[0] + 0.5f);
+
+    // Background lightness & opacity: white 50% translucent box lightens base 0.2 -> ~0.6
+    FloatImage outBg = Solid(40, 40, 0.2f, 0.2f, 0.2f);
+    a.textOutline = false;
+    RasterizeAnnotation(outBg, a, {40.0, 40.0, 0.0, 0.0}, 1.0f, &fake);
+    CHECK_NEAR(outBg.At(19, 21)[0], 0.2f * (1.0f - 128.0f / 255.0f) + 1.0f * (128.0f / 255.0f), 0.05f);
+}
+
 YAIV_TEST_MAIN()

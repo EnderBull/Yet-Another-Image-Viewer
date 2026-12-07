@@ -15,6 +15,7 @@
 using System.Collections.Immutable;
 using Microsoft.UI;
 using Microsoft.UI.Input;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
@@ -39,6 +40,12 @@ public sealed class AnnotationOverlay : Canvas
     private readonly List<UIElement> _pending = new();
     private readonly Rectangle _selBorder;
     private readonly Rectangle[] _selHandles = new Rectangle[8];
+    private readonly TextBlock _measureBlock = new()
+    {
+        FontFamily = new FontFamily("Microsoft YaHei UI"),
+        FontWeight = FontWeights.SemiBold,
+        TextWrapping = TextWrapping.NoWrap,
+    };
 
     private ImageViewer? _viewer;
     private CropOverlay? _cropLayer;
@@ -137,7 +144,13 @@ public sealed class AnnotationOverlay : Canvas
 
     internal bool TextOutline { get; set; }
 
+    internal float TextOutlineWidth { get; set; } = 0.06f;
+
+    internal Rgba8 OutlineColor { get; set; } = new(0, 0, 0, 230);
+
     internal bool TextBackground { get; set; }
+
+    internal Rgba8 BackgroundColor { get; set; } = new(0, 0, 0, 160);
 
     /// <summary>Output-normalised -> canvas-normalised coordinates (identity in unified mode).</summary>
     internal Func<NormPoint, NormPoint> OutputToCanvas { get; set; } = p => p;
@@ -266,24 +279,30 @@ public sealed class AnnotationOverlay : Canvas
         if (a.Kind == AnnotationKind.Text && a.Points.Length >= 1)
         {
             NormPoint anchor = a.Points[0];
-            double fontPx = Math.Max(8.0, a.FontSize * LongEdgePixels);
-            string[] lines = string.IsNullOrEmpty(a.Text) ? new[] { "文字" } : a.Text.Split('\n');
-            double maxUnits = 1.0;
-            foreach (string line in lines)
+            double scale = Math.Max(0.05, ViewScale);
+            double fontPx = Math.Max(4.0, a.FontSize * LongEdgePixels);
+            double fontDips = Math.Max(4.0, fontPx * scale);
+
+            _measureBlock.FontSize = fontDips;
+            _measureBlock.Text = string.IsNullOrEmpty(a.Text) ? "请输入…" : a.Text;
+            _measureBlock.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+
+            double boxW = Math.Max(_measureBlock.DesiredSize.Width / scale, 20.0 / scale);
+            double boxH = Math.Max(_measureBlock.DesiredSize.Height / scale, 16.0 / scale);
+            double extra = 0.0;
+            if (a.TextBackground)
             {
-                double u = 0.0;
-                foreach (char ch in line)
-                {
-                    u += ch < 0x02E0 ? 0.58 : 1.02;
-                }
-                if (u > maxUnits)
-                {
-                    maxUnits = u;
-                }
+                extra = Math.Max(extra, Math.Max(2.0, fontPx * 0.15));
             }
-            double boxW = Math.Max(fontPx * maxUnits + 8.0, 24.0 / Math.Max(0.1, ViewScale));
-            double boxH = Math.Max(fontPx * 1.32 * Math.Max(1, lines.Length) + 6.0, 20.0 / Math.Max(0.1, ViewScale));
-            return new NormRect(anchor.X, anchor.Y, (float)(boxW / W), (float)(boxH / H));
+            if (a.TextOutline)
+            {
+                float frac = a.TextOutlineWidth > 0f ? a.TextOutlineWidth : 0.06f;
+                extra = Math.Max(extra, Math.Max(1.0, fontPx * frac));
+            }
+            double xPx = anchor.X * W - extra;
+            double yPx = anchor.Y * H - extra;
+            return new NormRect((float)(xPx / W), (float)(yPx / H),
+                                (float)((boxW + extra * 2.0) / W), (float)((boxH + extra * 2.0) / H));
         }
 
         if (a.Points.Length == 0)
@@ -795,9 +814,11 @@ public sealed class AnnotationOverlay : Canvas
                 double oldH = Math.Max(1.0, b0 - t0);
                 double ratio = (moveT || moveB) ? (b1 - t1) / oldH : (r1 - l1) / oldW;
                 float newFont = (float)Math.Clamp(orig.FontSize * ratio, 0.008, 0.25);
+                float ax = Math.Clamp(orig.Points[0].X + (nl - _selDragStartBox.X), 0f, 1f);
+                float ay = Math.Clamp(orig.Points[0].Y + (nt - _selDragStartBox.Y), 0f, 1f);
                 updated = orig with
                 {
-                    Points = ImmutableArray.Create(new NormPoint(Math.Clamp(nl, 0f, 1f), Math.Clamp(nt, 0f, 1f))),
+                    Points = ImmutableArray.Create(new NormPoint(ax, ay)),
                     FontSize = newFont,
                 };
             }
@@ -1050,7 +1071,7 @@ public sealed class AnnotationOverlay : Canvas
     {
         _editingTextIndex = -1;
         _textAnchor = ToCanvas(at);
-        OpenTextBoxCore(at, string.Empty, FontSizeFraction, Color);
+        OpenTextBoxCore(at, string.Empty, FontSizeFraction, Color, TextBackground, BackgroundColor);
     }
 
     private void OpenTextBoxForEdit(int index, EditAnnotation existing)
@@ -1062,26 +1083,48 @@ public sealed class AnnotationOverlay : Canvas
         _editingTextIndex = index;
         _textAnchor = existing.Points[0];
         Point at = CanvasToView(_textAnchor.X, _textAnchor.Y);
-        OpenTextBoxCore(at, existing.Text, existing.FontSize, existing.Color);
+        OpenTextBoxCore(at, existing.Text, existing.FontSize, existing.Color, existing.TextBackground, existing.BackgroundColor);
     }
 
-    private void OpenTextBoxCore(Point at, string initialText, float fontSizeFraction, Rgba8 color)
+    internal void UpdateLiveTextBoxStyle()
     {
-        double fontDips = Math.Clamp(fontSizeFraction * LongEdgePixels * ViewScale, 10.0, 160.0);
+        if (_textBox is null)
+        {
+            return;
+        }
+        double fontDips = Math.Clamp(FontSizeFraction * LongEdgePixels * ViewScale, 8.0, 240.0);
+        _textBox.FontSize = fontDips;
+        _textBox.Foreground = new SolidColorBrush(Color.ToColor());
+        _textBox.Background = TextBackground
+            ? new SolidColorBrush(BackgroundColor.ToColor())
+            : new SolidColorBrush(Windows.UI.Color.FromArgb(0x38, 0, 0, 0));
+    }
+
+    private void OpenTextBoxCore(Point at, string initialText, float fontSizeFraction, Rgba8 color,
+                                 bool hasBackground, Rgba8 bgColor)
+    {
+        double fontDips = Math.Clamp(fontSizeFraction * LongEdgePixels * ViewScale, 8.0, 240.0);
         var box = new TextBox
         {
             Text = initialText,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.NoWrap,
-            MinWidth = 96,
-            Padding = new Thickness(4, 2, 4, 2),
+            MinWidth = 0,
+            MinHeight = 0,
+            Padding = new Thickness(2, 0, 2, 0),
             FontSize = fontDips,
             FontFamily = new FontFamily("Microsoft YaHei UI"),
+            FontWeight = FontWeights.SemiBold,
             Foreground = new SolidColorBrush(color.ToColor()),
-            Background = new SolidColorBrush(Windows.UI.Color.FromArgb(0x66, 0, 0, 0)),
+            Background = hasBackground
+                ? new SolidColorBrush(bgColor.ToColor())
+                : new SolidColorBrush(Windows.UI.Color.FromArgb(0x38, 0, 0, 0)),
             BorderThickness = new Thickness(1),
-            PlaceholderText = "输入文字，Enter 确认，Shift+Enter 换行",
+            PlaceholderText = "请输入…",
         };
+        box.Resources["TextControlThemePadding"] = new Thickness(2, 0, 2, 0);
+        box.Resources["TextControlThemeMinHeight"] = 0.0;
+        box.Resources["TextControlThemeMinWidth"] = 0.0;
         box.KeyDown += OnTextKeyDown;
         box.LostFocus += (_, _) =>
         {
@@ -1090,14 +1133,17 @@ public sealed class AnnotationOverlay : Canvas
                 CloseTextBox(commit: true);
             }
         };
-        SetLeft(box, Math.Max(4, at.X));
-        SetTop(box, Math.Max(4, at.Y));
+        SetLeft(box, Math.Max(2, at.X - 3));
+        SetTop(box, Math.Max(2, at.Y - 1));
         Children.Add(box);
         _textBox = box;
         DispatcherQueue.TryEnqueue(() =>
         {
             box.Focus(FocusState.Programmatic);
-            box.SelectAll();
+            if (initialText.Length > 0)
+            {
+                box.SelectAll();
+            }
         });
     }
 
@@ -1150,7 +1196,10 @@ public sealed class AnnotationOverlay : Canvas
             Text = text,
             FontSize = FontSizeFraction,
             TextOutline = TextOutline,
+            TextOutlineWidth = TextOutlineWidth,
+            OutlineColor = OutlineColor,
             TextBackground = TextBackground,
+            BackgroundColor = BackgroundColor,
         });
     }
 }

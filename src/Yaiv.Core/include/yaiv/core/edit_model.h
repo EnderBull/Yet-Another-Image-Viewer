@@ -82,9 +82,11 @@ struct EditAnnotation {
     // Text
     std::string text;                         // UTF-8, '\n' separates lines
     float fontSize = 0.04f;                   // em size, fraction of the long edge
-    bool textOutline = false;                 // thin contrasting outline
+    bool textOutline = false;                 // outline around text glyphs
     bool textBackground = false;              // filled box behind the text
     ColorRgba8 backgroundColor{0, 0, 0, 160};
+    float textOutlineWidth = 0.0f;            // outline radius fraction of fontPx (0 = default 0.06)
+    ColorRgba8 outlineColor{0, 0, 0, 0};      // a == 0: auto-contrast black/white; a > 0: explicit colour
     bool operator==(const EditAnnotation&) const = default;
 };
 

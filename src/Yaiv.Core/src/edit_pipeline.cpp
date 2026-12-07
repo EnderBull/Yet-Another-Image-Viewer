@@ -590,7 +590,8 @@ void RasterizeText(FloatImage& img, const EditAnnotation& a, Vec2 anchor, double
     LinearColor(a.color, referenceWhite, fg);
     const float alpha = static_cast<float>(a.color.a) / 255.0f;
     if (a.textOutline) {
-        const int r = std::max(1, static_cast<int>(std::lround(fontPx * 0.06f)));
+        const float outlineFrac = (a.textOutlineWidth > 0.0f) ? a.textOutlineWidth : 0.06f;
+        const int r = std::max(1, static_cast<int>(std::lround(fontPx * outlineFrac)));
         // Pad the mask so the outline is not clipped at its border.
         const std::uint32_t pw = mask.width + static_cast<std::uint32_t>(2 * r);
         const std::uint32_t ph = mask.height + static_cast<std::uint32_t>(2 * r);
@@ -601,10 +602,20 @@ void RasterizeText(FloatImage& img, const EditAnnotation& a, Vec2 anchor, double
                         mask.alpha.data() + static_cast<std::size_t>(y) * mask.width, mask.width);
         }
         const std::vector<std::uint8_t> outline = Dilate(padded, pw, ph, r);
-        const float lum = LuminanceBt709(fg[0], fg[1], fg[2]) / std::max(referenceWhite, 1e-6f);
-        const float edge = lum > 0.5f ? 0.0f : referenceWhite;
-        const float oc[3] = {edge, edge, edge};
-        CompositeMask8(img, outline, pw, ph, left - r, top - r, oc, alpha * 0.85f);
+        float oc[3];
+        float oAlpha;
+        if (a.outlineColor.a > 0) {
+            LinearColor(a.outlineColor, referenceWhite, oc);
+            oAlpha = alpha * (static_cast<float>(a.outlineColor.a) / 255.0f);
+        } else {
+            const float lum = LuminanceBt709(fg[0], fg[1], fg[2]) / std::max(referenceWhite, 1e-6f);
+            const float edge = lum > 0.5f ? 0.0f : referenceWhite;
+            oc[0] = edge;
+            oc[1] = edge;
+            oc[2] = edge;
+            oAlpha = alpha * 0.85f;
+        }
+        CompositeMask8(img, outline, pw, ph, left - r, top - r, oc, oAlpha);
     }
     CompositeMask8(img, mask.alpha, mask.width, mask.height, left, top, fg, alpha);
 }
