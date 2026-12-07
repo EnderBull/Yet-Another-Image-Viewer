@@ -48,6 +48,16 @@ foreach(name browse metadata histogram dock_layout)
     add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
 endforeach()
 
+# Phase 5: secondary editor — linear float HDR edit pipeline + edit model geometry,
+# undo / redo history, Ultra HDR gain map encoding (round trip through gainmap.h),
+# save policy + EXIF preservation + BMP writer.
+foreach(name edit_pipeline edit_history gainmap_encode save_policy_exif)
+    add_executable(yaiv_${name}_tests ${name}_tests.cpp)
+    target_link_libraries(yaiv_${name}_tests PRIVATE Yaiv::Core)
+    target_include_directories(yaiv_${name}_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
+endforeach()
+
 # The platform-neutral C ABI (the exact surface the C# app P/Invokes, incl. the
 # v2 yaiv_cache_* and the v3 yaiv_anim_* / yaiv_renderer_* / sub-images)
 # compiled statically together with fake decoders and a recording fake GPU
@@ -58,6 +68,12 @@ add_executable(yaiv_native_abi_tests
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_cache_abi.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_anim_abi.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_render_abi.cpp
+    # Phase 5: editor ABI + atomic writer + encoders (no codec library on Linux:
+    # BMP only) + text rasteriser (no-op off Windows).
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_edit_abi.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/edit/atomic_file.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/edit/edit_encoders.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/edit/text_rasterizer.cpp
 )
 target_compile_definitions(yaiv_native_abi_tests PRIVATE YAIV_NATIVE_STATIC)
 target_include_directories(yaiv_native_abi_tests PRIVATE

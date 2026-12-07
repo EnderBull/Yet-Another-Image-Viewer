@@ -668,6 +668,55 @@ public sealed partial class ImageViewer : UserControl
         ApplyView();
     }
 
+    // ------------------------------------------------------------------ Phase 5: editor overlays
+
+    /// <summary>Logical image pixel (BeginImage units) -> DIPs relative to this viewer.</summary>
+    internal Point ImageToView(double x, double y)
+    {
+        double r = RasterScale;
+        return new Point((_viewport.OffsetX + x * _viewport.Scale) / r, (_viewport.OffsetY + y * _viewport.Scale) / r);
+    }
+
+    /// <summary>DIPs relative to this viewer -> logical image pixel.</summary>
+    internal Point ViewToImage(Point dips)
+    {
+        double r = RasterScale;
+        double s = _viewport.Scale > 0 ? _viewport.Scale : 1.0;
+        return new Point((dips.X * r - _viewport.OffsetX) / s, (dips.Y * r - _viewport.OffsetY) / s);
+    }
+
+    /// <summary>DIPs per logical image pixel at the current zoom.</summary>
+    internal double ViewScaleDips => _hasImage ? _viewport.Scale / RasterScale : 1.0;
+
+    /// <summary>Wheel zoom forwarded by an overlay (always zooms, never navigates).</summary>
+    internal void ZoomByWheel(int wheelDelta, Point dips)
+    {
+        if (!_hasImage || wheelDelta == 0)
+        {
+            return;
+        }
+        double r = RasterScale;
+        _transitionActive = false;
+        _zoomAnchor = new Point(dips.X * r, dips.Y * r);
+        double from = _animating ? _targetScale : _viewport.Scale;
+        _targetScale = NativeMethods.ViewportWheelTarget(in _viewport, from, wheelDelta);
+        StartAnimation();
+    }
+
+    /// <summary>Pan forwarded by an overlay (middle / right button drag).</summary>
+    internal void PanByDips(double dx, double dy)
+    {
+        if (!_hasImage)
+        {
+            return;
+        }
+        StopAnimation();
+        _targetScale = _viewport.Scale;
+        double r = RasterScale;
+        NativeMethods.ViewportPan(ref _viewport, dx * r, dy * r);
+        ApplyView();
+    }
+
     private void BeginTransitionTo(NativeViewport target)
     {
         if (Math.Abs(target.Scale - _viewport.Scale) < 1e-4 &&

@@ -135,6 +135,11 @@ public sealed partial class MainWindow : Window
 
     private sealed record DeletedRecord(string Path, DateTime DeletedUtc, string Directory);
 
+    // Phase 5: secondary editor (created on first use)
+    private EditorOverlay? _editor;
+    private bool _editing;
+    private bool _editorStarting;
+
     private NativeImageList? _list;
     private bool _nativeVerified;
     private int _openGeneration;
@@ -175,7 +180,15 @@ public sealed partial class MainWindow : Window
         ContentHost.PointerExited += OnContentPointerExited;
 
         Viewer.ViewChanged += (_, _) => SyncZoomControls();
-        Viewer.FullResolutionWanted += (_, _) => RequestFullIfNeeded();
+        Viewer.FullResolutionWanted += (_, _) =>
+        {
+            if (_editing)
+            {
+                _editor?.OnFullResolutionWanted();  // Phase 5: the editor renders its own detail layer
+                return;
+            }
+            RequestFullIfNeeded();
+        };
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
         Viewer.SizeChanged += (_, _) =>
         {
@@ -690,7 +703,7 @@ public sealed partial class MainWindow : Window
 
     private void Navigate(NavCommand command, bool isRepeat, bool fromHeldKey = false)
     {
-        if (_list is null || !_viewerMode)
+        if (_list is null || !_viewerMode || _editing)
         {
             return;
         }
@@ -1081,6 +1094,10 @@ public sealed partial class MainWindow : Window
     {
         using (frame)
         {
+            if (_editing)
+            {
+                return;  // Phase 5: the editor owns the viewer
+            }
             if (frame.Sequence < _shownSequence || (_cache is not null && frame.Sequence != _sequence))
             {
                 return;  // a newer frame is already on screen / requested
@@ -1110,6 +1127,10 @@ public sealed partial class MainWindow : Window
     {
         using (frame)
         {
+            if (_editing)
+            {
+                return;
+            }
             if (frame.Sequence != _sequence || frame.Sequence != _shownSequence || !frame.Succeeded ||
                 _fitsRenditionSequence == frame.Sequence)
             {
@@ -1147,6 +1168,10 @@ public sealed partial class MainWindow : Window
 
     private void RequestFullIfNeeded()
     {
+        if (_editing)
+        {
+            return;
+        }
         if (_imageIsFits && _currentPath is not null && _shownSequence == _sequence)
         {
             if (_fitsRenditionSequence == _sequence)
@@ -1189,6 +1214,18 @@ public sealed partial class MainWindow : Window
     {
         bool repeat = e.KeyStatus.WasKeyDown;
         bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
+
+        // Phase 5: while editing, every key belongs to the editor (unhandled keys such as the
+        // arrows reach the focused slider / text box, never the image navigation).
+        if (_editing || _editorStarting)
+        {
+            bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (_editor is not null && _editing && _editor.HandleKeyDown(e.Key, ctrl, shift, repeat))
+            {
+                e.Handled = true;
+            }
+            return;
+        }
 
         if (ctrl && e.Key == VirtualKey.O)
         {
@@ -1282,6 +1319,13 @@ public sealed partial class MainWindow : Window
                 }
                 e.Handled = true;
                 break;
+            case VirtualKey.E:
+                if (!repeat && !ctrl)
+                {
+                    _ = EnterEditorAsync();  // Phase 5: secondary editor
+                }
+                e.Handled = true;
+                break;
             case VirtualKey.Delete:
                 if (!repeat)
                 {
@@ -1318,6 +1362,14 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyUp(object sender, KeyRoutedEventArgs e)
     {
+        if (_editing)
+        {
+            if (_editor?.HandleKeyUp(e.Key) == true)
+            {
+                e.Handled = true;
+            }
+            return;
+        }
         if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.PageUp or VirtualKey.PageDown)
         {
             OnArrowKeyUp(e.Key);
@@ -1497,6 +1549,7 @@ public sealed partial class MainWindow : Window
             if (showStepZoom) total += 74.0;  // ZoomOut + ZoomIn
             if (showSlider) total += 130.0;   // ZoomSlider
             total += 52.0;                    // divider + CacheSettingsButton
+            total += 52.0;                    // Phase 5: divider + EditButton
             return total;
         }
 
@@ -1887,6 +1940,10 @@ public sealed partial class MainWindow : Window
 
     private async void OnVectorRasterWanted(object? sender, VectorRasterRequest request)
     {
+        if (_editing)
+        {
+            return;
+        }
         string? path = _currentPath;
         int sequence = _shownSequence;
         int id = ++_vectorRequestId;
@@ -1940,6 +1997,10 @@ public sealed partial class MainWindow : Window
 
     private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        if (_editing)
+        {
+            return;  // Phase 5: no floating controls / filmstrip while editing
+        }
         Point p = e.GetCurrentPoint(ContentHost).Position;
         UpdateFilmstripProximity(p);
         TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
@@ -2078,7 +2139,7 @@ public sealed partial class MainWindow : Window
     private async Task ShowSettingsAsync()
     {
         XamlRoot? root = RootGrid.XamlRoot;
-        if (_settingsOpen || _deleteDialogOpen || root is null)
+        if (_settingsOpen || _deleteDialogOpen || _editing || root is null)
         {
             return;
         }
@@ -2204,7 +2265,7 @@ public sealed partial class MainWindow : Window
     private async void OnDrop(object sender, DragEventArgs e)
     {
         DropOverlay.Opacity = 0;
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (_editing || _editorStarting || !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             return;
         }
@@ -2236,7 +2297,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void UpdateGlassSuppression()
     {
-        bool modal = _settingsOpen || _deleteDialogOpen;
+        bool modal = _settingsOpen || _deleteDialogOpen || _editing;
         double height = ContentHost.ActualHeight;
         double stripTop = _filmstrip?.IsShown == true
             ? height - 10.0 - FilmstripBar.TotalHeight
@@ -2249,6 +2310,248 @@ public sealed partial class MainWindow : Window
         NextGlassButton.Suppressed = modal || _infoOpen || middleButtonsBottom > stripTop;
         SyncFrostedCircles(renderImmediately: false);
         SyncFrostedPanels(renderImmediately: false);
+    }
+
+
+    // ================================================================== Phase 5: secondary editor
+
+    private void EditButton_Click(object sender, RoutedEventArgs e) => _ = EnterEditorAsync();
+
+    private EditorOverlay EnsureEditor()
+    {
+        if (_editor is not null)
+        {
+            return _editor;
+        }
+        _editor = new EditorOverlay
+        {
+            HintRequested = ShowHint,
+            DimChanged = active => ModalScrim.Opacity = active ? 1.0 : 0.0,
+            WindowHandleProvider = () => WindowNative.GetWindowHandle(this),
+        };
+        _editor.Exited += OnEditorExited;
+        EditorHost.Children.Add(_editor);
+        return _editor;
+    }
+
+    /// <summary>
+    /// "E" / the status bar pencil: decodes the current picture at full resolution (HDR kept as
+    /// RGBA16F; an animation contributes its current frame) and opens the editor over the viewer.
+    /// </summary>
+    private async Task EnterEditorAsync()
+    {
+        if (_editing || _editorStarting || !_viewerMode || _settingsOpen || _deleteDialogOpen || _restoreInProgress)
+        {
+            return;
+        }
+        string? path = _currentPath;
+        if (path is null || !Viewer.HasImage || _shownSequence != _sequence)
+        {
+            ShowHint("当前没有可编辑的图片");
+            return;
+        }
+        bool animated = _animation is not null;
+        _editorStarting = true;
+        ReleaseHeldKey();
+        CancelPendingDeleteDoubleTap();
+        HideFilmstrip();
+        SetInfoOpen(false);
+        SetTreeOpen(false);
+        NativeImage? source = null;
+        int status = NativeStatus.Failed;
+        try
+        {
+            if (animated)
+            {
+                StopAnimationPlayback();
+                ShowHint("动图将以当前帧进入编辑");
+            }
+            else
+            {
+                ShowHint("正在准备编辑…");
+            }
+            NativeAnimation? animation = _animation;
+            source = animation?.RenderFrame();
+            if (source is not null)
+            {
+                status = NativeStatus.Ok;
+            }
+            else
+            {
+                NativeDecodeFlags flags = _imageIsFits && _fitsLinear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
+                (status, source) = await Task.Run(() =>
+                {
+                    int st = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null, out NativeImage? img,
+                                                preferEmbeddedPreview: false, decodeFlags: flags);
+                    return (st, img);
+                });
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            status = ImageLoader.NativeLibraryMissingStatus;
+        }
+        finally
+        {
+            _editorStarting = false;
+        }
+        if (status != NativeStatus.Ok || source is null || !string.Equals(path, _currentPath, StringComparison.Ordinal) ||
+            !_viewerMode)
+        {
+            source?.Dispose();
+            if (status != NativeStatus.Ok)
+            {
+                ShowHint($"无法进入编辑：{DescribeStatus(status)}");
+            }
+            return;
+        }
+        try
+        {
+            BeginEditing(path, source, animated);
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            source.Dispose();
+            ShowHint("当前 Yaiv.Native.dll 不支持编辑，请重新编译原生模块");
+        }
+    }
+
+    private void BeginEditing(string path, NativeImage source, bool animated)
+    {
+        _editing = true;
+        // Nothing from the browsing pipeline may draw into the viewer while editing.
+        _sequence++;
+        _awaitIndex = -1;
+        _awaitFullIndex = -1;
+        UnhookPump();
+        _loader.CancelFull();
+        _dwellTimer.Stop();
+        _fitsCancel?.Cancel();
+        Viewer.WheelNavigates = false;
+        StatusBar.Visibility = Visibility.Collapsed;
+        TreeGlassButton.Visibility = Visibility.Collapsed;
+        InfoGlassButton.Visibility = Visibility.Collapsed;
+        PrevGlassButton.Visibility = Visibility.Collapsed;
+        NextGlassButton.Visibility = Visibility.Collapsed;
+        UpdateGlassSuppression();
+        EditorOverlay editor = EnsureEditor();
+        EditorHost.Visibility = Visibility.Visible;
+        editor.Begin(Viewer, source, path, animated);
+        UpdateTitle(path);
+    }
+
+    private async void OnEditorExited(object? sender, EditorExit exit)
+    {
+        _editing = false;
+        EditorHost.Visibility = Visibility.Collapsed;
+        Viewer.Margin = new Thickness(0);
+        Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
+        StatusBar.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
+        TreeGlassButton.Visibility = Visibility.Visible;
+        if (_viewerMode)
+        {
+            InfoGlassButton.Visibility = Visibility.Visible;
+            PrevGlassButton.Visibility = Visibility.Visible;
+            NextGlassButton.Visibility = Visibility.Visible;
+        }
+        UpdateGlassSuppression();
+        string? exported = exit.Path;
+        switch (exit.Kind)
+        {
+            case EditorExitKind.Overwritten:
+                // The file changed on disk: forget every cached rendition of it.
+                if (exported is not null)
+                {
+                    _thumbnails?.Remove(exported);
+                }
+                _cache?.Clear();
+                ReloadCurrentAfterEdit();
+                ShowHint("已保存");
+                break;
+            case EditorExitKind.Exported when exported is not null:
+                if (IsInCurrentFolder(exported))
+                {
+                    await RefreshListAfterExportAsync();
+                    ReloadCurrentAfterEdit();
+                    ShowHint($"已导出至 {Path.GetFileName(exported)}");
+                }
+                else
+                {
+                    ReloadCurrentAfterEdit();
+                    ShowHint($"已导出至 {exported}");
+                }
+                break;
+            default:
+                ReloadCurrentAfterEdit();
+                break;
+        }
+        if (_viewerMode)
+        {
+            Viewer.Focus(FocusState.Programmatic);
+        }
+    }
+
+    private bool IsInCurrentFolder(string path)
+    {
+        string? folder = _list?.Directory ?? (_currentPath is null ? null : Path.GetDirectoryName(_currentPath));
+        string? target = Path.GetDirectoryName(path);
+        return folder is not null && target is not null &&
+               string.Equals(Path.GetFullPath(folder).TrimEnd('\\', '/'), Path.GetFullPath(target).TrimEnd('\\', '/'),
+                             StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Shows the current picture again (from the cache when it still has it).</summary>
+    private void ReloadCurrentAfterEdit()
+    {
+        if (!_viewerMode)
+        {
+            return;
+        }
+        _sequence++;
+        _shownSequence = -1;
+        _shownIndex = -1;
+        _fullRequestedSequence = -1;
+        if (_list is not null && _currentIndex >= 0)
+        {
+            ShowIndex(_currentIndex);
+        }
+        else if (_currentPath is not null)
+        {
+            RequestPreview(_currentPath, _currentIndex);
+        }
+    }
+
+    /// <summary>An export landed next to the picture: rescan the folder, keep the selection.</summary>
+    private async Task RefreshListAfterExportAsync()
+    {
+        string? current = _currentPath;
+        if (current is null || _list is null)
+        {
+            return;
+        }
+        var list = new NativeImageList();
+        int status;
+        try
+        {
+            list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
+            status = await Task.Run(() => list.Open(current));
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            list.Dispose();
+            return;
+        }
+        if (status != NativeStatus.Ok || _editing || !string.Equals(current, _currentPath, StringComparison.Ordinal))
+        {
+            list.Dispose();
+            return;
+        }
+        _list?.Dispose();
+        _list = list;
+        _cache?.SyncList(list);  // frames of unchanged files are kept
+        _currentIndex = list.CurrentIndex;
+        UpdateIndexText(_currentIndex);
+        RefreshFilmstripSource();
     }
 
     // ================================================================== Phase 4: folder tree
@@ -2554,7 +2857,7 @@ public sealed partial class MainWindow : Window
     }
 
     private bool FilmstripAllowed => _viewerMode && _list is not null && _list.Count >= 1 && !_settingsOpen &&
-                                     !_deleteDialogOpen && !_playing;
+                                     !_deleteDialogOpen && !_playing && !_editing;
 
     private void UpdateFilmstripProximity(Point p)
     {
@@ -2667,7 +2970,7 @@ public sealed partial class MainWindow : Window
     private void RequestDelete()
     {
         if (_list is null || _currentPath is null || _currentIndex < 0 || _deleteDialogOpen || _settingsOpen ||
-            _restoreInProgress || RootGrid.XamlRoot is null)
+            _restoreInProgress || _editing || RootGrid.XamlRoot is null)
         {
             return;
         }

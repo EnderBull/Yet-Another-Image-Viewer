@@ -1444,4 +1444,277 @@ TEST_CASE("abi v3: renderer contract (fake GPU backend)") {
     yaiv_renderer_destroy(nullptr);
 }
 
+// ---- Phase 5: secondary editor ----------------------------------------------------------
+
+namespace {
+
+yaiv_edit_params EditParams() {
+    yaiv_edit_params p{};
+    p.struct_size = sizeof(p);
+    p.crop_width = 1.0f;
+    p.crop_height = 1.0f;
+    return p;
+}
+
+yaiv_export_options ExportOptions(yaiv_export_format format) {
+    yaiv_export_options o{};
+    o.struct_size = sizeof(o);
+    o.format = format;
+    o.quality = 90;
+    o.keep_exif = 1;
+    return o;
+}
+
+std::uint32_t Le32At(const std::vector<std::uint8_t>& b, std::size_t off) {
+    return b[off] | (b[off + 1] << 8) | (b[off + 2] << 16) | (static_cast<std::uint32_t>(b[off + 3]) << 24);
+}
+
+std::vector<std::uint8_t> ReadBytes(const std::string& utf8) {
+    std::ifstream in(yaiv::core::PathFromUtf8(utf8), std::ios::binary);
+    return std::vector<std::uint8_t>((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+std::size_t CountEntries(const yaiv::test::ScopedTempDir& dir) {
+    std::size_t n = 0;
+    for (const auto& e : std::filesystem::directory_iterator(dir.Path())) {
+        (void)e;
+        ++n;
+    }
+    return n;
+}
+
+}  // namespace
+
+TEST_CASE("abi phase 5: struct layouts mirrored by NativeMethods.cs, status strings") {
+    CHECK_EQ(sizeof(yaiv_edit_point), std::size_t{8});
+    CHECK_EQ(sizeof(yaiv_edit_params), std::size_t{64});
+    CHECK_EQ(offsetof(yaiv_edit_params, straighten_deg), std::size_t{16});
+    CHECK_EQ(offsetof(yaiv_edit_params, crop_height), std::size_t{32});
+    CHECK_EQ(offsetof(yaiv_edit_params, saturation), std::size_t{44});
+    CHECK_EQ(offsetof(yaiv_edit_params, preview_max_edge), std::size_t{48});
+    CHECK_EQ(offsetof(yaiv_edit_params, skip_annotations), std::size_t{56});
+    CHECK_EQ(sizeof(yaiv_edit_annotation), std::size_t{48});
+    CHECK_EQ(offsetof(yaiv_edit_annotation, background), std::size_t{8});
+    CHECK_EQ(offsetof(yaiv_edit_annotation, first_point), std::size_t{20});
+    CHECK_EQ(offsetof(yaiv_edit_annotation, flags), std::size_t{28});
+    CHECK_EQ(offsetof(yaiv_edit_annotation, utf8_text), std::size_t{40});
+    CHECK_EQ(sizeof(yaiv_export_options), std::size_t{32});
+    CHECK_EQ(offsetof(yaiv_export_options, keep_exif), std::size_t{16});
+    CHECK_EQ(offsetof(yaiv_export_options, allow_overwrite), std::size_t{24});
+    CHECK_EQ(yaiv_native_abi_version(), 3u);  // additive: still v3
+    CHECK_EQ(std::string(yaiv_status_message(YAIV_E_FILE_EXISTS)), std::string("destination already exists"));
+    CHECK(std::string(yaiv_status_message(YAIV_E_PROTECTED_SOURCE)).find("protected") != std::string::npos);
+}
+
+TEST_CASE("abi phase 5: save policy, format availability, inscribed crop") {
+    CHECK_EQ(yaiv_is_overwritable_path("D:\\照片\\a.JPG"), 1);
+    CHECK_EQ(yaiv_is_overwritable_path("/x/a.tiff"), 1);
+    CHECK_EQ(yaiv_is_overwritable_path("/x/a.CR3"), 0);
+    CHECK_EQ(yaiv_is_overwritable_path("/x/a.psb"), 0);
+    CHECK_EQ(yaiv_is_overwritable_path("/x/a.gif"), 0);
+    CHECK_EQ(yaiv_is_overwritable_path(nullptr), 0);
+    // Linux test build: no codec library -> only the pure C++ BMP writer.
+    CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_BMP, 0), 1);
+    CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_BMP, 1), 0);
+    CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_JPEG, 0), 0);
+    CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_AVIF, 1), 0);
+    CHECK_EQ(yaiv_export_format_supported(99, 0), 0);
+    CHECK_EQ(yaiv_export_format_supported(-1, 0), 0);
+
+    yaiv_rect_f r{};
+    REQUIRE(yaiv_edit_inscribed_crop(4000, 3000, 0, 0.0f, YAIV_CROP_FREE, &r) == YAIV_OK);
+    CHECK(r.x == 0.0f && r.y == 0.0f && r.width == 1.0f && r.height == 1.0f);
+    REQUIRE(yaiv_edit_inscribed_crop(4000, 3000, 1, 0.0f, YAIV_CROP_16_9, &r) == YAIV_OK);
+    // Quarter turn: portrait 3000 x 4000 canvas, 16:9 becomes 9:16.
+    CHECK_NEAR(r.width * 3000.0 / (r.height * 4000.0), 9.0 / 16.0, 1e-3);
+    REQUIRE(yaiv_edit_inscribed_crop(4000, 3000, 0, 10.0f, YAIV_CROP_ORIGINAL, &r) == YAIV_OK);
+    CHECK(r.width < 1.0f && r.x > 0.0f);
+    CHECK_EQ(yaiv_edit_inscribed_crop(0, 3000, 0, 0.0f, YAIV_CROP_FREE, &r), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_edit_inscribed_crop(10, 10, 0, 0.0f, 9, &r), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_edit_inscribed_crop(10, 10, 0, 0.0f, YAIV_CROP_FREE, nullptr), YAIV_E_INVALID_ARG);
+}
+
+TEST_CASE("abi phase 5: render preview — SDR BGRA8 / HDR RGBA16F kept above SDR white") {
+    yaiv::test::ScopedTempDir dir("abi-p5-preview");
+    const std::string jpg = dir.Touch("照片.jpg");
+    yaiv_image* src = nullptr;
+    REQUIRE(yaiv_decode_file(jpg.c_str(), nullptr, &src) == YAIV_OK);  // 400 x 300 BGRA8
+
+    yaiv_edit_params p = EditParams();
+    p.rotate_quarter = 1;
+    p.crop_x = 0.0f;
+    p.crop_y = 0.0f;
+    p.crop_width = 1.0f;
+    p.crop_height = 0.5f;
+    p.preview_max_edge = 100;
+    yaiv_image* preview = nullptr;
+    REQUIRE(yaiv_edit_render_preview(src, &p, nullptr, 0, nullptr, 0, nullptr, &preview) == YAIV_OK);
+    yaiv_image_info info{};
+    REQUIRE(yaiv_image_get_info(preview, &info) == YAIV_OK);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    CHECK_EQ(info.source_width, 300u);   // turned: 300 x 400, top half 300 x 200
+    CHECK_EQ(info.source_height, 200u);
+    CHECK(info.width <= 100u && info.height <= 100u);
+    CHECK((info.flags & YAIV_IMAGE_DOWNSCALED) != 0u);
+    CHECK((info.flags & YAIV_IMAGE_HAS_ALPHA) != 0u);  // the fake picture is half transparent
+    yaiv_image_release(preview);
+
+    // A brush annotation and a text annotation (no rasteriser off Windows: skipped).
+    const yaiv_edit_point pts[3] = {{0.5f, 0.5f}, {0.1f, 0.1f}, {0.2f, 0.2f}};
+    yaiv_edit_annotation a[2]{};
+    a[0].type = YAIV_ANNOT_BRUSH;
+    a[0].color[0] = 255;
+    a[0].color[3] = 255;
+    a[0].size = 0.1f;
+    a[0].first_point = 0;
+    a[0].point_count = 1;
+    a[1].type = YAIV_ANNOT_TEXT;
+    a[1].first_point = 1;
+    a[1].point_count = 1;
+    a[1].font_size = 0.05f;
+    a[1].utf8_text = "盯帧";
+    yaiv_edit_params plain = EditParams();
+    REQUIRE(yaiv_edit_render_preview(src, &plain, a, 2, pts, 3, nullptr, &preview) == YAIV_OK);
+    REQUIRE(yaiv_image_get_info(preview, &info) == YAIV_OK);
+    CHECK_EQ(info.width, 400u);
+    const std::uint8_t* px = yaiv_image_get_pixels(preview) + (150u * 400u + 200u) * 4u;
+    CHECK_EQ(px[2], 255);  // red, opaque (BGRA)
+    CHECK_EQ(px[3], 255);
+    yaiv_image_release(preview);
+    plain.skip_annotations = 1;
+    REQUIRE(yaiv_edit_render_preview(src, &plain, a, 2, pts, 3, nullptr, &preview) == YAIV_OK);
+    CHECK(yaiv_image_get_pixels(preview)[(150u * 400u + 200u) * 4u + 3u] != 255);  // crop mode: no annotations
+    yaiv_image_release(preview);
+
+    // Argument checks.
+    a[0].point_count = 5;  // past the points array
+    CHECK_EQ(yaiv_edit_render_preview(src, &plain, a, 2, pts, 3, nullptr, &preview), YAIV_E_INVALID_ARG);
+    a[0].point_count = 1;
+    a[0].type = 42;
+    CHECK_EQ(yaiv_edit_render_preview(src, &plain, a, 2, pts, 3, nullptr, &preview), YAIV_E_INVALID_ARG);
+    a[0].type = YAIV_ANNOT_BRUSH;
+    CHECK_EQ(yaiv_edit_render_preview(src, &plain, a, 2, nullptr, 3, nullptr, &preview), YAIV_E_INVALID_ARG);
+    yaiv_edit_params small = plain;
+    small.struct_size = 32;
+    CHECK_EQ(yaiv_edit_render_preview(src, &small, nullptr, 0, nullptr, 0, nullptr, &preview), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_edit_render_preview(nullptr, &plain, nullptr, 0, nullptr, 0, nullptr, &preview), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_edit_render_preview(src, &plain, nullptr, 0, nullptr, 0, nullptr, nullptr), YAIV_E_INVALID_ARG);
+    int32_t cancel = 1;
+    CHECK_EQ(yaiv_edit_render_preview(src, &plain, nullptr, 0, nullptr, 0, &cancel, &preview), YAIV_E_CANCELLED);
+    CHECK(preview == nullptr);
+    yaiv_image_release(src);
+
+    // HDR source: RGBA16F output, brightened highlights stay above 1000 nits.
+    const std::string jxr = dir.Touch("hdr.jxr");
+    REQUIRE(yaiv_decode_file(jxr.c_str(), nullptr, &src) == YAIV_OK);
+    yaiv_edit_params bright = EditParams();
+    bright.brightness = 0.5f;  // +1 stop
+    REQUIRE(yaiv_edit_render_preview(src, &bright, nullptr, 0, nullptr, 0, nullptr, &preview) == YAIV_OK);
+    REQUIRE(yaiv_image_get_info(preview, &info) == YAIV_OK);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_RGBA16F_PREMULTIPLIED);
+    CHECK((info.flags & YAIV_IMAGE_HDR) != 0u);
+    CHECK(info.content_peak_nits > 1900.0f);
+    std::uint16_t h = 0;
+    std::memcpy(&h, yaiv_image_get_pixels(preview), 2);
+    CHECK_NEAR(yaiv::core::HalfToFloat(h), 25.0, 0.05);  // 2000 nits in scRGB, not clipped
+    yaiv_image_release(preview);
+    yaiv_image_release(src);
+    yaiv_edit_trim();
+    yaiv_edit_trim();
+}
+
+TEST_CASE("abi phase 5: export — BMP written atomically, protected sources, existing files, cancellation") {
+    yaiv::test::ScopedTempDir dir("abi-p5-export");
+    const std::string jpg = dir.Touch("原图.jpg");
+    yaiv_image* src = nullptr;
+    REQUIRE(yaiv_decode_file(jpg.c_str(), nullptr, &src) == YAIV_OK);
+    yaiv_edit_params p = EditParams();
+    p.rotate_quarter = 3;
+    p.crop_width = 0.5f;
+    const yaiv_export_options bmp = ExportOptions(YAIV_EXPORT_BMP);
+    const std::string out = dir.Utf8() + "/原图_edited.bmp";
+    REQUIRE(yaiv_edit_export_file(src, jpg.c_str(), out.c_str(), &p, nullptr, 0, nullptr, 0, &bmp, nullptr) == YAIV_OK);
+    const std::vector<std::uint8_t> file = ReadBytes(out);
+    REQUIRE(file.size() > 54);
+    CHECK(file[0] == 'B' && file[1] == 'M');
+    CHECK_EQ(Le32At(file, 18), 150u);  // 300 x 400 after the turn, left half
+    CHECK_EQ(Le32At(file, 22), 400u);
+    CHECK_EQ(file[28], 32);            // the fake picture has alpha -> 32-bit BMP
+    CHECK_EQ(CountEntries(dir), std::size_t{2});  // no temporary file left behind
+
+    // Existing destination: refused unless allowed.
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), out.c_str(), &p, nullptr, 0, nullptr, 0, &bmp, nullptr),
+             YAIV_E_FILE_EXISTS);
+    yaiv_export_options replace = bmp;
+    replace.allow_overwrite = 1;
+    p.crop_width = 1.0f;
+    REQUIRE(yaiv_edit_export_file(src, jpg.c_str(), out.c_str(), &p, nullptr, 0, nullptr, 0, &replace, nullptr) ==
+            YAIV_OK);
+    CHECK_EQ(Le32At(ReadBytes(out), 18), 300u);
+    CHECK_EQ(CountEntries(dir), std::size_t{2});
+
+    // The source itself: a protected RAW is never overwritten, even when allowed.
+    const std::string raw = dir.Touch("IMG_0001.cr2");
+    CHECK_EQ(yaiv_edit_export_file(src, raw.c_str(), raw.c_str(), &p, nullptr, 0, nullptr, 0, &replace, nullptr),
+             YAIV_E_PROTECTED_SOURCE);
+    CHECK_EQ(ReadBytes(raw).size(), std::size_t{1});  // untouched
+    // ... nor any other existing professional file used as a destination.
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), raw.c_str(), &p, nullptr, 0, nullptr, 0, &replace, nullptr),
+             YAIV_E_PROTECTED_SOURCE);
+    // An overwritable source needs allow_overwrite and keeps its file type.
+    const std::string own = dir.Touch("self.bmp");
+    CHECK_EQ(yaiv_edit_export_file(src, own.c_str(), own.c_str(), &p, nullptr, 0, nullptr, 0, &bmp, nullptr),
+             YAIV_E_PROTECTED_SOURCE);
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), jpg.c_str(), &p, nullptr, 0, nullptr, 0, &replace, nullptr),
+             YAIV_E_INVALID_ARG);  // a .jpg cannot be overwritten with BMP data
+    REQUIRE(yaiv_edit_export_file(src, own.c_str(), own.c_str(), &p, nullptr, 0, nullptr, 0, &replace, nullptr) ==
+            YAIV_OK);
+    CHECK(ReadBytes(own).size() > 54);
+
+    // Unsupported / invalid requests.
+    const yaiv_export_options jpeg = ExportOptions(YAIV_EXPORT_JPEG);
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), (dir.Utf8() + "/x.jpg").c_str(), &p, nullptr, 0, nullptr, 0,
+                                   &jpeg, nullptr),
+             YAIV_E_UNSUPPORTED);
+    yaiv_export_options hdrBmp = bmp;
+    hdrBmp.hdr = 1;  // SDR source: HDR mode falls back to SDR
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), (dir.Utf8() + "/sdr.bmp").c_str(), &p, nullptr, 0, nullptr, 0,
+                                   &hdrBmp, nullptr),
+             YAIV_OK);
+    yaiv_export_options bad = bmp;
+    bad.struct_size = 8;
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), (dir.Utf8() + "/b.bmp").c_str(), &p, nullptr, 0, nullptr, 0,
+                                   &bad, nullptr),
+             YAIV_E_INVALID_ARG);
+    bad = bmp;
+    bad.format = 17;
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), (dir.Utf8() + "/b.bmp").c_str(), &p, nullptr, 0, nullptr, 0,
+                                   &bad, nullptr),
+             YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), nullptr, &p, nullptr, 0, nullptr, 0, &bmp, nullptr),
+             YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), (dir.Utf8() + "/no/such/dir/c.bmp").c_str(), &p, nullptr, 0,
+                                   nullptr, 0, &bmp, nullptr),
+             YAIV_E_NOT_FOUND);
+    int32_t cancel = 1;
+    CHECK_EQ(yaiv_edit_export_file(src, jpg.c_str(), (dir.Utf8() + "/c.bmp").c_str(), &p, nullptr, 0, nullptr, 0,
+                                   &bmp, &cancel),
+             YAIV_E_CANCELLED);
+    CHECK(!std::filesystem::exists(dir.Path() / "c.bmp"));
+    yaiv_image_release(src);
+
+    // HDR source, SDR BMP export: tone mapped, 1000 nit grey -> near white, opaque 24-bit.
+    const std::string jxr = dir.Touch("hdr.jxr");
+    REQUIRE(yaiv_decode_file(jxr.c_str(), nullptr, &src) == YAIV_OK);
+    const std::string hdrOut = dir.Utf8() + "/hdr_edited.bmp";
+    const yaiv_edit_params id = EditParams();
+    REQUIRE(yaiv_edit_export_file(src, jxr.c_str(), hdrOut.c_str(), &id, nullptr, 0, nullptr, 0, &bmp, nullptr) ==
+            YAIV_OK);
+    const std::vector<std::uint8_t> hdrFile = ReadBytes(hdrOut);
+    REQUIRE(hdrFile.size() >= 54 + 4);
+    CHECK_EQ(hdrFile[28], 24);
+    CHECK(hdrFile[54] >= 250);  // B of the first pixel
+    yaiv_image_release(src);
+}
+
 YAIV_TEST_MAIN()

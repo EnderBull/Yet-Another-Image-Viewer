@@ -19,6 +19,10 @@ internal static class NativeStatus
     public const int Failed = 10;
     public const int Pending = 11;
     public const int DeviceLost = 12;
+    /// <summary>Phase 5: export would overwrite a read-only professional source (RAW, PSD, ...).</summary>
+    public const int ProtectedSource = 13;
+    /// <summary>Phase 5: export destination exists and overwriting was not allowed.</summary>
+    public const int FileExists = 14;
 }
 
 internal enum NavCommand : int
@@ -398,6 +402,115 @@ internal struct NativeCacheStats
     public int WorkerThreads;
 }
 
+// ---- Phase 5: secondary editor (decisions Q6 / Q13 / Q14) ----------------------------
+
+/// <summary>Crop aspect presets, mirrors <c>yaiv_crop_aspect</c>.</summary>
+internal enum CropAspect : int
+{
+    Free = 0,
+    Original = 1,
+    Square = 2,
+    R4x3 = 3,
+    R3x2 = 4,
+    R16x9 = 5,
+}
+
+/// <summary>Annotation kinds, mirrors <c>yaiv_annotation_type</c>.</summary>
+internal enum AnnotationKind : int
+{
+    Brush = 0,
+    Arrow = 1,
+    Rectangle = 2,
+    Ellipse = 3,
+    Text = 4,
+    Mosaic = 5,
+    Blur = 6,
+}
+
+/// <summary>Mirrors the <c>YAIV_ANNOT_FLAG_*</c> bits.</summary>
+[Flags]
+internal enum AnnotationFlags : uint
+{
+    None = 0,
+    Filled = 1u << 0,
+    StrokeRegion = 1u << 1,
+    TextOutline = 1u << 2,
+    TextBackground = 1u << 3,
+}
+
+/// <summary>Export formats, mirrors <c>yaiv_export_format</c>.</summary>
+internal enum ExportFormat : int
+{
+    Jpeg = 0,
+    Png = 1,
+    Webp = 2,
+    Tiff = 3,
+    Bmp = 4,
+    Jxl = 5,
+    Avif = 6,
+}
+
+/// <summary>Mirror of <c>yaiv_edit_point</c> (8 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeEditPoint
+{
+    public float X;
+    public float Y;
+}
+
+/// <summary>Mirror of <c>yaiv_edit_params</c> (64 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeEditParams
+{
+    public uint StructSize;
+    public int RotateQuarter;
+    public int FlipH;
+    public int FlipV;
+    public float StraightenDeg;
+    public float CropX;
+    public float CropY;
+    public float CropWidth;
+    public float CropHeight;
+    public float Brightness;
+    public float Contrast;
+    public float Saturation;
+    public uint PreviewMaxEdge;
+    public CropAspect CropAspect;
+    public int SkipAnnotations;
+    public int Reserved;
+}
+
+/// <summary>Mirror of <c>yaiv_edit_annotation</c> (48 bytes on x64).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeEditAnnotation
+{
+    public AnnotationKind Type;
+    public fixed byte Color[4];        // sRGB r, g, b, a
+    public fixed byte Background[4];   // text box colour
+    public float Size;
+    public float Strength;
+    public int FirstPoint;
+    public int PointCount;
+    public AnnotationFlags Flags;
+    public float FontSize;
+    public int Reserved;
+    public byte* Utf8Text;             // NUL-terminated, may be null
+}
+
+/// <summary>Mirror of <c>yaiv_export_options</c> (32 bytes).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeExportOptions
+{
+    public uint StructSize;
+    public ExportFormat Format;
+    public int Hdr;
+    public int Quality;
+    public int KeepExif;
+    public int GainmapDownscale;
+    public int AllowOverwrite;
+    public int Reserved;
+}
+
 internal static unsafe partial class NativeMethods
 {
     public const string LibraryName = "Yaiv.Native";
@@ -666,6 +779,32 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_dock_layout")]
     public static partial int DockLayout(in NativeDockParams parameters, int first, NativeDockItem* items, int itemCount,
                                          ref NativeDockResult result);
+
+    // ---- Phase 5: secondary editor ---------------------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_is_overwritable_path", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int IsOverwritablePath(string utf8Path);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_export_format_supported")]
+    public static partial int ExportFormatSupported(ExportFormat format, int hdr);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_inscribed_crop")]
+    public static partial int EditInscribedCrop(uint width, uint height, int rotateQuarter, float straightenDeg,
+                                                CropAspect aspect, out NativeRectF crop);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_render_preview")]
+    public static partial int EditRenderPreview(nint source, in NativeEditParams parameters,
+                                                NativeEditAnnotation* annotations, int annotationCount,
+                                                NativeEditPoint* points, int pointCount, int* cancelFlag,
+                                                out nint image);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_export_file", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int EditExportFile(nint source, string? utf8SourcePath, string utf8DestPath,
+                                             in NativeEditParams parameters, NativeEditAnnotation* annotations,
+                                             int annotationCount, NativeEditPoint* points, int pointCount,
+                                             in NativeExportOptions options, int* cancelFlag);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_trim")]
+    public static partial void EditTrim();
 
     // ---- helpers -------------------------------------------------------
     public static string StatusMessage(int status) =>

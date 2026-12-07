@@ -39,6 +39,15 @@ add_library(Yaiv.Core STATIC
     src/image_metadata.cpp
     src/histogram.cpp
     src/dock_layout.cpp
+    # Phase 5: secondary editor — edit model / undo history, linear float HDR
+    # edit pipeline, Ultra HDR gain map encoding, save policy, EXIF preservation, BMP
+    src/edit_model.cpp
+    src/edit_history.cpp
+    src/edit_pipeline.cpp
+    src/gainmap_encode.cpp
+    src/save_policy.cpp
+    src/exif_preserve.cpp
+    src/bmp_encoder.cpp
 )
 
 target_include_directories(Yaiv.Core PUBLIC
