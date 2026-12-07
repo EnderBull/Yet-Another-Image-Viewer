@@ -333,16 +333,21 @@ std::optional<std::vector<std::uint8_t>> ThumbDiskCache::Get(const ThumbCacheKey
         RemoveLocked(hash);
         return std::nullopt;
     }
-    const std::int64_t now = Now();
-    Touch(file, now);
     {
+        // Registration and the access-time touch happen under the lock: a concurrent
+        // prune either ran before (the file is gone: nothing is indexed) or after.
         std::lock_guard lock(mutex_);
-        Entry& e = entries_[hash];
-        if (e.bytes == 0) {
-            e.bytes = bytes->size();  // written by another process since indexing
-            totalBytes_ += e.bytes;
+        const std::int64_t now = Now();
+        const auto it = entries_.find(hash);
+        std::error_code ec;
+        if (it != entries_.end()) {
+            it->second.accessSeconds = now;
+            Touch(file, now);
+        } else if (dir_ == file.parent_path() && fs::exists(file, ec)) {
+            entries_[hash] = Entry{bytes->size(), now};  // written by another process since indexing
+            totalBytes_ += bytes->size();
+            Touch(file, now);
         }
-        e.accessSeconds = now;
     }
     bytes->erase(bytes->begin(), bytes->begin() + static_cast<std::ptrdiff_t>(kHeaderSize));
     return bytes;
@@ -387,6 +392,9 @@ bool ThumbDiskCache::Put(const ThumbCacheKey& key, std::span<const std::uint8_t>
             return false;
         }
     }
+    // The rename and the index update form one step under the lock, so a concurrent
+    // prune can never delete the new file between them (index and folder stay equal).
+    std::lock_guard lock(mutex_);
     fs::rename(tmp, file, ec);  // replaces an existing entry atomically
     if (ec) {
         std::error_code removeEc;
@@ -395,8 +403,6 @@ bool ThumbDiskCache::Put(const ThumbCacheKey& key, std::span<const std::uint8_t>
     }
     const std::int64_t now = Now();
     Touch(file, now);
-
-    std::lock_guard lock(mutex_);
     if (dir_ != file.parent_path()) {
         return true;  // reconfigured meanwhile: the new folder indexes it itself
     }

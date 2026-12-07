@@ -44,6 +44,8 @@ namespace Yaiv.App;
 /// histogram / EXIF / FITS / HDR facts, unified settings dialog (Ctrl+,), theme, wheel mode,
 /// and Delete to the Recycle Bin with one-click / Ctrl+Z undo. Floating glass buttons that a
 /// panel covers fade out together with their GPU frosted circles.
+/// Phase 6: folders open in the thumbnail grid (MainWindow.Gallery.cs) with a docked folder tree,
+/// card-copy transfers, batch rename and the grid ↔ viewer flying-photo transition.
 /// </summary>
 public sealed partial class MainWindow : Window
 {
@@ -238,6 +240,9 @@ public sealed partial class MainWindow : Window
             _infoImage?.Dispose();
             _infoImage = null;
             _thumbnails?.Dispose();
+            _transition?.Cancel();
+            _galleryThumbs?.Dispose();
+            _transfers?.Dispose();  // cancels running copies (their partial files are removed)
             _loader.Dispose();
             _cache?.Dispose();  // joins the native workers and returns every cached frame to the OS
             _cache = null;
@@ -586,6 +591,7 @@ public sealed partial class MainWindow : Window
                     return;
                 }
                 // Show the requested image right away; the folder is indexed in parallel.
+                HideGalleryVisuals();
                 EnterViewerMode();
                 _list?.Dispose();
                 _list = null;
@@ -628,8 +634,19 @@ public sealed partial class MainWindow : Window
             }
             _list?.Dispose();
             _list = list;
+            if (!isFile)
+            {
+                // Phase 6 (decision Q17): a folder opens in the thumbnail grid. The prefetch
+                // cache gets the list only when a picture is opened from the grid.
+                _cacheListBound = false;
+                RefreshFilmstripSource();
+                EnterGalleryForList(focusPath: null);
+                return;
+            }
             EnsureCache()?.SetList(list);  // prefetching around the selected image starts now
+            _cacheListBound = true;
             RefreshFilmstripSource();
+            UpdateBackButton();
             int index = list.CurrentIndex;
             if (isFile && index >= 0 && string.Equals(list.GetPath(index), _currentPath, StringComparison.OrdinalIgnoreCase))
             {
@@ -693,6 +710,7 @@ public sealed partial class MainWindow : Window
         PrevGlassButton.Visibility = Visibility.Visible;
         NextGlassButton.Visibility = Visibility.Visible;
         InfoGlassButton.Visibility = Visibility.Visible;
+        UpdateBackButton();
         UpdateFloatingBackdropMode();
         DispatcherQueue.TryEnqueue(() => Viewer.Focus(FocusState.Programmatic));
     }
@@ -1259,7 +1277,14 @@ public sealed partial class MainWindow : Window
         {
             if (!repeat)
             {
-                ToggleTree();
+                if (_galleryMode)
+                {
+                    SetDockedTreeCollapsed(!AppConfig.Gallery.DockedTreeCollapsed);  // Phase 6: docked tree
+                }
+                else
+                {
+                    ToggleTree();
+                }
             }
             e.Handled = true;
             return;
@@ -1292,12 +1317,35 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
+        if (_galleryMode)
+        {
+            // Phase 6: the grid owns the keys (unless a text box / combo box / slider has focus).
+            if (AnyDialogOpen || IsTextInputFocused())
+            {
+                return;
+            }
+            bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (_gallery?.HandleKeyDown(e.Key, ctrl, shiftDown) == true)
+            {
+                e.Handled = true;
+            }
+            return;
+        }
         if (!_viewerMode)
         {
             return;
         }
         switch (e.Key)
         {
+            case VirtualKey.Back:
+            case VirtualKey.Escape:
+                // Phase 6 (decision Q17): back to the folder's grid.
+                if (!repeat && CanReturnToGallery && !AnyDialogOpen)
+                {
+                    BackToGallery();
+                    e.Handled = true;
+                }
+                break;
             case VirtualKey.Left:
             case VirtualKey.PageUp:
                 OnArrowKeyDown(e.Key, -1, repeat);
@@ -1370,6 +1418,15 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool IsTextInputFocused()
+    {
+        XamlRoot? root = RootGrid.XamlRoot;
+        object? focused = root is null ? null : FocusManager.GetFocusedElement(root);
+        return focused is Microsoft.UI.Xaml.Controls.TextBox or Microsoft.UI.Xaml.Controls.ComboBox or
+            Microsoft.UI.Xaml.Controls.Slider or Microsoft.UI.Xaml.Controls.NumberBox or
+            Microsoft.UI.Xaml.Controls.ComboBoxItem;
+    }
+
     private void OnPreviewKeyUp(object sender, KeyRoutedEventArgs e)
     {
         if (_editing)
@@ -1406,6 +1463,8 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void OnImageShown(string path, NativeImage? image, bool playback)
     {
+        _transitionFrameShown = true;
+        _transition?.Release();  // Phase 6: the real picture is on screen, drop the flying copy
         StopAnimationPlayback();
         _icoSizes = Array.Empty<NativeSubImage>();
         _imageIsFits = image?.IsFits ?? false;
@@ -2147,7 +2206,7 @@ public sealed partial class MainWindow : Window
     private async Task ShowSettingsAsync()
     {
         XamlRoot? root = RootGrid.XamlRoot;
-        if (_settingsOpen || _deleteDialogOpen || _editing || root is null)
+        if (_settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _editing || root is null)
         {
             return;
         }
@@ -2159,7 +2218,8 @@ public sealed partial class MainWindow : Window
             ReleaseHeldKey();
             SettingsResult? updated = await SettingsDialog.ShowAsync(
                 root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue,
-                onDimChanged: active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+                onDimChanged: active => ModalScrim.Opacity = active ? 1.0 : 0.0,
+                ownerHwnd: WindowNative.GetWindowHandle(this));
             if (updated is null)
             {
                 return;
@@ -2167,6 +2227,7 @@ public sealed partial class MainWindow : Window
             AppConfig.Cache = updated.Cache;
             AppConfig.Browse = updated.Browse;
             AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
+            AppConfig.ThumbnailCache = updated.ThumbnailCache;  // Phase 6 (decision Q23)
             if (!AppConfig.TrySave(out string? error))
             {
                 ShowHint($"设置保存失败：{error}");
@@ -2179,6 +2240,7 @@ public sealed partial class MainWindow : Window
             Viewer.WheelNavigates = updated.Browse.Wheel == WheelAction.Navigate;
             ApplyFilmstripSettings();
             UpdateImageTools();
+            ConfigureThumbnailCache();
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -2192,6 +2254,10 @@ public sealed partial class MainWindow : Window
             if (_viewerMode)
             {
                 Viewer.Focus(FocusState.Programmatic);
+            }
+            else if (_galleryMode)
+            {
+                _gallery?.Focus(FocusState.Programmatic);
             }
         }
     }
@@ -2259,6 +2325,11 @@ public sealed partial class MainWindow : Window
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
+        if (GalleryDragContext.Matches(e.DataView))
+        {
+            e.AcceptedOperation = DataPackageOperation.None;  // Phase 6: our own drag (only the tree accepts it)
+            return;
+        }
         if (!e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             e.AcceptedOperation = DataPackageOperation.None;
@@ -2273,7 +2344,8 @@ public sealed partial class MainWindow : Window
     private async void OnDrop(object sender, DragEventArgs e)
     {
         DropOverlay.Opacity = 0;
-        if (_editing || _editorStarting || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        if (_editing || _editorStarting || GalleryDragContext.Matches(e.DataView) ||
+            !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             return;
         }
@@ -2459,6 +2531,7 @@ public sealed partial class MainWindow : Window
         StatusBar.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
         TitleLeftButtons.Visibility = Visibility.Visible;
         EditButton.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
+        UpdateBackButton();
         UpdateTitleBarInsets();
         TreeGlassButton.Visibility = Visibility.Visible;
         if (_viewerMode)
@@ -2588,6 +2661,7 @@ public sealed partial class MainWindow : Window
             _tree.SetSortState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             _tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
             _tree.CloseRequested += (_, _) => SetTreeOpen(false);
+            HookTreeCommon(_tree);  // Phase 6: pinned folders + drop target
             _tree.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
             _tree.VisualChanged += (_, _) =>
             {
@@ -2622,10 +2696,15 @@ public sealed partial class MainWindow : Window
         AppConfig.Browse.SortDescending = descending;
         AppConfig.TrySave(out _);
         _tree?.SetSortState(key, descending);
+        _dockedTree?.SetSortState(key, descending);
+        GallerySettings gallerySettings = AppConfig.Gallery;
+        _gallery?.SetToolbarState(key, descending, gallerySettings.GroupByFormat, gallerySettings.CombineRawJpg,
+                                  gallerySettings.GalleryTileSize);
         string keyName = key switch
         {
             SortKey.ModifiedTime => "修改时间",
             SortKey.FileSize => "文件大小",
+            SortKey.Format => "文件格式",
             _ => "名称",
         };
         ShowHint($"排序：{keyName}（{(descending ? "降序" : "升序")}）");
@@ -2634,6 +2713,28 @@ public sealed partial class MainWindow : Window
             return;
         }
         ReleaseHeldKey();
+        if (_galleryMode || !_cacheListBound)
+        {
+            // Phase 6: the grid re-sorts its cards; the prefetch cache follows only when bound.
+            try
+            {
+                _list.SetSort(key, descending);
+                if (_cacheListBound)
+                {
+                    _cache?.SyncList(_list);
+                }
+            }
+            catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+            {
+                ShowHint("当前 Yaiv.Native.dll 不支持排序，请重新编译原生模块");
+                return;
+            }
+            RebuildGallery(focusPath: null, resetScroll: false);
+            if (!_viewerMode)
+            {
+                return;
+            }
+        }
         try
         {
             _list.SetSort(key, descending);
@@ -3154,12 +3255,17 @@ public sealed partial class MainWindow : Window
         _awaitIndex = -1;
         _awaitFullIndex = -1;
         _cache?.Clear();
+        _cacheListBound = false;
+        HideGalleryVisuals();
+        _transition?.Cancel();
+        _gallery?.Clear();
         _list?.Dispose();
         _list = null;
         RefreshFilmstripSource();
         _currentIndex = -1;
         _shownIndex = -1;
         _currentPath = null;
+        BackButton.Visibility = Visibility.Collapsed;
         _infoRenderedSequence = -1;
         _sequence++;
         _viewerMode = false;

@@ -23,14 +23,27 @@ public sealed partial class FolderRow : INotifyPropertyChanged
 {
     private bool _expanded;
     private bool _canExpand = true;
+    private bool _dropHighlight;
 
-    internal FolderRow(string path, string name, int depth, bool isDrive)
+    internal FolderRow(string path, string name, int depth, bool isDrive, bool isPinned = false,
+                       bool inPinnedSection = false, bool isHeader = false)
     {
         Path = path;
         Name = name;
         Depth = depth;
         IsDrive = isDrive;
+        IsPinned = isPinned;
+        InPinnedSection = inPinnedSection || isPinned;
+        IsHeader = isHeader;
+        if (isHeader)
+        {
+            _canExpand = false;
+        }
     }
+
+    /// <summary>Phase 6: section title row ("常用文件夹" / "此电脑"); not clickable.</summary>
+    internal static FolderRow Header(string title, bool pinnedSection) =>
+        new(string.Empty, title, 0, isDrive: false, inPinnedSection: pinnedSection, isHeader: true);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -44,7 +57,37 @@ public sealed partial class FolderRow : INotifyPropertyChanged
 
     public Thickness IndentMargin => new(Depth * 14, 0, 0, 0);
 
-    public string IconGlyph => IsDrive ? "\uEDA2" : "\uE8B7";
+    public string IconGlyph => IsPinned ? "\uE718" : IsDrive ? "\uEDA2" : "\uE8B7";
+
+    /// <summary>Phase 6: a pinned folder root (top section, expands downwards only).</summary>
+    public bool IsPinned { get; }
+
+    /// <summary>Phase 6: the row belongs to the pinned section (a pinned root or one of its sub-folders).</summary>
+    internal bool InPinnedSection { get; }
+
+    public bool IsHeader { get; }
+
+    public bool IsDropTarget => !IsHeader;
+
+    public Visibility HeaderVisibility => IsHeader ? Visibility.Visible : Visibility.Collapsed;
+
+    public Visibility ContentVisibility => IsHeader ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>Phase 6: highlighted while photos are dragged over the row.</summary>
+    public double DropHighlightOpacity => _dropHighlight ? 1.0 : 0.0;
+
+    internal bool DropHighlight
+    {
+        get => _dropHighlight;
+        set
+        {
+            if (_dropHighlight != value)
+            {
+                _dropHighlight = value;
+                Raise(nameof(DropHighlightOpacity));
+            }
+        }
+    }
 
     internal bool ChildrenLoaded { get; set; }
 
@@ -124,7 +167,8 @@ public sealed partial class FolderTreePanel : UserControl
     private static bool IsMouseButtonDown(int vk) => (GetAsyncKeyState(vk) & 0x8000) != 0;
 
     private readonly ObservableCollection<FolderRow> _rows = new();
-    private readonly PanelMorphController _morph;
+    private readonly PanelMorphController? _morph;  // null when docked (Phase 6)
+    private readonly List<string> _pinned = new();
     private readonly DispatcherQueueTimer _autoHideTimer;
     private bool _drivesLoaded;
     private Task? _drivesTask;
@@ -144,21 +188,42 @@ public sealed partial class FolderTreePanel : UserControl
     private bool _autoScrollLoopHooked;
     private TimeSpan _autoScrollLastTick;
 
-    public FolderTreePanel()
+    public FolderTreePanel() : this(docked: false)
+    {
+    }
+
+    /// <param name="docked">
+    /// Phase 6 (decision Q18): permanent left column of the gallery (no morph, no auto-hide,
+    /// fills its column; the close button collapses the column instead).
+    /// </param>
+    internal FolderTreePanel(bool docked)
     {
         InitializeComponent();
+        IsDocked = docked;
         FolderList.ItemsSource = _rows;
         FolderList.ContainerContentChanging += OnContainerContentChanging;
 
-        _morph = new PanelMorphController(PanelRoot, MorphBackdrop, ContentSurface, anchorRight: false,
-                                          () => VisualChanged?.Invoke(this, EventArgs.Empty));
+        if (docked)
+        {
+            PanelRoot.Width = double.NaN;
+            PanelRoot.IsHitTestVisible = true;
+            SortButton.Visibility = Visibility.Collapsed;  // the gallery toolbar sorts
+            CloseButton.Content = new FontIcon { FontSize = 12, Glyph = "\uE76B" };
+            ToolTipService.SetToolTip(CloseButton, "收起目录树 (Ctrl+B)");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(CloseButton, "收起目录树");
+        }
+        else
+        {
+            _morph = new PanelMorphController(PanelRoot, MorphBackdrop, ContentSurface, anchorRight: false,
+                                              () => VisualChanged?.Invoke(this, EventArgs.Empty));
+        }
 
         _autoHideTimer = DispatcherQueue.CreateTimer();
         _autoHideTimer.Interval = AutoCollapseDelay;
         _autoHideTimer.IsRepeating = false;
         _autoHideTimer.Tick += (_, _) =>
         {
-            if (IsOpen && !_pointerInside && !_sortFlyoutOpen && !_autoScrollActive)
+            if (!IsDocked && IsOpen && !_pointerInside && !_sortFlyoutOpen && !_autoScrollActive)
             {
                 CloseRequested?.Invoke(this, EventArgs.Empty);
             }
@@ -172,7 +237,7 @@ public sealed partial class FolderTreePanel : UserControl
         PanelRoot.PointerExited += (_, _) =>
         {
             _pointerInside = false;
-            if (IsOpen && !_sortFlyoutOpen && !_autoScrollActive)
+            if (!IsDocked && IsOpen && !_sortFlyoutOpen && !_autoScrollActive)
             {
                 RestartAutoHideTimer();
             }
@@ -186,7 +251,7 @@ public sealed partial class FolderTreePanel : UserControl
         SortFlyout.Closed += (_, _) =>
         {
             _sortFlyoutOpen = false;
-            if (IsOpen && !_pointerInside && !_autoScrollActive)
+            if (!IsDocked && IsOpen && !_pointerInside && !_autoScrollActive)
             {
                 RestartAutoHideTimer();
             }
@@ -213,7 +278,10 @@ public sealed partial class FolderTreePanel : UserControl
             _autoHideTimer.Stop();
             StopAutoScroll();
         };
-        PanelRoot.IsHitTestVisible = false;
+        if (!docked)
+        {
+            PanelRoot.IsHitTestVisible = false;
+        }
     }
 
     /// <summary>A folder was clicked: open it.</summary>
@@ -225,9 +293,17 @@ public sealed partial class FolderTreePanel : UserControl
 
     internal event EventHandler? VisualChanged;
 
-    internal bool IsOpen => _morph.IsOpen;
+    /// <summary>Phase 6: "固定到顶部" (true) / "取消固定" (false) for a folder.</summary>
+    internal event EventHandler<(string Path, bool Pin)>? PinRequested;
 
-    internal bool IsVisuallyActive => _morph.IsVisuallyActive;
+    /// <summary>Phase 6: photos from the gallery were dropped on a folder row.</summary>
+    internal event EventHandler<FolderDropArgs>? FilesDropped;
+
+    internal bool IsDocked { get; }
+
+    internal bool IsOpen => _morph?.IsOpen ?? true;
+
+    internal bool IsVisuallyActive => _morph?.IsVisuallyActive ?? false;
 
     internal bool IsAutoScrolling => _autoScrollActive;
 
@@ -235,24 +311,49 @@ public sealed partial class FolderTreePanel : UserControl
 
     internal bool UseGpuBackdrop
     {
-        get => _morph.UseGpuBackdrop;
-        set => _morph.UseGpuBackdrop = value;
+        get => _morph?.UseGpuBackdrop ?? false;
+        set
+        {
+            if (_morph is not null)
+            {
+                _morph.UseGpuBackdrop = value;
+            }
+        }
     }
 
     internal double FallbackOpacity
     {
-        get => _morph.FallbackOpacity;
-        set => _morph.FallbackOpacity = value;
+        get => _morph?.FallbackOpacity ?? 1.0;
+        set
+        {
+            if (_morph is not null)
+            {
+                _morph.FallbackOpacity = value;
+            }
+        }
     }
 
     internal double FallbackBrightness
     {
-        get => _morph.FallbackBrightness;
-        set => _morph.FallbackBrightness = value;
+        get => _morph?.FallbackBrightness ?? 1.0;
+        set
+        {
+            if (_morph is not null)
+            {
+                _morph.FallbackBrightness = value;
+            }
+        }
     }
 
-    internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel) =>
-        _morph.TryGetFrostedPanelIn(target, scaleX, scaleY, out panel);
+    internal bool TryGetFrostedPanelIn(UIElement target, float scaleX, float scaleY, out NativeFrostedPanel panel)
+    {
+        if (_morph is null)
+        {
+            panel = default;
+            return false;
+        }
+        return _morph.TryGetFrostedPanelIn(target, scaleX, scaleY, out panel);
+    }
 
     internal void SetOpen(bool open)
     {
@@ -262,11 +363,11 @@ public sealed partial class FolderTreePanel : UserControl
             _autoHideTimer.Stop();
             _pointerInside = false;
         }
-        _morph.SetOpen(open);
+        _morph?.SetOpen(open);
         if (open)
         {
             _ = EnsureDrivesAsync();
-            if (!_pointerInside && !_sortFlyoutOpen)
+            if (!IsDocked && !_pointerInside && !_sortFlyoutOpen)
             {
                 RestartAutoHideTimer();
             }
@@ -279,6 +380,7 @@ public sealed partial class FolderTreePanel : UserControl
         SortByName.IsChecked = key == SortKey.NaturalName;
         SortByTime.IsChecked = key == SortKey.ModifiedTime;
         SortBySize.IsChecked = key == SortKey.FileSize;
+        SortByFormat.IsChecked = key == SortKey.Format;
         SortAscending.IsChecked = !descending;
         SortDescending.IsChecked = descending;
         _updatingSortMenu = false;
@@ -312,6 +414,14 @@ public sealed partial class FolderTreePanel : UserControl
         {
             row = new FolderRow(root, root.TrimEnd('\\'), 0, isDrive: true);
             _rows.Add(row);
+        }
+        // Phase 6: reveal inside a pinned folder when the target lies below one (no parent chain).
+        FolderRow? pinnedRoot = FindPinnedAncestor(full);
+        if (pinnedRoot is not null)
+        {
+            row = pinnedRoot;
+            string pinnedPath = Path.TrimEndingDirectorySeparator(pinnedRoot.Path);
+            root = Path.EndsInDirectorySeparator(pinnedPath) ? pinnedPath : pinnedPath + Path.DirectorySeparatorChar;
         }
         string relative = full.Length > root.Length ? full[root.Length..] : string.Empty;
         foreach (string part in relative.Split(Path.DirectorySeparatorChar, StringSplitOptions.RemoveEmptyEntries))
@@ -578,7 +688,7 @@ public sealed partial class FolderTreePanel : UserControl
 
     private void FolderList_ItemClick(object sender, ItemClickEventArgs e)
     {
-        if (_autoScrollActive || e.ClickedItem is not FolderRow row)
+        if (_autoScrollActive || e.ClickedItem is not FolderRow row || row.IsHeader)
         {
             return;
         }
@@ -595,7 +705,7 @@ public sealed partial class FolderTreePanel : UserControl
         {
             return;
         }
-        if (sender is FrameworkElement { DataContext: FolderRow row })
+        if (sender is FrameworkElement { DataContext: FolderRow row } && !row.IsHeader)
         {
             _ = ExpandAsync(row, expand: !row.IsExpanded, animate: true);
         }
@@ -609,6 +719,7 @@ public sealed partial class FolderTreePanel : UserControl
         }
         SortKey key = SortByTime.IsChecked ? SortKey.ModifiedTime
             : SortBySize.IsChecked ? SortKey.FileSize
+            : SortByFormat.IsChecked ? SortKey.Format
             : SortKey.NaturalName;
         SortChanged?.Invoke(this, (key, SortDescending.IsChecked));
     }
@@ -665,6 +776,7 @@ public sealed partial class FolderTreePanel : UserControl
             }
         }
         _drivesLoaded = true;
+        RebuildPinnedSection();
     }
 
     private async Task ExpandAsync(FolderRow row, bool expand, bool animate)
@@ -709,7 +821,8 @@ public sealed partial class FolderTreePanel : UserControl
         row.IsExpanded = children.Count > 0;
         for (int i = 0; i < children.Count; i++)
         {
-            var child = new FolderRow(children[i].Path, children[i].Name, row.Depth + 1, isDrive: false)
+            var child = new FolderRow(children[i].Path, children[i].Name, row.Depth + 1, isDrive: false,
+                                      inPinnedSection: row.InPinnedSection)
             {
                 AnimateReveal = animate && i < 40,
             };
@@ -758,7 +871,7 @@ public sealed partial class FolderTreePanel : UserControl
     {
         foreach (FolderRow r in _rows)
         {
-            if (r.Depth == depth && string.Equals(Path.TrimEndingDirectorySeparator(r.Path),
+            if (r.Depth == depth && !r.InPinnedSection && !r.IsHeader && string.Equals(Path.TrimEndingDirectorySeparator(r.Path),
                                                   Path.TrimEndingDirectorySeparator(path),
                                                   StringComparison.OrdinalIgnoreCase))
             {
@@ -780,4 +893,173 @@ public sealed partial class FolderTreePanel : UserControl
         }
         return null;
     }
+
+    // ------------------------------------------------------------------ Phase 6: pinned folders
+
+    /// <summary>Shows the pinned folders as top-level roots above the drives (decision Q18).</summary>
+    internal void SetPinnedFolders(IReadOnlyList<string> folders)
+    {
+        _pinned.Clear();
+        _pinned.AddRange(folders);
+        RebuildPinnedSection();
+    }
+
+    private void RebuildPinnedSection()
+    {
+        // Remove the current section: every row of the pinned section plus the drives header.
+        for (int i = _rows.Count - 1; i >= 0; i--)
+        {
+            if (_rows[i].InPinnedSection || _rows[i].IsHeader)
+            {
+                _rows.RemoveAt(i);
+            }
+        }
+        if (_pinned.Count == 0)
+        {
+            return;
+        }
+        int at = 0;
+        _rows.Insert(at++, FolderRow.Header("常用文件夹", pinnedSection: true));
+        foreach (string folder in _pinned)
+        {
+            string trimmed = Path.TrimEndingDirectorySeparator(folder);
+            string name = Path.GetFileName(trimmed);
+            if (string.IsNullOrEmpty(name))
+            {
+                name = trimmed;  // a drive root
+            }
+            _rows.Insert(at++, new FolderRow(folder, name, 0, isDrive: false, isPinned: true));
+        }
+        _rows.Insert(at, FolderRow.Header("此电脑", pinnedSection: false));
+    }
+
+    private FolderRow? FindPinnedAncestor(string fullPath)
+    {
+        FolderRow? best = null;
+        foreach (FolderRow r in _rows)
+        {
+            if (!r.IsPinned)
+            {
+                continue;
+            }
+            string root = Path.TrimEndingDirectorySeparator(r.Path);
+            string prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+            if (fullPath.Equals(root, StringComparison.OrdinalIgnoreCase) ||
+                fullPath.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            {
+                if (best is null || root.Length > Path.TrimEndingDirectorySeparator(best.Path).Length)
+                {
+                    best = r;
+                }
+            }
+        }
+        return best;
+    }
+
+    private void FolderList_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (e.OriginalSource is not FrameworkElement { DataContext: FolderRow row } || row.IsHeader)
+        {
+            return;
+        }
+        var menu = new MenuFlyout();
+        bool pinned = _pinned.Exists(p => string.Equals(Path.TrimEndingDirectorySeparator(p),
+                                                        Path.TrimEndingDirectorySeparator(row.Path),
+                                                        StringComparison.OrdinalIgnoreCase));
+        var pin = new MenuFlyoutItem
+        {
+            Text = pinned ? "取消固定" : "固定到顶部",
+            Icon = new FontIcon { Glyph = pinned ? "\uE77A" : "\uE718" },
+        };
+        pin.Click += (_, _) => PinRequested?.Invoke(this, (row.Path, !pinned));
+        menu.Items.Add(pin);
+        var open = new MenuFlyoutItem { Text = "在资源管理器中打开", Icon = new FontIcon { Glyph = "\uE838" } };
+        open.Click += (_, _) =>
+        {
+            try
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "explorer.exe",
+                    ArgumentList = { row.Path },
+                    UseShellExecute = false,
+                });
+            }
+            catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException)
+            {
+            }
+        };
+        menu.Items.Add(open);
+        _autoHideTimer.Stop();
+        menu.Closed += (_, _) =>
+        {
+            if (!IsDocked && IsOpen && !_pointerInside)
+            {
+                RestartAutoHideTimer();
+            }
+        };
+        menu.ShowAt(FolderList, e.GetPosition(FolderList));
+        e.Handled = true;
+    }
+
+    // ------------------------------------------------------------------ Phase 6: drop target (photos from the grid)
+
+    private static bool IsCopyDrop(DragEventArgs e, string target)
+    {
+        var modifiers = e.Modifiers;
+        if ((modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) != 0)
+        {
+            return true;   // Ctrl forces copy
+        }
+        if ((modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Shift) != 0)
+        {
+            return false;  // Shift forces move
+        }
+        string? first = GalleryDragContext.Paths.FirstOrDefault();
+        // Explorer rule: same volume moves, another volume (SD card -> disk) copies.
+        return first is null || !Transfers.FileTransferManager.IsSameVolume(first, target);
+    }
+
+    private void Row_DragOver(object sender, DragEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: FolderRow row } || row.IsHeader ||
+            !GalleryDragContext.Matches(e.DataView))
+        {
+            return;  // not ours: the window's own "open" drop handling applies
+        }
+        bool copy = IsCopyDrop(e, row.Path);
+        e.AcceptedOperation = copy ? Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy
+                                   : Windows.ApplicationModel.DataTransfer.DataPackageOperation.Move;
+        e.DragUIOverride.Caption = $"{(copy ? "复制到" : "移动到")} {row.Name}";
+        e.DragUIOverride.IsCaptionVisible = true;
+        row.DropHighlight = true;
+        _autoHideTimer.Stop();
+        e.Handled = true;
+    }
+
+    private void Row_DragLeave(object sender, DragEventArgs e)
+    {
+        if (sender is FrameworkElement { DataContext: FolderRow row })
+        {
+            row.DropHighlight = false;
+        }
+    }
+
+    private void Row_Drop(object sender, DragEventArgs e)
+    {
+        if (sender is not FrameworkElement { DataContext: FolderRow row } || row.IsHeader ||
+            !GalleryDragContext.Matches(e.DataView))
+        {
+            return;
+        }
+        row.DropHighlight = false;
+        bool copy = IsCopyDrop(e, row.Path);
+        IReadOnlyList<IReadOnlyList<string>> groups = GalleryDragContext.Groups;
+        GalleryDragContext.End();
+        e.Handled = true;
+        FilesDropped?.Invoke(this, new FolderDropArgs(row.Path, groups, copy));
+    }
 }
+
+/// <summary>Phase 6: photos (card groups) dropped on a folder of the tree.</summary>
+internal sealed record FolderDropArgs(string Folder, IReadOnlyList<IReadOnlyList<string>> Groups, bool Copy);

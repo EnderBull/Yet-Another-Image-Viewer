@@ -15,7 +15,8 @@ using Yaiv.App.Settings;
 namespace Yaiv.App.Controls;
 
 /// <summary>What the unified settings dialog returns on "保存".</summary>
-internal sealed record SettingsResult(CacheSettings Cache, BrowseSettings Browse, BackgroundMode TransparencyBackground);
+internal sealed record SettingsResult(CacheSettings Cache, BrowseSettings Browse, BackgroundMode TransparencyBackground,
+                                      ThumbnailCacheSettings ThumbnailCache);
 
 /// <summary>
 /// Phase 4: unified settings dialog (status-bar gear or Ctrl+,), replacing the Phase 2 cache
@@ -29,7 +30,7 @@ internal static partial class SettingsDialog
 {
     public static async Task<SettingsResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, AppSettings current,
                                                         NativeFrameCache? cache, DispatcherQueue dispatcher,
-                                                        Action<bool>? onDimChanged = null)
+                                                        Action<bool>? onDimChanged = null, nint ownerHwnd = 0)
     {
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
@@ -122,6 +123,11 @@ internal static partial class SettingsDialog
         var cacheSection = new CacheSettingsSection(current.Cache, cache);
         panel.Children.Add(cacheSection.Element);
 
+        // ---- Phase 6 (decision Q23): on-disk thumbnail cache
+        panel.Children.Add(SectionHeader("缩略图磁盘缓存"));
+        var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, ownerHwnd);
+        panel.Children.Add(thumbSection.Element);
+
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
@@ -140,6 +146,7 @@ internal static partial class SettingsDialog
         AttachSmoothDim(dialog, onDimChanged);
 
         cacheSection.Start(dispatcher);
+        thumbSection.RefreshStats();
         ContentDialogResult result;
         try
         {
@@ -172,7 +179,7 @@ internal static partial class SettingsDialog
         browse.PanelGlassBrightness = panelBrightnessSlider.Value / 100.0;
         browse.Normalize();
         var background = (BackgroundMode)Math.Clamp(backgroundBox.SelectedIndex, 0, 3);
-        return new SettingsResult(cacheSection.Commit(), browse, background);
+        return new SettingsResult(cacheSection.Commit(), browse, background, thumbSection.Commit());
     }
 
     /// <summary>
@@ -357,5 +364,147 @@ internal static partial class SettingsDialog
             value is double d ? string.Create(CultureInfo.InvariantCulture, $"{Math.Round(d):0}%") : value;
 
         public object ConvertBack(object value, Type targetType, object parameter, string language) => value;
+    }
+
+    /// <summary>
+    /// Phase 6 (decision Q23): switch, folder (browse / default), size and age limits, live
+    /// usage and "clear now" of the on-disk thumbnail cache.
+    /// </summary>
+    private sealed class ThumbnailCacheSection
+    {
+        private readonly ThumbnailCacheSettings _settings;
+        private readonly nint _owner;
+        private readonly ToggleSwitch _enabled;
+        private readonly TextBlock _path = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Opacity = 0.85 };
+        private readonly NumberBox _size;
+        private readonly NumberBox _age;
+        private readonly TextBlock _usage = new() { Opacity = 0.85 };
+        private readonly Button _clear = new() { Content = "手动清理缓存" };
+        private int _statsRequest;
+
+        public ThumbnailCacheSection(ThumbnailCacheSettings current, nint owner)
+        {
+            _settings = current.Clone();
+            _settings.Normalize();
+            _owner = owner;
+            _enabled = new ToggleSwitch
+            {
+                Header = "本地磁盘缩略图缓存",
+                OnContent = "开启：再次打开同一文件夹时缩略图秒出",
+                OffContent = "关闭：只使用内存缓存",
+                IsOn = _settings.DiskCacheEnabled,
+            };
+            _size = new NumberBox
+            {
+                Header = "缓存大小上限（MB）",
+                Minimum = ThumbnailCacheSettings.MinMaxSizeMB,
+                Maximum = ThumbnailCacheSettings.MaxMaxSizeMB,
+                Value = _settings.MaxSizeMB,
+                SmallChange = 64,
+                LargeChange = 512,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+                MaxWidth = 280,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            _age = new NumberBox
+            {
+                Header = "保存时间上限（天，0 为不限）",
+                Minimum = 0,
+                Maximum = ThumbnailCacheSettings.MaxMaxAgeDays,
+                Value = _settings.MaxAgeDays,
+                SmallChange = 1,
+                LargeChange = 30,
+                SpinButtonPlacementMode = NumberBoxSpinButtonPlacementMode.Inline,
+                MaxWidth = 280,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            var browse = new Button { Content = "浏览…" };
+            var reset = new Button { Content = "恢复默认" };
+            browse.Click += (_, _) =>
+            {
+                string? picked = NativeGallery.PickFolder(_owner, "选择缩略图缓存文件夹", _settings.EffectiveDirectory);
+                if (!string.IsNullOrEmpty(picked))
+                {
+                    _settings.CacheDirectory = picked;
+                    UpdatePath();
+                }
+            };
+            reset.Click += (_, _) =>
+            {
+                _settings.CacheDirectory = string.Empty;
+                UpdatePath();
+            };
+            _clear.Click += async (_, _) =>
+            {
+                _clear.IsEnabled = false;
+                _usage.Text = "正在清理…";
+                bool ok = await Task.Run(NativeGallery.ClearThumbnailCache);
+                _clear.IsEnabled = true;
+                RefreshStats(ok ? null : "清理未完全成功（部分文件可能正被占用）");
+            };
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+            buttons.Children.Add(browse);
+            buttons.Children.Add(reset);
+            var usageRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            usageRow.Children.Add(_clear);
+            _usage.VerticalAlignment = VerticalAlignment.Center;
+            usageRow.Children.Add(_usage);
+
+            var element = new StackPanel { Spacing = 10 };
+            element.Children.Add(_enabled);
+            element.Children.Add(new TextBlock { Text = "缓存位置", Opacity = 0.85 });
+            element.Children.Add(_path);
+            element.Children.Add(buttons);
+            element.Children.Add(_size);
+            element.Children.Add(_age);
+            element.Children.Add(usageRow);
+            element.Children.Add(new TextBlock
+            {
+                Text = "SD 卡、U 盘、光盘与网络位置上的照片只使用内存缓存，绝不写入磁盘缓存，也绝不向照片所在目录写入任何文件。",
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.7,
+                FontSize = 12,
+            });
+            Element = element;
+            UpdatePath();
+        }
+
+        public FrameworkElement Element { get; }
+
+        private void UpdatePath()
+        {
+            _path.Text = string.IsNullOrWhiteSpace(_settings.CacheDirectory)
+                ? $"{ThumbnailCacheSettings.DefaultDirectory}（默认）"
+                : _settings.CacheDirectory;
+        }
+
+        /// <summary>Usage of the cache in force (reads the folder index off the UI thread).</summary>
+        public async void RefreshStats(string? prefix = null)
+        {
+            int request = ++_statsRequest;
+            (ulong bytes, uint entries) = await Task.Run(NativeGallery.ThumbnailCacheStats);
+            if (request != _statsRequest)
+            {
+                return;
+            }
+            string usage = string.Create(CultureInfo.CurrentCulture,
+                $"当前占用：{bytes / (1024.0 * 1024.0):0.0} MB · {entries} 条");
+            _usage.Text = prefix is null ? usage : $"{prefix} {usage}";
+        }
+
+        public ThumbnailCacheSettings Commit()
+        {
+            _settings.DiskCacheEnabled = _enabled.IsOn;
+            if (!double.IsNaN(_size.Value))
+            {
+                _settings.MaxSizeMB = (int)Math.Round(_size.Value);
+            }
+            if (!double.IsNaN(_age.Value))
+            {
+                _settings.MaxAgeDays = (int)Math.Round(_age.Value);
+            }
+            _settings.Normalize();
+            return _settings;
+        }
     }
 }

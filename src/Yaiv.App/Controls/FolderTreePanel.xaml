@@ -2,7 +2,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Phase 4 (decision Q11): left folder-only tree. Morphs nonlinearly from/to the top-left
      circular tree button with D3D11 GPU frosted glass, auto-hides 3s after pointer leaves,
-     and supports browser-style middle-mouse autoscroll (click-toggle & hold-drag). -->
+     and supports browser-style middle-mouse autoscroll (click-toggle & hold-drag).
+     Phase 6 (decision Q18): also hosted docked (permanent left column of the gallery, resizable),
+     with a pinned "常用文件夹" section on top (pinned folders expand downwards only, never show
+     their parents) and every folder row accepting photos dragged out of the grid. -->
 <UserControl
     x:Class="Yaiv.App.Controls.FolderTreePanel"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -41,6 +44,7 @@
                             <RadioMenuFlyoutItem x:Name="SortByName" GroupName="YaivSortKey" Text="名称（自然排序）" Click="SortItem_Click" />
                             <RadioMenuFlyoutItem x:Name="SortByTime" GroupName="YaivSortKey" Text="修改时间" Click="SortItem_Click" />
                             <RadioMenuFlyoutItem x:Name="SortBySize" GroupName="YaivSortKey" Text="文件大小" Click="SortItem_Click" />
+                            <RadioMenuFlyoutItem x:Name="SortByFormat" GroupName="YaivSortKey" Text="文件格式" Click="SortItem_Click" />
                             <MenuFlyoutSeparator />
                             <RadioMenuFlyoutItem x:Name="SortAscending" GroupName="YaivSortDir" Text="升序" Click="SortItem_Click" />
                             <RadioMenuFlyoutItem x:Name="SortDescending" GroupName="YaivSortDir" Text="降序" Click="SortItem_Click" />
@@ -62,6 +66,7 @@
                       Padding="4,0,4,8"
                       IsItemClickEnabled="True"
                       ItemClick="FolderList_ItemClick"
+                      RightTapped="FolderList_RightTapped"
                       SelectionMode="Single"
                       ScrollViewer.HorizontalScrollMode="Disabled"
                       ScrollViewer.HorizontalScrollBarVisibility="Disabled">
@@ -77,41 +82,64 @@
                 </ListView.ItemContainerStyle>
                 <ListView.ItemTemplate>
                     <DataTemplate x:DataType="local:FolderRow">
-                        <Grid Height="30" Margin="{x:Bind IndentMargin}" ColumnSpacing="4">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="22" />
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <Button Width="22"
-                                    Height="22"
-                                    Padding="0"
-                                    VerticalAlignment="Center"
-                                    Background="Transparent"
-                                    BorderThickness="0"
-                                    Click="Chevron_Click"
-                                    IsTabStop="False"
-                                    Opacity="{x:Bind ChevronOpacity, Mode=OneWay}"
-                                    IsHitTestVisible="{x:Bind CanExpand, Mode=OneWay}"
-                                    AutomationProperties.Name="展开或折叠">
-                                <FontIcon FontSize="9"
-                                          Glyph="&#xE76C;"
-                                          CenterPoint="4.5,4.5,0"
-                                          Rotation="{x:Bind ChevronRotation, Mode=OneWay}">
-                                    <FontIcon.RotationTransition>
-                                        <ScalarTransition Duration="0:0:0.16" />
-                                    </FontIcon.RotationTransition>
-                                </FontIcon>
-                            </Button>
-                            <FontIcon Grid.Column="1"
-                                      FontSize="15"
-                                      Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                      Glyph="{x:Bind IconGlyph}" />
-                            <TextBlock Grid.Column="2"
+                        <!-- Phase 6: every folder row is a drop target for photos dragged out of the
+                             gallery; section headers ("常用文件夹" / "此电脑") reuse the same template. -->
+                        <Grid Height="30"
+                              Background="Transparent"
+                              AllowDrop="{x:Bind IsDropTarget}"
+                              DragOver="Row_DragOver"
+                              DragLeave="Row_DragLeave"
+                              Drop="Row_Drop">
+                            <Border Margin="-4,1,-8,1"
+                                    CornerRadius="4"
+                                    Background="{ThemeResource AccentFillColorSelectedTextBackgroundBrush}"
+                                    BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    IsHitTestVisible="False"
+                                    Opacity="{x:Bind DropHighlightOpacity, Mode=OneWay}" />
+                            <TextBlock Margin="4,8,0,0"
                                        VerticalAlignment="Center"
+                                       FontSize="12"
+                                       FontWeight="SemiBold"
+                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                        Text="{x:Bind Name}"
-                                       TextTrimming="CharacterEllipsis"
-                                       ToolTipService.ToolTip="{x:Bind Path}" />
+                                       Visibility="{x:Bind HeaderVisibility}" />
+                            <Grid Margin="{x:Bind IndentMargin}" ColumnSpacing="4" Visibility="{x:Bind ContentVisibility}">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="22" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Width="22"
+                                        Height="22"
+                                        Padding="0"
+                                        VerticalAlignment="Center"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="Chevron_Click"
+                                        IsTabStop="False"
+                                        Opacity="{x:Bind ChevronOpacity, Mode=OneWay}"
+                                        IsHitTestVisible="{x:Bind CanExpand, Mode=OneWay}"
+                                        AutomationProperties.Name="展开或折叠">
+                                    <FontIcon FontSize="9"
+                                              Glyph="&#xE76C;"
+                                              CenterPoint="4.5,4.5,0"
+                                              Rotation="{x:Bind ChevronRotation, Mode=OneWay}">
+                                        <FontIcon.RotationTransition>
+                                            <ScalarTransition Duration="0:0:0.16" />
+                                        </FontIcon.RotationTransition>
+                                    </FontIcon>
+                                </Button>
+                                <FontIcon Grid.Column="1"
+                                          FontSize="15"
+                                          Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                          Glyph="{x:Bind IconGlyph}" />
+                                <TextBlock Grid.Column="2"
+                                           VerticalAlignment="Center"
+                                           Text="{x:Bind Name}"
+                                           TextTrimming="CharacterEllipsis"
+                                           ToolTipService.ToolTip="{x:Bind Path}" />
+                            </Grid>
                         </Grid>
                     </DataTemplate>
                 </ListView.ItemTemplate>

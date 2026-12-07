@@ -68,6 +68,8 @@ internal enum NativeImageFlags : uint
     MultiSize = 1u << 7,
     /// <summary>Phase 3B: astronomical FITS (Auto-STF / linear toggle).</summary>
     Fits = 1u << 8,
+    /// <summary>Phase 6: thumbnail served by the on-disk thumbnail cache.</summary>
+    ThumbCache = 1u << 9,
 }
 
 [Flags]
@@ -107,6 +109,8 @@ internal enum SortKey : int
     NaturalName = 0,
     ModifiedTime = 1,
     FileSize = 2,
+    /// <summary>Phase 6 (decision Q21): upper-case format badge, natural name inside a format.</summary>
+    Format = 3,
 }
 
 /// <summary>Phase 4: Dock magnification falloff, mirrors <c>yaiv_dock_falloff</c>.</summary>
@@ -511,6 +515,69 @@ internal struct NativeExportOptions
     public int Reserved;
 }
 
+// ---- Phase 6: thumbnail gallery / card-copy workflow -------------------------------------
+
+/// <summary>Phase 6: <c>yaiv_gallery_build</c> flags.</summary>
+[Flags]
+internal enum NativeGalleryFlags : uint
+{
+    None = 0,
+    CombineRawJpg = 1u << 0,
+    GroupByFormat = 1u << 1,
+}
+
+/// <summary>Mirror of <c>yaiv_gallery_entry</c> (40 bytes, Phase 6).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeGalleryEntry
+{
+    public uint StructSize;
+    public int PrimaryIndex;     // yaiv_list index (the RAW of a pair)
+    public int CompanionIndex;   // JPEG of a RAW+JPG pair, -1 otherwise
+    public int ThumbnailIndex;   // file the card is decoded from
+    public int GroupIndex;       // -1 without grouping
+    public int Reserved;
+    public ulong TotalSize;
+    public long MtimeUtcNs;
+}
+
+/// <summary>Mirror of <c>yaiv_gallery_group</c> (16 bytes, Phase 6).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeGalleryGroup
+{
+    public uint StructSize;
+    public int FirstEntry;
+    public int EntryCount;
+    public int Collapsed;
+}
+
+/// <summary>Mirror of <c>yaiv_rename_item</c> (40 bytes on x64, Phase 6).</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal unsafe struct NativeRenameItem
+{
+    public uint StructSize;
+    public int Reserved;
+    public byte* Utf8Path;
+    public byte* Utf8CompanionPath;      // null when not a pair
+    public long ModifiedLocalSeconds;    // local wall clock seconds since 1970-01-01, long.MinValue = unknown
+    public uint Width;
+    public uint Height;
+}
+
+/// <summary>Phase 6: <c>yaiv_rename_status</c>.</summary>
+internal enum NativeRenameStatus : int
+{
+    Ok = 0,
+    Unchanged = 1,
+    DuplicateInBatch = 2,
+    ExistsOnDisk = 3,
+    InvalidName = 4,
+}
+
+internal static unsafe partial class NativeMethods
+{
+    public const uint RenameReadMetadata = 1u << 0;
+}
+
 internal static unsafe partial class NativeMethods
 {
     public const string LibraryName = "Yaiv.Native";
@@ -809,6 +876,82 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_trim")]
     public static partial void EditTrim();
+
+    // ---- Phase 6: thumbnail gallery / card-copy workflow -----------------------------
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_get_item_meta")]
+    public static partial int ListGetItemMeta(nint list, int index, out ulong size, out long mtimeUtcNs);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_format_badge", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int FormatBadge(string utf8Path, byte* buffer, int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_build", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int GalleryBuild(nint list, NativeGalleryFlags flags, string? utf8CollapsedKeys, out nint gallery);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_destroy")]
+    public static partial void GalleryDestroy(nint gallery);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_entry_count")]
+    public static partial int GalleryEntryCount(nint gallery);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_group_count")]
+    public static partial int GalleryGroupCount(nint gallery);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_get_entries")]
+    public static partial int GalleryGetEntries(nint gallery, int first, NativeGalleryEntry* items, int count, uint entryStructSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_get_group")]
+    public static partial int GalleryGetGroup(nint gallery, int index, out NativeGalleryGroup group);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_get_badge")]
+    public static partial int GalleryGetBadge(nint gallery, int entryIndex, byte* buffer, int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_gallery_get_group_key")]
+    public static partial int GalleryGetGroupKey(nint gallery, int groupIndex, byte* buffer, int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_is_removable_drive", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int IsRemovableDrive(string utf8Path);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_thumb_cache_configure", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int ThumbCacheConfigure(int enabled, string? utf8Dir, ulong maxBytes, uint maxAgeDays);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_thumb_cache_get_directory")]
+    public static partial int ThumbCacheGetDirectory(byte* buffer, int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_thumb_cache_stats")]
+    public static partial int ThumbCacheStats(out ulong bytes, out uint entries);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_thumb_cache_clear")]
+    public static partial int ThumbCacheClear();
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_thumb_cache_prune")]
+    public static partial int ThumbCachePrune();
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_decode_thumbnail", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int DecodeThumbnail(string utf8Path, uint maxEdge, int useDiskCache, int* cancelFlag, out nint image);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_pick_folder", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int PickFolder(nint ownerHwnd, string? utf8Title, string? utf8InitialDir, byte* buffer,
+                                         int bufferSize, out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_create")]
+    public static partial int BatchRenameCreate(NativeRenameItem* items, int count, uint flags, int* cancelFlag, out nint session);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_destroy")]
+    public static partial void BatchRenameDestroy(nint session);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_plan", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int BatchRenamePlan(nint session, string utf8Template, out int okCount, out int conflictCount,
+                                              out int errorOffset);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_get_status")]
+    public static partial int BatchRenameGetStatus(nint session, int index, out NativeRenameStatus status);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_get_new_name")]
+    public static partial int BatchRenameGetNewName(nint session, int index, int companion, byte* buffer, int bufferSize,
+                                                    out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_execute")]
+    public static partial int BatchRenameExecute(nint session, out int renamedFiles);
 
     // ---- helpers -------------------------------------------------------
     public static string StatusMessage(int status) =>

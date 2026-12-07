@@ -1,0 +1,1603 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Globalization;
+using Microsoft.UI.Input;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Foundation;
+using Windows.Storage;
+using Windows.System;
+using Yaiv.App.Imaging;
+using Yaiv.App.Interop;
+using Yaiv.App.Settings;
+using SortKey = Yaiv.App.Interop.SortKey;
+
+namespace Yaiv.App.Controls;
+
+/// <summary>Toolbar / keyboard actions forwarded to the main window.</summary>
+internal enum GalleryAction
+{
+    CopyTo,
+    MoveTo,
+    Rename,
+    Delete,
+}
+
+internal sealed record GalleryContextMenuArgs(UIElement Target, Point Position, int EntryIndex);
+
+/// <summary>
+/// Phase 6: photos dragged out of the grid. Drop targets inside the app (the folder tree)
+/// recognise the drag by <see cref="FormatId"/> and read the paths from here; the same drag
+/// also offers real StorageItems, so dropping onto Explorer works too.
+/// </summary>
+internal static class GalleryDragContext
+{
+    public const string FormatId = "Yaiv.GalleryDrag";
+
+    private static IReadOnlyList<string> _paths = Array.Empty<string>();
+
+    public static bool IsActive { get; private set; }
+
+    public static IReadOnlyList<string> Paths => _paths;
+
+    /// <summary>Card groups (pair files together) for transfers that keep pairs together.</summary>
+    public static IReadOnlyList<IReadOnlyList<string>> Groups { get; private set; } = Array.Empty<IReadOnlyList<string>>();
+
+    public static void Begin(IReadOnlyList<IReadOnlyList<string>> groups)
+    {
+        Groups = groups;
+        _paths = groups.SelectMany(g => g).ToArray();
+        IsActive = true;
+    }
+
+    public static void End()
+    {
+        IsActive = false;
+    }
+
+    public static bool Matches(DataPackageView view) => IsActive && view.Contains(FormatId);
+}
+
+/// <summary>
+/// Phase 6 (decisions Q19 / Q21 / Q22): virtualised thumbnail grid of one folder.
+/// <list type="bullet">
+/// <item>Self-virtualised square grid on a Canvas: only the cards of the visible rows + one
+/// screen above and below exist; they are recycled while scrolling, so thousands of photos
+/// scroll smoothly. Pointer input is resolved mathematically from the layout (cards are not
+/// hit-testable), which also powers the rubber band and the transition rectangles.</item>
+/// <item>Pictures keep their aspect ratio (Stretch=Uniform, never cropped), every card shows
+/// its format badge and file name; format groups have a rotating chevron, a count and a
+/// "select group" link and collapse / expand independently.</item>
+/// <item>Selection: click, Ctrl+click, Shift+click, Ctrl+A, Esc, arrows (Shift extends),
+/// rubber band with edge auto-scroll, hover check boxes that add / remove without clearing.</item>
+/// <item>Ctrl + wheel and the status-bar slider resize the cards (100 - 320 px).</item>
+/// </list>
+/// Windows-only UI: statically written, to be compiled and verified on Windows 11.
+/// </summary>
+public sealed partial class ThumbnailGalleryView : UserControl
+{
+    private const double CardPad = 6.0;
+    private const double NameHeight = 24.0;
+    private const double Gap = 8.0;
+    private const double SideMargin = 12.0;
+    private const double TopMargin = 6.0;
+    private const double BottomMargin = 16.0;
+    private const double HeaderHeight = 36.0;
+    private const double GroupGap = 10.0;
+    private const double SelectGroupWidth = 96.0;
+    private const double DragThreshold = 6.0;
+    private const double CheckBoxSize = 26.0;
+    private const double AutoScrollEdge = 28.0;
+
+    private readonly Dictionary<int, GalleryCard> _cards = new();
+    private readonly Stack<GalleryCard> _cardPool = new();
+    private readonly Dictionary<int, GroupHeaderView> _headers = new();
+    private readonly Stack<GroupHeaderView> _headerPool = new();
+    private readonly HashSet<int> _selected = new();
+    private readonly List<LayoutRow> _rows = new();
+    private readonly Dictionary<string, int> _thumbIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<int> _visibleOrder = new();
+
+    private GallerySnapshot _snapshot = GallerySnapshot.Empty;
+    private GalleryThumbnailService? _thumbs;
+    private int[] _entryRow = Array.Empty<int>();
+    private int[] _entryCol = Array.Empty<int>();
+    private int[] _visiblePos = Array.Empty<int>();
+    private int _columns = 1;
+    private double _cellWidth;
+    private double _tile = GallerySettings.DefaultTileSize;
+    private double _layoutWidth;
+    private int _anchor = -1;
+    private int _focus = -1;
+    private int _hover = -1;
+    private bool _suppressToolbar;
+
+    // pointer gesture state
+    private enum PressKind { None, Card, CheckBox, Empty }
+    private PressKind _press;
+    private Point _pressPoint;
+    private int _pressIndex = -1;
+    private bool _pressCtrl;
+    private bool _pressShift;
+    private bool _dragStarted;
+    private bool _rubberActive;
+    private HashSet<int>? _rubberBase;
+    private Point _lastViewportPoint;
+    private bool _autoScrollHooked;
+    private TimeSpan _autoScrollLastTick;
+
+    private readonly record struct LayoutRow(double Top, double Height, bool IsHeader, int GroupIndex, int FirstEntry, int Count);
+
+    public ThumbnailGalleryView()
+    {
+        InitializeComponent();
+        _suppressToolbar = true;
+        SortBox.SelectedIndex = 0;
+        GroupBox.SelectedIndex = 0;
+        SizeSlider.Value = _tile;
+        _suppressToolbar = false;
+
+        Scroller.ViewChanged += (_, _) => UpdateRealized();
+        Scroller.SizeChanged += (_, _) => Relayout(keepAnchor: true);
+
+        ItemsCanvas.PointerPressed += OnCanvasPointerPressed;
+        ItemsCanvas.PointerMoved += OnCanvasPointerMoved;
+        ItemsCanvas.PointerReleased += OnCanvasPointerReleased;
+        ItemsCanvas.PointerCaptureLost += (_, _) => EndGesture();
+        ItemsCanvas.PointerExited += (_, _) =>
+        {
+            if (_press == PressKind.None)
+            {
+                SetHover(-1);
+            }
+        };
+        ItemsCanvas.DoubleTapped += OnCanvasDoubleTapped;
+        ItemsCanvas.RightTapped += OnCanvasRightTapped;
+        ItemsCanvas.DragStarting += OnCanvasDragStarting;
+        ItemsCanvas.DropCompleted += (_, _) => GalleryDragContext.End();
+        // Ctrl + wheel resizes the cards instead of scrolling (handled before the ScrollViewer).
+        ItemsCanvas.PointerWheelChanged += OnCanvasPointerWheelChanged;
+        Unloaded += (_, _) => UnhookAutoScroll();
+    }
+
+    // ------------------------------------------------------------------ events
+
+    internal event EventHandler<GalleryEntry>? OpenRequested;
+
+    internal event EventHandler<GalleryContextMenuArgs>? ContextMenuRequested;
+
+    internal event EventHandler<GalleryAction>? ActionRequested;
+
+    internal event EventHandler<(SortKey Key, bool Descending)>? SortChanged;
+
+    internal event EventHandler<bool>? GroupingChanged;
+
+    internal event EventHandler<bool>? CombineChanged;
+
+    internal event EventHandler<double>? TileSizeChanged;
+
+    internal event EventHandler<(string Key, bool Collapsed)>? GroupCollapsedChanged;
+
+    internal event EventHandler? SelectionChanged;
+
+    // ------------------------------------------------------------------ public surface
+
+    internal GallerySnapshot Snapshot => _snapshot;
+
+    internal int SelectedCount => _selected.Count;
+
+    internal int FocusedIndex => _focus;
+
+    /// <summary>Selected cards in display order.</summary>
+    internal IReadOnlyList<GalleryEntry> SelectedEntries =>
+        _selected.OrderBy(i => i).Where(i => i < _snapshot.Entries.Count).Select(i => _snapshot.Entries[i]).ToList();
+
+    internal void SetToolbarState(SortKey key, bool descending, bool groupByFormat, bool combine, double tileSize)
+    {
+        _suppressToolbar = true;
+        SortBox.SelectedIndex = key switch
+        {
+            SortKey.ModifiedTime => 1,
+            SortKey.FileSize => 2,
+            SortKey.Format => 3,
+            _ => 0,
+        };
+        SortDirectionIcon.Glyph = descending ? "\uE74B" : "\uE74A";
+        ToolTipService.SetToolTip(SortDirectionButton, descending ? "降序（点击切换为升序）" : "升序（点击切换为降序）");
+        _sortDescending = descending;
+        GroupBox.SelectedIndex = groupByFormat ? 1 : 0;
+        CombineToggle.IsChecked = combine;
+        _tile = Math.Clamp(tileSize, GallerySettings.MinTileSize, GallerySettings.MaxTileSize);
+        SizeSlider.Value = _tile;
+        _suppressToolbar = false;
+    }
+
+    private bool _sortDescending;
+
+    /// <summary>
+    /// Shows a new card model. The selection is carried over by file path (re-sort, regroup,
+    /// rename, files moved away); <paramref name="focusPath"/> (optional) gets the focus.
+    /// </summary>
+    internal void SetData(GallerySnapshot snapshot, GalleryThumbnailService thumbs, string? focusPath = null,
+                          bool resetScroll = false)
+    {
+        HashSet<string>? keep = null;
+        if (_selected.Count > 0)
+        {
+            keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (int i in _selected)
+            {
+                if (i < _snapshot.Entries.Count)
+                {
+                    keep.Add(_snapshot.Entries[i].PrimaryPath);
+                }
+            }
+        }
+        string? oldFocus = _focus >= 0 && _focus < _snapshot.Entries.Count ? _snapshot.Entries[_focus].PrimaryPath : null;
+
+        if (!ReferenceEquals(_thumbs, thumbs))
+        {
+            if (_thumbs is not null)
+            {
+                _thumbs.ThumbnailReady -= OnThumbnailReady;
+            }
+            _thumbs = thumbs;
+            _thumbs.ThumbnailReady += OnThumbnailReady;
+        }
+        _snapshot = snapshot;
+        _selected.Clear();
+        _thumbIndex.Clear();
+        _anchor = _focus = _hover = -1;
+        for (int i = 0; i < snapshot.Entries.Count; i++)
+        {
+            GalleryEntry e = snapshot.Entries[i];
+            _thumbIndex[e.ThumbnailPath] = i;
+            if (keep is not null && keep.Contains(e.PrimaryPath))
+            {
+                _selected.Add(i);
+            }
+        }
+        string? wantedFocus = focusPath ?? oldFocus;
+        if (wantedFocus is not null)
+        {
+            _focus = IndexOfPath(wantedFocus);
+            _anchor = _focus;
+        }
+        RecycleAll();
+        EmptyText.Visibility = snapshot.Entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (resetScroll)
+        {
+            Scroller.ChangeView(null, 0, null, disableAnimation: true);
+        }
+        Relayout(keepAnchor: false);
+        UpdateStatusTexts();
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Card index of a file (the primary or the companion of a pair), -1 if absent.</summary>
+    internal int IndexOfPath(string path)
+    {
+        IReadOnlyList<GalleryEntry> entries = _snapshot.Entries;
+        for (int i = 0; i < entries.Count; i++)
+        {
+            if (entries[i].Contains(path))
+            {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /// <summary>Focuses (and optionally selects only) a card, expanding its group and scrolling it into view.</summary>
+    internal void FocusEntry(int index, bool select, bool center)
+    {
+        if (index < 0 || index >= _snapshot.Entries.Count)
+        {
+            return;
+        }
+        EnsureGroupExpanded(index);
+        if (_rows.Count == 0 || _layoutWidth <= 0)
+        {
+            Relayout(keepAnchor: false);  // just made visible: lay out before scrolling
+        }
+        _focus = index;
+        _anchor = index;
+        if (select)
+        {
+            _selected.Clear();
+            _selected.Add(index);
+            OnSelectionMutated();
+        }
+        ScrollIntoView(index, center);
+        RefreshCardStates();
+    }
+
+    internal void ScrollIntoView(int index, bool center)
+    {
+        if (index < 0 || index >= _entryRow.Length || _entryRow[index] < 0)
+        {
+            return;
+        }
+        LayoutRow row = _rows[_entryRow[index]];
+        double viewport = Scroller.ViewportHeight;
+        double offset = Scroller.VerticalOffset;
+        double target = offset;
+        if (center)
+        {
+            target = row.Top + row.Height / 2 - viewport / 2;
+        }
+        else if (row.Top < offset)
+        {
+            target = row.Top - Gap;
+        }
+        else if (row.Top + row.Height > offset + viewport)
+        {
+            target = row.Top + row.Height - viewport + Gap;
+        }
+        target = Math.Clamp(target, 0, Math.Max(0, ItemsCanvas.Height - viewport));
+        if (Math.Abs(target - offset) > 0.5)
+        {
+            Scroller.ChangeView(null, target, null, disableAnimation: true);
+        }
+        UpdateRealized();
+    }
+
+    /// <summary>
+    /// Screen rectangle (relative to <paramref name="relativeTo"/>) of the picture inside a card,
+    /// for the gallery ↔ viewer transition. False when the card is not laid out / not on screen.
+    /// </summary>
+    internal bool TryGetCardImageRect(int index, UIElement relativeTo, out Rect rect, out WriteableBitmap? bitmap)
+    {
+        rect = default;
+        bitmap = null;
+        if (index < 0 || index >= _entryRow.Length || _entryRow[index] < 0)
+        {
+            return false;
+        }
+        Rect tile = TileRect(index);
+        double top = Scroller.VerticalOffset;
+        if (tile.Bottom < top || tile.Top > top + Scroller.ViewportHeight)
+        {
+            return false;
+        }
+        GalleryEntry entry = _snapshot.Entries[index];
+        bitmap = _thumbs?.TryGet(entry.ThumbnailPath);
+        Rect picture = tile;
+        if (bitmap is not null && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0)
+        {
+            double s = Math.Min(tile.Width / bitmap.PixelWidth, tile.Height / bitmap.PixelHeight);
+            double w = bitmap.PixelWidth * s;
+            double h = bitmap.PixelHeight * s;
+            picture = new Rect(tile.X + (tile.Width - w) / 2, tile.Y + (tile.Height - h) / 2, w, h);
+        }
+        try
+        {
+            GeneralTransform t = ItemsCanvas.TransformToVisual(relativeTo);
+            rect = t.TransformBounds(picture);
+            return rect.Width > 0 && rect.Height > 0;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Main window forwards keys here while the grid is shown. True when handled.</summary>
+    internal bool HandleKeyDown(VirtualKey key, bool ctrl, bool shift)
+    {
+        int count = _snapshot.Entries.Count;
+        switch (key)
+        {
+            case VirtualKey.A when ctrl:
+                SelectAllVisible();
+                return true;
+            case VirtualKey.Escape:
+                if (_selected.Count == 0)
+                {
+                    return false;
+                }
+                _selected.Clear();
+                OnSelectionMutated();
+                return true;
+            case VirtualKey.Enter:
+                if (_focus >= 0 && _focus < count)
+                {
+                    OpenRequested?.Invoke(this, _snapshot.Entries[_focus]);
+                }
+                else if (_selected.Count > 0)
+                {
+                    OpenRequested?.Invoke(this, _snapshot.Entries[_selected.Min()]);
+                }
+                return true;
+            case VirtualKey.Delete:
+                if (_selected.Count > 0)
+                {
+                    ActionRequested?.Invoke(this, GalleryAction.Delete);
+                }
+                return true;
+            case VirtualKey.F2:
+                if (_selected.Count > 0)
+                {
+                    ActionRequested?.Invoke(this, GalleryAction.Rename);
+                }
+                return true;
+            case VirtualKey.Space:
+                if (_focus >= 0)
+                {
+                    Toggle(_focus);
+                    _anchor = _focus;
+                }
+                return true;
+            case VirtualKey.Left:
+                MoveFocus(VisibleStep(-1), ctrl, shift);
+                return true;
+            case VirtualKey.Right:
+                MoveFocus(VisibleStep(+1), ctrl, shift);
+                return true;
+            case VirtualKey.Up:
+                MoveFocus(VerticalStep(-1, 1), ctrl, shift);
+                return true;
+            case VirtualKey.Down:
+                MoveFocus(VerticalStep(+1, 1), ctrl, shift);
+                return true;
+            case VirtualKey.PageUp:
+                MoveFocus(VerticalStep(-1, RowsPerPage()), ctrl, shift);
+                return true;
+            case VirtualKey.PageDown:
+                MoveFocus(VerticalStep(+1, RowsPerPage()), ctrl, shift);
+                return true;
+            case VirtualKey.Home:
+                MoveFocus(_visibleOrder.Count > 0 ? _visibleOrder[0] : -1, ctrl, shift);
+                return true;
+            case VirtualKey.End:
+                MoveFocus(_visibleOrder.Count > 0 ? _visibleOrder[^1] : -1, ctrl, shift);
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>Forgets the cards (gallery hidden / folder closed): releases the bitmaps of the recycled cards.</summary>
+    internal void Clear()
+    {
+        if (_thumbs is null)
+        {
+            return;
+        }
+        _thumbs.CancelAll();
+        SetData(GallerySnapshot.Empty, _thumbs, resetScroll: true);
+    }
+
+    // ------------------------------------------------------------------ toolbar
+
+    private void SortBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_suppressToolbar)
+        {
+            return;
+        }
+        SortChanged?.Invoke(this, (CurrentSortKey(), _sortDescending));
+    }
+
+    private SortKey CurrentSortKey() => SortBox.SelectedIndex switch
+    {
+        1 => SortKey.ModifiedTime,
+        2 => SortKey.FileSize,
+        3 => SortKey.Format,
+        _ => SortKey.NaturalName,
+    };
+
+    private void SortDirectionButton_Click(object sender, RoutedEventArgs e)
+    {
+        _sortDescending = !_sortDescending;
+        SortDirectionIcon.Glyph = _sortDescending ? "\uE74B" : "\uE74A";
+        SortChanged?.Invoke(this, (CurrentSortKey(), _sortDescending));
+    }
+
+    private void GroupBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppressToolbar)
+        {
+            GroupingChanged?.Invoke(this, GroupBox.SelectedIndex == 1);
+        }
+    }
+
+    private void CombineToggle_Click(object sender, RoutedEventArgs e) =>
+        CombineChanged?.Invoke(this, CombineToggle.IsChecked == true);
+
+    private void CopyToButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.CopyTo);
+
+    private void MoveToButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.MoveTo);
+
+    private void RenameButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.Rename);
+
+    private void DeleteButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.Delete);
+
+    private void SizeSlider_ValueChanged(object sender, Microsoft.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+    {
+        if (_suppressToolbar)
+        {
+            return;
+        }
+        ApplyTileSize(e.NewValue, raise: true);
+    }
+
+    private void ApplyTileSize(double size, bool raise)
+    {
+        size = Math.Round(Math.Clamp(size, GallerySettings.MinTileSize, GallerySettings.MaxTileSize));
+        if (Math.Abs(size - _tile) < 0.5)
+        {
+            return;
+        }
+        _tile = size;
+        if (Math.Abs(SizeSlider.Value - size) > 0.5)
+        {
+            _suppressToolbar = true;
+            SizeSlider.Value = size;
+            _suppressToolbar = false;
+        }
+        foreach (GalleryCard card in _cards.Values)
+        {
+            card.ApplySize(_tile, CardPad, NameHeight);
+        }
+        Relayout(keepAnchor: true);
+        if (raise)
+        {
+            TileSizeChanged?.Invoke(this, _tile);
+        }
+    }
+
+    // ------------------------------------------------------------------ layout
+
+    private double CardWidth => _tile + CardPad * 2;
+
+    private double CardHeight => _tile + CardPad * 2 + NameHeight;
+
+    private void Relayout(bool keepAnchor)
+    {
+        double width = Scroller.ViewportWidth > 0 ? Scroller.ViewportWidth : Scroller.ActualWidth;
+        if (width <= 0)
+        {
+            return;
+        }
+        // Keep the first visible card at the same place across resizes / zooms.
+        int anchorEntry = -1;
+        double anchorDelta = 0;
+        if (keepAnchor && _rows.Count > 0)
+        {
+            double top = Scroller.VerticalOffset;
+            int r = FirstRowAtOrBelow(top);
+            for (; r >= 0 && r < _rows.Count; r++)
+            {
+                if (!_rows[r].IsHeader && _rows[r].Count > 0)
+                {
+                    anchorEntry = _rows[r].FirstEntry;
+                    anchorDelta = _rows[r].Top - top;
+                    break;
+                }
+            }
+        }
+
+        _layoutWidth = width;
+        double available = Math.Max(1, width - SideMargin * 2);
+        _columns = Math.Max(1, (int)Math.Floor((available + Gap) / (CardWidth + Gap)));
+        _cellWidth = (available - (_columns - 1) * Gap) / _columns;
+
+        int count = _snapshot.Entries.Count;
+        if (_entryRow.Length != count)
+        {
+            _entryRow = new int[count];
+            _entryCol = new int[count];
+            _visiblePos = new int[count];
+        }
+        Array.Fill(_entryRow, -1);
+        Array.Fill(_visiblePos, -1);
+        _rows.Clear();
+        _visibleOrder.Clear();
+
+        double y = TopMargin;
+        if (_snapshot.Groups.Count == 0)
+        {
+            y = AddEntryRows(y, 0, count, -1);
+        }
+        else
+        {
+            foreach (GalleryGroup group in _snapshot.Groups)
+            {
+                _rows.Add(new LayoutRow(y, HeaderHeight, true, group.GroupIndex, group.FirstEntry, group.Count));
+                y += HeaderHeight + 4;
+                if (!group.Collapsed)
+                {
+                    y = AddEntryRows(y, group.FirstEntry, group.Count, group.GroupIndex);
+                }
+                y += GroupGap;
+            }
+        }
+        ItemsCanvas.Width = width;
+        ItemsCanvas.Height = Math.Max(y + BottomMargin, 1);
+
+        foreach ((int index, GalleryCard card) in _cards)
+        {
+            if (_entryRow[index] >= 0)
+            {
+                PositionCard(card, index);
+            }
+        }
+        foreach ((int rowIndex, GroupHeaderView header) in _headers.ToList())
+        {
+            _headers.Remove(rowIndex);
+            header.Recycle();
+            _headerPool.Push(header);
+        }
+
+        if (anchorEntry >= 0 && anchorEntry < count && _entryRow[anchorEntry] >= 0)
+        {
+            double target = Math.Max(0, _rows[_entryRow[anchorEntry]].Top - anchorDelta);
+            Scroller.ChangeView(null, target, null, disableAnimation: true);
+        }
+        UpdateRealized();
+    }
+
+    private double AddEntryRows(double y, int first, int count, int groupIndex)
+    {
+        for (int k = 0; k < count; k += _columns)
+        {
+            int inRow = Math.Min(_columns, count - k);
+            int rowIndex = _rows.Count;
+            _rows.Add(new LayoutRow(y, CardHeight, false, groupIndex, first + k, inRow));
+            for (int c = 0; c < inRow; c++)
+            {
+                int entry = first + k + c;
+                if (entry < _entryRow.Length)
+                {
+                    _entryRow[entry] = rowIndex;
+                    _entryCol[entry] = c;
+                    _visiblePos[entry] = _visibleOrder.Count;
+                    _visibleOrder.Add(entry);
+                }
+            }
+            y += CardHeight + Gap;
+        }
+        return y;
+    }
+
+    private Rect CardRect(int index)
+    {
+        LayoutRow row = _rows[_entryRow[index]];
+        double left = SideMargin + _entryCol[index] * (_cellWidth + Gap) + (_cellWidth - CardWidth) / 2;
+        return new Rect(left, row.Top, CardWidth, CardHeight);
+    }
+
+    private Rect TileRect(int index)
+    {
+        Rect card = CardRect(index);
+        return new Rect(card.X + CardPad, card.Y + CardPad, _tile, _tile);
+    }
+
+    private int FirstRowAtOrBelow(double y)
+    {
+        int lo = 0;
+        int hi = _rows.Count - 1;
+        int found = _rows.Count;
+        while (lo <= hi)
+        {
+            int mid = (lo + hi) / 2;
+            if (_rows[mid].Top + _rows[mid].Height >= y)
+            {
+                found = mid;
+                hi = mid - 1;
+            }
+            else
+            {
+                lo = mid + 1;
+            }
+        }
+        return found;
+    }
+
+    private void UpdateRealized()
+    {
+        if (_rows.Count == 0)
+        {
+            RecycleAll();
+            _thumbs?.SetWanted(Array.Empty<(string, int)>());
+            return;
+        }
+        double top = Scroller.VerticalOffset;
+        double viewport = Math.Max(Scroller.ViewportHeight, 1);
+        double from = top - viewport;
+        double to = top + viewport * 2;
+        double visibleCenter = top + viewport / 2;
+
+        var neededCards = new HashSet<int>();
+        var neededHeaders = new HashSet<int>();
+        var wanted = new List<(string Path, int Priority)>();
+        for (int r = FirstRowAtOrBelow(Math.Max(0, from)); r < _rows.Count && _rows[r].Top < to; r++)
+        {
+            LayoutRow row = _rows[r];
+            if (row.IsHeader)
+            {
+                neededHeaders.Add(r);
+                continue;
+            }
+            bool visible = row.Top + row.Height >= top && row.Top <= top + viewport;
+            int distance = (int)Math.Min(100000, Math.Abs(row.Top + row.Height / 2 - visibleCenter));
+            for (int c = 0; c < row.Count; c++)
+            {
+                int entry = row.FirstEntry + c;
+                neededCards.Add(entry);
+                // Visible rows first (by distance to the centre), then the buffer screens.
+                wanted.Add((_snapshot.Entries[entry].ThumbnailPath, (visible ? 0 : 1_000_000) + distance * 16 + c));
+            }
+        }
+
+        foreach (int entry in _cards.Keys.Where(k => !neededCards.Contains(k)).ToList())
+        {
+            GalleryCard card = _cards[entry];
+            _cards.Remove(entry);
+            card.Recycle();
+            _cardPool.Push(card);
+        }
+        foreach (int rowIndex in _headers.Keys.Where(k => !neededHeaders.Contains(k)).ToList())
+        {
+            GroupHeaderView header = _headers[rowIndex];
+            _headers.Remove(rowIndex);
+            header.Recycle();
+            _headerPool.Push(header);
+        }
+        bool anySelected = _selected.Count > 0;
+        foreach (int entry in neededCards)
+        {
+            if (!_cards.TryGetValue(entry, out GalleryCard? card))
+            {
+                card = _cardPool.Count > 0 ? _cardPool.Pop() : CreateCard();
+                _cards[entry] = card;
+                GalleryEntry e = _snapshot.Entries[entry];
+                card.Bind(e, _thumbs?.TryGet(e.ThumbnailPath), _thumbs?.HasFailed(e.ThumbnailPath) == true);
+                card.ApplySize(_tile, CardPad, NameHeight);
+                PositionCard(card, entry);
+            }
+            card.SetState(_selected.Contains(entry), entry == _hover, anySelected || entry == _hover, entry == _focus && FocusState != FocusState.Unfocused);
+        }
+        foreach (int rowIndex in neededHeaders)
+        {
+            if (!_headers.TryGetValue(rowIndex, out GroupHeaderView? header))
+            {
+                header = _headerPool.Count > 0 ? _headerPool.Pop() : CreateHeader();
+                _headers[rowIndex] = header;
+            }
+            LayoutRow row = _rows[rowIndex];
+            GalleryGroup group = _snapshot.Groups[GroupPosition(row.GroupIndex)];
+            header.Bind(group);
+            header.Root.Width = Math.Max(1, _layoutWidth - SideMargin * 2);
+            header.Root.Height = HeaderHeight;
+            Canvas.SetLeft(header.Root, SideMargin);
+            Canvas.SetTop(header.Root, row.Top);
+        }
+        _thumbs?.SetWanted(wanted);
+    }
+
+    private int GroupPosition(int groupIndex)
+    {
+        IReadOnlyList<GalleryGroup> groups = _snapshot.Groups;
+        for (int i = 0; i < groups.Count; i++)
+        {
+            if (groups[i].GroupIndex == groupIndex)
+            {
+                return i;
+            }
+        }
+        return 0;
+    }
+
+    private void PositionCard(GalleryCard card, int index)
+    {
+        Rect r = CardRect(index);
+        Canvas.SetLeft(card.Root, r.X);
+        Canvas.SetTop(card.Root, r.Y);
+    }
+
+    private GalleryCard CreateCard()
+    {
+        var template = (DataTemplate)Resources["CardTemplate"];
+        var card = new GalleryCard((Grid)template.LoadContent());
+        ItemsCanvas.Children.Add(card.Root);
+        return card;
+    }
+
+    private GroupHeaderView CreateHeader()
+    {
+        var template = (DataTemplate)Resources["HeaderTemplate"];
+        var header = new GroupHeaderView((Grid)template.LoadContent());
+        ItemsCanvas.Children.Add(header.Root);
+        return header;
+    }
+
+    private void RecycleAll()
+    {
+        foreach (GalleryCard card in _cards.Values)
+        {
+            card.Recycle();
+            _cardPool.Push(card);
+        }
+        _cards.Clear();
+        foreach (GroupHeaderView header in _headers.Values)
+        {
+            header.Recycle();
+            _headerPool.Push(header);
+        }
+        _headers.Clear();
+    }
+
+    private void OnThumbnailReady(string path)
+    {
+        if (!_thumbIndex.TryGetValue(path, out int index) || !_cards.TryGetValue(index, out GalleryCard? card))
+        {
+            return;
+        }
+        card.SetBitmap(_thumbs?.TryGet(path), _thumbs?.HasFailed(path) == true);
+    }
+
+    private void RefreshCardStates()
+    {
+        bool anySelected = _selected.Count > 0;
+        bool focused = FocusState != FocusState.Unfocused;
+        foreach ((int index, GalleryCard card) in _cards)
+        {
+            card.SetState(_selected.Contains(index), index == _hover, anySelected || index == _hover, index == _focus && focused);
+        }
+    }
+
+    // ------------------------------------------------------------------ hit testing
+
+    /// <summary>Card under a canvas point; <paramref name="onCheckBox"/> when on its top-left check box.</summary>
+    private int HitCard(Point p, out bool onCheckBox)
+    {
+        onCheckBox = false;
+        if (_rows.Count == 0)
+        {
+            return -1;
+        }
+        int r = FirstRowAtOrBelow(p.Y);
+        if (r >= _rows.Count)
+        {
+            return -1;
+        }
+        LayoutRow row = _rows[r];
+        if (row.IsHeader || p.Y < row.Top || p.Y > row.Top + row.Height)
+        {
+            return -1;
+        }
+        double x = p.X - SideMargin;
+        if (x < 0)
+        {
+            return -1;
+        }
+        int col = (int)(x / (_cellWidth + Gap));
+        if (col >= row.Count)
+        {
+            return -1;
+        }
+        int index = row.FirstEntry + col;
+        Rect card = CardRect(index);
+        if (p.X < card.X || p.X > card.X + card.Width || p.Y < card.Y || p.Y > card.Y + card.Height)
+        {
+            return -1;
+        }
+        onCheckBox = p.X - card.X <= CheckBoxSize + CardPad && p.Y - card.Y <= CheckBoxSize + CardPad;
+        return index;
+    }
+
+    private int HitHeader(Point p, out bool onSelectGroup)
+    {
+        onSelectGroup = false;
+        int r = FirstRowAtOrBelow(p.Y);
+        if (r >= _rows.Count || !_rows[r].IsHeader || p.Y < _rows[r].Top)
+        {
+            return -1;
+        }
+        if (p.X < SideMargin || p.X > _layoutWidth - SideMargin)
+        {
+            return -1;
+        }
+        onSelectGroup = p.X > _layoutWidth - SideMargin - SelectGroupWidth;
+        return r;
+    }
+
+    // ------------------------------------------------------------------ pointer input
+
+    private void OnCanvasPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        PointerPoint pt = e.GetCurrentPoint(ItemsCanvas);
+        Focus(FocusState.Pointer);
+        if (!pt.Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+        bool ctrl = (e.KeyModifiers & VirtualKeyModifiers.Control) != 0;
+        bool shift = (e.KeyModifiers & VirtualKeyModifiers.Shift) != 0;
+        Point p = pt.Position;
+
+        int header = HitHeader(p, out bool onSelectGroup);
+        if (header >= 0)
+        {
+            GalleryGroup group = _snapshot.Groups[GroupPosition(_rows[header].GroupIndex)];
+            if (onSelectGroup)
+            {
+                SelectGroup(group, additive: ctrl);
+            }
+            else
+            {
+                SetGroupCollapsed(group, !group.Collapsed);
+            }
+            e.Handled = true;
+            return;
+        }
+
+        _pressPoint = p;
+        _pressCtrl = ctrl;
+        _pressShift = shift;
+        _dragStarted = false;
+        int index = HitCard(p, out bool onCheck);
+        if (index >= 0)
+        {
+            _press = onCheck ? PressKind.CheckBox : PressKind.Card;
+            _pressIndex = index;
+            if (!onCheck)
+            {
+                if (shift)
+                {
+                    SelectRange(_anchor >= 0 ? _anchor : index, index, additive: ctrl);
+                    _focus = index;
+                    RefreshCardStates();
+                }
+                else if (!ctrl && !_selected.Contains(index))
+                {
+                    SelectOnly(index);
+                }
+            }
+        }
+        else
+        {
+            _press = PressKind.Empty;
+            _pressIndex = -1;
+            _rubberBase = ctrl ? new HashSet<int>(_selected) : new HashSet<int>();
+        }
+        ItemsCanvas.CapturePointer(e.Pointer);
+        e.Handled = true;
+    }
+
+    private void OnCanvasPointerMoved(object sender, PointerRoutedEventArgs e)
+    {
+        PointerPoint pt = e.GetCurrentPoint(ItemsCanvas);
+        Point p = pt.Position;
+        if (_press == PressKind.None)
+        {
+            SetHover(HitCard(p, out _));
+            return;
+        }
+        if (!pt.Properties.IsLeftButtonPressed)
+        {
+            return;
+        }
+        double dx = p.X - _pressPoint.X;
+        double dy = p.Y - _pressPoint.Y;
+        double distance = Math.Sqrt(dx * dx + dy * dy);
+        if (_press is PressKind.Card or PressKind.CheckBox)
+        {
+            if (!_dragStarted && distance > DragThreshold)
+            {
+                _dragStarted = true;
+                if (!_selected.Contains(_pressIndex))
+                {
+                    SelectOnly(_pressIndex);
+                }
+                ItemsCanvas.ReleasePointerCapture(e.Pointer);
+                _press = PressKind.None;
+                _ = StartDragSafeAsync(pt);
+            }
+            return;
+        }
+        // Rubber band.
+        _lastViewportPoint = e.GetCurrentPoint(Scroller).Position;
+        if (!_rubberActive && distance > 3)
+        {
+            _rubberActive = true;
+            RubberBand.Visibility = Visibility.Visible;
+            HookAutoScroll();
+        }
+        if (_rubberActive)
+        {
+            UpdateRubberBand(p);
+        }
+    }
+
+    private void OnCanvasPointerReleased(object sender, PointerRoutedEventArgs e)
+    {
+        if (_press == PressKind.Card && !_dragStarted)
+        {
+            if (_pressCtrl && !_pressShift)
+            {
+                Toggle(_pressIndex);
+                _anchor = _focus = _pressIndex;
+            }
+            else if (!_pressShift)
+            {
+                SelectOnly(_pressIndex);
+            }
+        }
+        else if (_press == PressKind.CheckBox && !_dragStarted)
+        {
+            Toggle(_pressIndex);  // never clears the other picks
+            _anchor = _focus = _pressIndex;
+            RefreshCardStates();
+        }
+        else if (_press == PressKind.Empty && !_rubberActive && !_pressCtrl && _selected.Count > 0)
+        {
+            _selected.Clear();
+            OnSelectionMutated();
+        }
+        ItemsCanvas.ReleasePointerCapture(e.Pointer);
+        EndGesture();
+    }
+
+    private void EndGesture()
+    {
+        _press = PressKind.None;
+        if (_rubberActive)
+        {
+            _rubberActive = false;
+            RubberBand.Visibility = Visibility.Collapsed;
+        }
+        _rubberBase = null;
+        UnhookAutoScroll();
+    }
+
+    private void OnCanvasDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        int index = HitCard(e.GetPosition(ItemsCanvas), out bool onCheck);
+        if (index >= 0 && !onCheck)
+        {
+            _focus = _anchor = index;
+            OpenRequested?.Invoke(this, _snapshot.Entries[index]);
+            e.Handled = true;
+        }
+    }
+
+    private void OnCanvasRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        Point p = e.GetPosition(ItemsCanvas);
+        int index = HitCard(p, out _);
+        if (index < 0)
+        {
+            return;
+        }
+        if (!_selected.Contains(index))
+        {
+            SelectOnly(index);
+        }
+        _focus = index;
+        ContextMenuRequested?.Invoke(this, new GalleryContextMenuArgs(ItemsCanvas, p, index));
+        e.Handled = true;
+    }
+
+    private void OnCanvasPointerWheelChanged(object sender, PointerRoutedEventArgs e)
+    {
+        if ((e.KeyModifiers & VirtualKeyModifiers.Control) == 0)
+        {
+            return;
+        }
+        int delta = e.GetCurrentPoint(ItemsCanvas).Properties.MouseWheelDelta;
+        ApplyTileSize(_tile + Math.Sign(delta) * 20, raise: true);
+        e.Handled = true;
+    }
+
+    private void SetHover(int index)
+    {
+        if (index == _hover)
+        {
+            return;
+        }
+        _hover = index;
+        RefreshCardStates();
+    }
+
+    // ------------------------------------------------------------------ rubber band + edge auto-scroll
+
+    private void UpdateRubberBand(Point current)
+    {
+        double x1 = Math.Clamp(Math.Min(_pressPoint.X, current.X), 0, ItemsCanvas.Width);
+        double y1 = Math.Clamp(Math.Min(_pressPoint.Y, current.Y), 0, ItemsCanvas.Height);
+        double x2 = Math.Clamp(Math.Max(_pressPoint.X, current.X), 0, ItemsCanvas.Width);
+        double y2 = Math.Clamp(Math.Max(_pressPoint.Y, current.Y), 0, ItemsCanvas.Height);
+        Canvas.SetLeft(RubberBand, x1);
+        Canvas.SetTop(RubberBand, y1);
+        RubberBand.Width = x2 - x1;
+        RubberBand.Height = y2 - y1;
+
+        var next = _rubberBase is null ? new HashSet<int>() : new HashSet<int>(_rubberBase);
+        for (int r = FirstRowAtOrBelow(y1); r < _rows.Count && _rows[r].Top <= y2; r++)
+        {
+            LayoutRow row = _rows[r];
+            if (row.IsHeader)
+            {
+                continue;
+            }
+            for (int c = 0; c < row.Count; c++)
+            {
+                int entry = row.FirstEntry + c;
+                Rect card = CardRect(entry);
+                bool overlaps = card.X < x2 && card.X + card.Width > x1 && card.Y < y2 && card.Y + card.Height > y1;
+                if (overlaps)
+                {
+                    next.Add(entry);
+                }
+            }
+        }
+        if (!next.SetEquals(_selected))
+        {
+            _selected.Clear();
+            _selected.UnionWith(next);
+            OnSelectionMutated();
+        }
+    }
+
+    private void HookAutoScroll()
+    {
+        if (_autoScrollHooked)
+        {
+            return;
+        }
+        _autoScrollHooked = true;
+        _autoScrollLastTick = TimeSpan.Zero;
+        CompositionTarget.Rendering += OnAutoScrollRendering;
+    }
+
+    private void UnhookAutoScroll()
+    {
+        if (!_autoScrollHooked)
+        {
+            return;
+        }
+        _autoScrollHooked = false;
+        CompositionTarget.Rendering -= OnAutoScrollRendering;
+    }
+
+    private void OnAutoScrollRendering(object? sender, object e)
+    {
+        if (!_rubberActive)
+        {
+            UnhookAutoScroll();
+            return;
+        }
+        TimeSpan now = e is RenderingEventArgs r ? r.RenderingTime : TimeSpan.Zero;
+        double dt = _autoScrollLastTick == TimeSpan.Zero ? 1.0 / 60 : Math.Clamp((now - _autoScrollLastTick).TotalSeconds, 0, 0.1);
+        _autoScrollLastTick = now;
+        double y = _lastViewportPoint.Y;
+        double viewport = Scroller.ViewportHeight;
+        double speed = 0;  // DIPs per second, smooth ramp with the depth past the edge
+        if (y < AutoScrollEdge)
+        {
+            speed = -Math.Pow(Math.Min(AutoScrollEdge * 3, AutoScrollEdge - y) / AutoScrollEdge, 1.6) * 900;
+        }
+        else if (y > viewport - AutoScrollEdge)
+        {
+            speed = Math.Pow(Math.Min(AutoScrollEdge * 3, y - (viewport - AutoScrollEdge)) / AutoScrollEdge, 1.6) * 900;
+        }
+        if (speed == 0)
+        {
+            return;
+        }
+        double offset = Scroller.VerticalOffset;
+        double target = Math.Clamp(offset + speed * dt, 0, Math.Max(0, ItemsCanvas.Height - viewport));
+        if (Math.Abs(target - offset) < 0.1)
+        {
+            return;
+        }
+        Scroller.ChangeView(null, target, null, disableAnimation: true);
+        UpdateRubberBand(new Point(_lastViewportPoint.X, _lastViewportPoint.Y + target));
+    }
+
+    // ------------------------------------------------------------------ drag out (to the folder tree / Explorer)
+
+    private async Task StartDragSafeAsync(PointerPoint point)
+    {
+        try
+        {
+            await ItemsCanvas.StartDragAsync(point);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            GalleryDragContext.End();
+        }
+    }
+
+    private void OnCanvasDragStarting(UIElement sender, DragStartingEventArgs args)
+    {
+        IReadOnlyList<GalleryEntry> entries = SelectedEntries;
+        if (entries.Count == 0)
+        {
+            args.Cancel = true;
+            return;
+        }
+        var groups = entries.Select(e => (IReadOnlyList<string>)e.Files.ToArray()).ToArray();
+        GalleryDragContext.Begin(groups);
+        args.AllowedOperations = DataPackageOperation.Copy | DataPackageOperation.Move;
+        args.Data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
+        args.Data.SetData(GalleryDragContext.FormatId, "1");
+        args.DragUI.SetContentFromDataPackage();
+        string[] files = GalleryDragContext.Paths.Take(500).ToArray();
+        // Real files for Explorer & co., produced only when a target asks for them.
+        args.Data.SetDataProvider(StandardDataFormats.StorageItems, async request =>
+        {
+            DataProviderDeferral deferral = request.GetDeferral();
+            try
+            {
+                var items = new List<IStorageItem>(files.Length);
+                foreach (string file in files)
+                {
+                    try
+                    {
+                        items.Add(await StorageFile.GetFileFromPathAsync(file));
+                    }
+                    catch (Exception ex) when (ex is FileNotFoundException or UnauthorizedAccessException or ArgumentException)
+                    {
+                    }
+                }
+                request.SetData(items);
+            }
+            finally
+            {
+                deferral.Complete();
+            }
+        });
+    }
+
+    // ------------------------------------------------------------------ selection
+
+    private void SelectOnly(int index)
+    {
+        _selected.Clear();
+        if (index >= 0)
+        {
+            _selected.Add(index);
+        }
+        _anchor = _focus = index;
+        OnSelectionMutated();
+    }
+
+    private void Toggle(int index)
+    {
+        if (index < 0)
+        {
+            return;
+        }
+        if (!_selected.Remove(index))
+        {
+            _selected.Add(index);
+        }
+        OnSelectionMutated();
+    }
+
+    private void SelectRange(int from, int to, bool additive)
+    {
+        if (!additive)
+        {
+            _selected.Clear();
+        }
+        int a = from >= 0 && from < _visiblePos.Length ? _visiblePos[from] : -1;
+        int b = to >= 0 && to < _visiblePos.Length ? _visiblePos[to] : -1;
+        if (a < 0 || b < 0)
+        {
+            if (to >= 0)
+            {
+                _selected.Add(to);
+            }
+        }
+        else
+        {
+            for (int i = Math.Min(a, b); i <= Math.Max(a, b); i++)
+            {
+                _selected.Add(_visibleOrder[i]);
+            }
+        }
+        OnSelectionMutated();
+    }
+
+    private void SelectAllVisible()
+    {
+        _selected.Clear();
+        _selected.UnionWith(_visibleOrder);
+        OnSelectionMutated();
+    }
+
+    private void SelectGroup(GalleryGroup group, bool additive)
+    {
+        if (!additive)
+        {
+            _selected.Clear();
+        }
+        for (int i = 0; i < group.Count; i++)
+        {
+            _selected.Add(group.FirstEntry + i);
+        }
+        OnSelectionMutated();
+    }
+
+    private void OnSelectionMutated()
+    {
+        RefreshCardStates();
+        UpdateStatusTexts();
+        SelectionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void MoveFocus(int target, bool ctrl, bool shift)
+    {
+        if (target < 0)
+        {
+            return;
+        }
+        _focus = target;
+        if (shift)
+        {
+            SelectRange(_anchor >= 0 ? _anchor : target, target, additive: ctrl);
+        }
+        else if (!ctrl)
+        {
+            SelectOnly(target);
+        }
+        ScrollIntoView(target, center: false);
+        RefreshCardStates();
+    }
+
+    private int VisibleStep(int delta)
+    {
+        if (_visibleOrder.Count == 0)
+        {
+            return -1;
+        }
+        int pos = _focus >= 0 && _focus < _visiblePos.Length ? _visiblePos[_focus] : -1;
+        if (pos < 0)
+        {
+            return _visibleOrder[0];
+        }
+        return _visibleOrder[Math.Clamp(pos + delta, 0, _visibleOrder.Count - 1)];
+    }
+
+    private int VerticalStep(int direction, int rows)
+    {
+        if (_visibleOrder.Count == 0)
+        {
+            return -1;
+        }
+        if (_focus < 0 || _focus >= _entryRow.Length || _entryRow[_focus] < 0)
+        {
+            return _visibleOrder[0];
+        }
+        int row = _entryRow[_focus];
+        int col = _entryCol[_focus];
+        int target = row;
+        int moved = 0;
+        for (int r = row + direction; r >= 0 && r < _rows.Count && moved < rows; r += direction)
+        {
+            if (!_rows[r].IsHeader && _rows[r].Count > 0)
+            {
+                target = r;
+                moved++;
+            }
+        }
+        if (target == row)
+        {
+            return direction < 0 ? _visibleOrder[0] : _visibleOrder[^1];
+        }
+        LayoutRow t = _rows[target];
+        return t.FirstEntry + Math.Min(col, t.Count - 1);
+    }
+
+    private int RowsPerPage() => Math.Max(1, (int)(Scroller.ViewportHeight / (CardHeight + Gap)));
+
+    // ------------------------------------------------------------------ groups
+
+    private void SetGroupCollapsed(GalleryGroup group, bool collapsed)
+    {
+        if (group.Collapsed == collapsed)
+        {
+            return;
+        }
+        group.Collapsed = collapsed;
+        if (collapsed)
+        {
+            // Hidden cards leave the selection (Ctrl+A / ranges only act on what is visible).
+            int before = _selected.Count;
+            _selected.RemoveWhere(i => i >= group.FirstEntry && i < group.FirstEntry + group.Count);
+            if (_focus >= group.FirstEntry && _focus < group.FirstEntry + group.Count)
+            {
+                _focus = -1;
+            }
+            if (before != _selected.Count)
+            {
+                OnSelectionMutated();
+            }
+        }
+        Relayout(keepAnchor: false);
+        GroupCollapsedChanged?.Invoke(this, (group.Key, collapsed));
+    }
+
+    private void EnsureGroupExpanded(int index)
+    {
+        if (index < 0 || index >= _snapshot.Entries.Count || _snapshot.Groups.Count == 0)
+        {
+            return;
+        }
+        int g = _snapshot.Entries[index].GroupIndex;
+        if (g < 0)
+        {
+            return;
+        }
+        GalleryGroup group = _snapshot.Groups[GroupPosition(g)];
+        if (group.Collapsed)
+        {
+            SetGroupCollapsed(group, false);
+        }
+    }
+
+    // ------------------------------------------------------------------ status texts
+
+    private void UpdateStatusTexts()
+    {
+        IReadOnlyList<GalleryEntry> entries = _snapshot.Entries;
+        int files = entries.Sum(e => e.IsPair ? 2 : 1);
+        CountText.Text = files != entries.Count
+            ? string.Create(CultureInfo.InvariantCulture, $"共 {entries.Count} 张（{files} 个文件）")
+            : string.Create(CultureInfo.InvariantCulture, $"共 {entries.Count} 张");
+        if (_selected.Count == 0)
+        {
+            SelectionText.Text = string.Empty;
+            SelectionActions.Visibility = Visibility.Collapsed;
+            return;
+        }
+        ulong bytes = 0;
+        foreach (int i in _selected)
+        {
+            if (i < entries.Count)
+            {
+                bytes += entries[i].TotalSize;
+            }
+        }
+        string text = string.Create(CultureInfo.InvariantCulture, $"已选 {_selected.Count} 项 ({FormatBytes(bytes)})");
+        SelectionText.Text = text;
+        SelectionActionsText.Text = string.Create(CultureInfo.InvariantCulture, $"已选 {_selected.Count} 项");
+        SelectionActions.Visibility = Visibility.Visible;
+    }
+
+    internal static string FormatBytes(ulong bytes)
+    {
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double value = bytes;
+        int unit = 0;
+        while (value >= 1024 && unit < units.Length - 1)
+        {
+            value /= 1024;
+            unit++;
+        }
+        return unit == 0
+            ? string.Create(CultureInfo.InvariantCulture, $"{bytes} B")
+            : string.Create(CultureInfo.InvariantCulture, $"{value:0.##} {units[unit]}");
+    }
+
+    protected override void OnGotFocus(RoutedEventArgs e)
+    {
+        base.OnGotFocus(e);
+        RefreshCardStates();
+    }
+
+    protected override void OnLostFocus(RoutedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        RefreshCardStates();
+    }
+
+    // ------------------------------------------------------------------ card / header visuals
+
+    /// <summary>Recyclable card built from CardTemplate (see the XAML for the child order).</summary>
+    private sealed class GalleryCard
+    {
+        private readonly Border _hover;
+        private readonly Border _selection;
+        private readonly Grid _tile;
+        private readonly FontIcon _placeholder;
+        private readonly Image _picture;
+        private readonly TextBlock _badgeText;
+        private readonly Border _check;
+        private readonly Border _checkFill;
+        private readonly TextBlock _name;
+
+        public GalleryCard(Grid root)
+        {
+            Root = root;
+            root.IsHitTestVisible = false;  // input is resolved from the layout
+            _hover = (Border)root.Children[0];
+            _selection = (Border)root.Children[1];
+            _tile = (Grid)root.Children[2];
+            _placeholder = (FontIcon)_tile.Children[0];
+            _picture = (Image)_tile.Children[1];
+            _badgeText = (TextBlock)((Border)_tile.Children[2]).Child;
+            _check = (Border)_tile.Children[3];
+            _checkFill = (Border)_check.Child;
+            _name = (TextBlock)root.Children[3];
+        }
+
+        public Grid Root { get; }
+
+        public void ApplySize(double tile, double pad, double nameHeight)
+        {
+            Root.Width = tile + pad * 2;
+            Root.Height = tile + pad * 2 + nameHeight;
+            _tile.Margin = new Thickness(pad);
+            _tile.Width = tile;
+            _tile.Height = tile;
+            _picture.MaxWidth = tile;
+            _picture.MaxHeight = tile;
+            _name.MaxWidth = tile + pad;
+        }
+
+        public void Bind(GalleryEntry entry, WriteableBitmap? bitmap, bool failed)
+        {
+            Root.Visibility = Visibility.Visible;
+            _badgeText.Text = entry.Badge;
+            _name.Text = entry.Name;
+            ToolTipService.SetToolTip(Root, null);
+            SetBitmap(bitmap, failed);
+        }
+
+        public void SetBitmap(WriteableBitmap? bitmap, bool failed)
+        {
+            _picture.Source = bitmap;
+            _placeholder.Visibility = bitmap is null ? Visibility.Visible : Visibility.Collapsed;
+            _placeholder.Glyph = failed ? "\uE783" : "\uEB9F";
+        }
+
+        public void SetState(bool selected, bool hover, bool showCheck, bool focused)
+        {
+            _selection.Opacity = selected ? 1.0 : 0.0;
+            _hover.Opacity = !selected && (hover || focused) ? 1.0 : 0.0;
+            _check.Opacity = showCheck || selected ? 1.0 : 0.0;
+            _checkFill.Opacity = selected ? 1.0 : 0.0;
+        }
+
+        public void Recycle()
+        {
+            _picture.Source = null;  // lets the LRU free the bitmap
+            Root.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>Recyclable group header built from HeaderTemplate.</summary>
+    private sealed class GroupHeaderView
+    {
+        private readonly FontIcon _chevron;
+        private readonly TextBlock _title;
+
+        public GroupHeaderView(Grid root)
+        {
+            Root = root;
+            root.IsHitTestVisible = false;
+            var row = (Grid)root.Children[1];
+            _chevron = (FontIcon)row.Children[0];
+            _title = (TextBlock)row.Children[1];
+        }
+
+        public Grid Root { get; }
+
+        public void Bind(GalleryGroup group)
+        {
+            Root.Visibility = Visibility.Visible;
+            _chevron.Rotation = group.Collapsed ? 0f : 90f;
+            _title.Text = string.Create(CultureInfo.InvariantCulture, $"{group.Key} ({group.Count})");
+        }
+
+        public void Recycle() => Root.Visibility = Visibility.Collapsed;
+    }
+}

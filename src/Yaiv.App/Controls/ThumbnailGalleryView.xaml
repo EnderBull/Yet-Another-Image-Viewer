@@ -1,0 +1,284 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Phase 6 (decisions Q19 / Q21 / Q22): thumbnail grid of one folder.
+     Compact toolbar (sort / group / RAW+JPG / selection actions), a self-virtualised square
+     grid (only the visible cards + one screen of buffer exist, recycled while scrolling),
+     collapsible format groups, rubber-band selection with edge auto-scroll, hover check boxes,
+     and a slim status bar with the tile-size slider (Ctrl + wheel also zooms the cards).
+     Card / header visuals come from the templates below so every brush follows the element
+     theme ({ThemeResource}) instead of the application theme. -->
+<UserControl
+    x:Class="Yaiv.App.Controls.ThumbnailGalleryView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="True"
+    UseSystemFocusVisuals="False">
+
+    <UserControl.Resources>
+        <!-- Card: [0] hover fill, [1] selection fill + accent ring, [2] tile (placeholder, picture,
+             badge, check box), [3] file name. Indices are relied upon by GalleryCard. -->
+        <DataTemplate x:Key="CardTemplate">
+            <Grid>
+                <Border CornerRadius="8"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        Opacity="0" />
+                <Border CornerRadius="8"
+                        Background="{ThemeResource AccentFillColorSelectedTextBackgroundBrush}"
+                        BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                        BorderThickness="2"
+                        Opacity="0" />
+                <Grid VerticalAlignment="Top">
+                    <FontIcon HorizontalAlignment="Center"
+                              VerticalAlignment="Center"
+                              FontSize="22"
+                              Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                              Glyph="&#xEB9F;" />
+                    <Image HorizontalAlignment="Center"
+                           VerticalAlignment="Center"
+                           Stretch="Uniform" />
+                    <Border Margin="0,4,4,0"
+                            Padding="5,1,5,2"
+                            HorizontalAlignment="Right"
+                            VerticalAlignment="Top"
+                            CornerRadius="4"
+                            Background="#B0202020"
+                            IsHitTestVisible="False">
+                        <TextBlock FontSize="10"
+                                   FontWeight="SemiBold"
+                                   Foreground="#F2FFFFFF"
+                                   Text="JPG" />
+                    </Border>
+                    <Border Width="20"
+                            Height="20"
+                            Margin="4,4,0,0"
+                            HorizontalAlignment="Left"
+                            VerticalAlignment="Top"
+                            CornerRadius="4"
+                            Background="{ThemeResource ControlFillColorDefaultBrush}"
+                            BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
+                            BorderThickness="1"
+                            Opacity="0">
+                        <Border CornerRadius="3"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}"
+                                Opacity="0">
+                            <FontIcon FontSize="12"
+                                      Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                                      Glyph="&#xE73E;" />
+                        </Border>
+                    </Border>
+                </Grid>
+                <TextBlock VerticalAlignment="Bottom"
+                           HorizontalAlignment="Center"
+                           Margin="6,0,6,4"
+                           FontSize="12"
+                           Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                           TextTrimming="CharacterEllipsis"
+                           TextWrapping="NoWrap" />
+            </Grid>
+        </DataTemplate>
+
+        <!-- Group header: [0] hover fill, [1] row (chevron, title, select-all). -->
+        <DataTemplate x:Key="HeaderTemplate">
+            <Grid>
+                <Border CornerRadius="6"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        Opacity="0" />
+                <Grid Padding="8,0,8,0" ColumnSpacing="8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <FontIcon VerticalAlignment="Center"
+                              FontSize="10"
+                              CenterPoint="5,5,0"
+                              Glyph="&#xE76C;">
+                        <FontIcon.RotationTransition>
+                            <ScalarTransition Duration="0:0:0.18" />
+                        </FontIcon.RotationTransition>
+                    </FontIcon>
+                    <TextBlock Grid.Column="1"
+                               VerticalAlignment="Center"
+                               Style="{StaticResource BodyStrongTextBlockStyle}" />
+                    <HyperlinkButton Grid.Column="2"
+                                     Padding="6,2"
+                                     VerticalAlignment="Center"
+                                     FontSize="12"
+                                     Content="全选本组" />
+                </Grid>
+            </Grid>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <Grid x:Name="Root" Background="Transparent">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- ============ toolbar ============ -->
+        <Grid x:Name="Toolbar" Padding="12,6,12,4" ColumnSpacing="6">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                <ComboBox x:Name="SortBox"
+                          MinWidth="112"
+                          VerticalAlignment="Center"
+                          SelectionChanged="SortBox_SelectionChanged"
+                          AutomationProperties.Name="排序方式">
+                    <x:String>名称</x:String>
+                    <x:String>修改时间</x:String>
+                    <x:String>大小</x:String>
+                    <x:String>文件格式</x:String>
+                </ComboBox>
+                <Button x:Name="SortDirectionButton"
+                        Height="32"
+                        Padding="8,0"
+                        Click="SortDirectionButton_Click"
+                        ToolTipService.ToolTip="升序 / 降序"
+                        AutomationProperties.Name="切换升序或降序">
+                    <FontIcon x:Name="SortDirectionIcon" FontSize="13" Glyph="&#xE74A;" />
+                </Button>
+                <ComboBox x:Name="GroupBox"
+                          MinWidth="112"
+                          VerticalAlignment="Center"
+                          SelectionChanged="GroupBox_SelectionChanged"
+                          AutomationProperties.Name="分组方式">
+                    <x:String>无分组</x:String>
+                    <x:String>按格式分组</x:String>
+                </ComboBox>
+                <ToggleButton x:Name="CombineToggle"
+                              Height="32"
+                              Padding="10,0"
+                              Click="CombineToggle_Click"
+                              ToolTipService.ToolTip="同名 RAW 与 JPG 合成一张卡片，复制 / 移动 / 删除 / 重命名成对操作"
+                              AutomationProperties.Name="合并 RAW 与 JPG">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon FontSize="13" Glyph="&#xE8CC;" />
+                        <TextBlock Text="合并 RAW+JPG" />
+                    </StackPanel>
+                </ToggleButton>
+            </StackPanel>
+
+            <!-- Lightweight selection actions (only while something is selected) -->
+            <StackPanel x:Name="SelectionActions"
+                        Grid.Column="1"
+                        Orientation="Horizontal"
+                        Spacing="2"
+                        VerticalAlignment="Center"
+                        Visibility="Collapsed">
+                <TextBlock x:Name="SelectionActionsText"
+                           Margin="0,0,6,0"
+                           VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           Text="已选 0 项" />
+                <Button x:Name="CopyToButton" Style="{StaticResource StatusBarButtonStyle}" Click="CopyToButton_Click"
+                        ToolTipService.ToolTip="复制到…" AutomationProperties.Name="复制到">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontSize="13" Glyph="&#xE8C8;" />
+                        <TextBlock FontSize="12" Text="复制到…" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="MoveToButton" Style="{StaticResource StatusBarButtonStyle}" Click="MoveToButton_Click"
+                        ToolTipService.ToolTip="移动到…" AutomationProperties.Name="移动到">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontSize="13" Glyph="&#xE8DE;" />
+                        <TextBlock FontSize="12" Text="移动到…" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="RenameButton" Style="{StaticResource StatusBarButtonStyle}" Click="RenameButton_Click"
+                        ToolTipService.ToolTip="批量重命名 (F2)" AutomationProperties.Name="重命名">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontSize="13" Glyph="&#xE8AC;" />
+                        <TextBlock FontSize="12" Text="重命名" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="DeleteButton" Style="{StaticResource StatusBarButtonStyle}" Click="DeleteButton_Click"
+                        ToolTipService.ToolTip="删除 (Delete)" AutomationProperties.Name="删除">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontSize="13" Glyph="&#xE74D;" />
+                        <TextBlock FontSize="12" Text="删除" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+        </Grid>
+
+        <!-- ============ virtualised grid ============ -->
+        <ScrollViewer x:Name="Scroller"
+                      Grid.Row="1"
+                      HorizontalScrollMode="Disabled"
+                      HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollMode="Enabled"
+                      VerticalScrollBarVisibility="Auto"
+                      ZoomMode="Disabled"
+                      IsTabStop="False">
+            <Canvas x:Name="ItemsCanvas" Background="Transparent">
+                <Border x:Name="RubberBand"
+                        Canvas.ZIndex="1000"
+                        Background="{ThemeResource AccentFillColorSelectedTextBackgroundBrush}"
+                        BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                        BorderThickness="1"
+                        CornerRadius="2"
+                        IsHitTestVisible="False"
+                        Opacity="0.55"
+                        Visibility="Collapsed" />
+            </Canvas>
+        </ScrollViewer>
+
+        <TextBlock x:Name="EmptyText"
+                   Grid.Row="1"
+                   HorizontalAlignment="Center"
+                   VerticalAlignment="Center"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   Text="该文件夹下没有支持的图片"
+                   Visibility="Collapsed" />
+
+        <!-- ============ slim status bar ============ -->
+        <Border Grid.Row="2"
+                Height="32"
+                Padding="14,0,12,0"
+                Background="{ThemeResource LayerFillColorDefaultBrush}"
+                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                BorderThickness="0,1,0,0">
+            <Grid ColumnSpacing="12">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="CountText"
+                           VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           Text="共 0 张" />
+                <TextBlock x:Name="SelectionText"
+                           Grid.Column="1"
+                           VerticalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Style="{StaticResource CaptionTextBlockStyle}"
+                           TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="2" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <FontIcon FontSize="12"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                              Glyph="&#xE80A;" />
+                    <Slider x:Name="SizeSlider"
+                            Width="140"
+                            Minimum="100"
+                            Maximum="320"
+                            StepFrequency="10"
+                            SmallChange="10"
+                            LargeChange="40"
+                            Margin="0,2,0,0"
+                            VerticalAlignment="Center"
+                            ValueChanged="SizeSlider_ValueChanged"
+                            ToolTipService.ToolTip="缩略图大小 (Ctrl + 滚轮)"
+                            AutomationProperties.Name="缩略图大小" />
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>

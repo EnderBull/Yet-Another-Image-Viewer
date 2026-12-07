@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Phase 6 (decision Q20): floating multi-task copy / move progress card. Collapsed: one row
+     with the main active task, a task-count badge and an expand chevron. Expanded: every
+     running / recently finished task, each with its own progress and cancel / close button.
+     The expansion animates height + opacity (ease-out) and rotates the chevron. -->
+<UserControl
+    x:Class="Yaiv.App.Controls.TransferProgressTray"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False">
+
+    <Border x:Name="Card"
+            MinWidth="380"
+            MaxWidth="520"
+            Padding="12,8,8,8"
+            Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+            BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+            BorderThickness="1"
+            CornerRadius="10">
+        <StackPanel>
+            <!-- Expanded list (grows upwards: the card is anchored at the bottom) -->
+            <Grid x:Name="ExpandedHost" Height="0" Opacity="0">
+                <ScrollViewer x:Name="ExpandedScroller"
+                              MaxHeight="240"
+                              VerticalAlignment="Top"
+                              VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollMode="Disabled">
+                    <StackPanel x:Name="TaskList" Padding="0,0,6,8" Spacing="10" />
+                </ScrollViewer>
+            </Grid>
+
+            <!-- Summary row: main active task -->
+            <Grid x:Name="SummaryRow" ColumnSpacing="10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <FontIcon x:Name="SummaryIcon"
+                          VerticalAlignment="Center"
+                          FontSize="16"
+                          Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                          Glyph="&#xE8C8;" />
+                <StackPanel Grid.Column="1" Spacing="3" VerticalAlignment="Center">
+                    <TextBlock x:Name="SummaryTitle"
+                               Style="{StaticResource BodyStrongTextBlockStyle}"
+                               FontSize="13"
+                               TextTrimming="CharacterEllipsis" />
+                    <ProgressBar x:Name="SummaryProgress" Minimum="0" Maximum="1" />
+                    <TextBlock x:Name="SummaryDetail"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                               Style="{StaticResource CaptionTextBlockStyle}"
+                               TextTrimming="CharacterEllipsis" />
+                </StackPanel>
+                <Button x:Name="ExpandButton"
+                        Grid.Column="2"
+                        Padding="8,4"
+                        VerticalAlignment="Center"
+                        Click="ExpandButton_Click"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        AutomationProperties.Name="展开或折叠任务列表">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <Border x:Name="CountBadge"
+                                Padding="7,1,7,2"
+                                CornerRadius="9"
+                                Background="{ThemeResource AccentFillColorDefaultBrush}">
+                            <TextBlock x:Name="CountText"
+                                       FontSize="11"
+                                       Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
+                                       Text="共 1 个任务" />
+                        </Border>
+                        <FontIcon x:Name="Chevron"
+                                  FontSize="11"
+                                  CenterPoint="5.5,5.5,0"
+                                  Glyph="&#xE70E;">
+                            <FontIcon.RotationTransition>
+                                <ScalarTransition Duration="0:0:0.24" />
+                            </FontIcon.RotationTransition>
+                        </FontIcon>
+                    </StackPanel>
+                </Button>
+                <Button x:Name="SummaryCancel"
+                        Grid.Column="3"
+                        VerticalAlignment="Center"
+                        Click="SummaryCancel_Click"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="取消该任务"
+                        AutomationProperties.Name="取消任务">
+                    <FontIcon x:Name="SummaryCancelIcon" FontSize="12" Glyph="&#xE711;" />
+                </Button>
+            </Grid>
+        </StackPanel>
+    </Border>
+</UserControl>

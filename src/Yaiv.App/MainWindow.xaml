@@ -31,6 +31,39 @@
                         Orientation="Horizontal"
                         Spacing="2"
                         VerticalAlignment="Center">
+                <!-- Phase 6 (decision Q17): back from the single-picture viewer to the folder's grid -->
+                <Button x:Name="BackButton"
+                        Click="BackButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="返回缩略图 (Backspace / Esc)"
+                        AutomationProperties.Name="返回缩略图">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE72B;" />
+                        <TextBlock FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="返回" />
+                    </StackPanel>
+                </Button>
+
+                <!-- Phase 6 (decision Q18): docked folder tree of the grid, collapse / expand -->
+                <Button x:Name="DockedTreeToggleButton"
+                        Click="DockedTreeToggleButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="显示 / 隐藏目录树 (Ctrl+B)"
+                        AutomationProperties.Name="显示或隐藏目录树">
+                    <FontIcon FontSize="13"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                              Glyph="&#xE8A0;" />
+                </Button>
+
                 <Button x:Name="EditButton"
                         Click="EditButton_Click"
                         Height="26"
@@ -151,6 +184,20 @@
                 </StackPanel>
             </Grid>
 
+            <!-- Phase 6 (decisions Q17-Q22): thumbnail grid mode. Left: docked, resizable folder tree
+                 (its own column, never covering the grid); right: the grid. Both are created on
+                 first use, so start-up pays nothing. -->
+            <Grid x:Name="GalleryHost" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition x:Name="DockedTreeColumn" Width="240" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Grid x:Name="DockedTreeHost" Background="{ThemeResource LayerFillColorDefaultBrush}" />
+                <controls:ColumnSplitter x:Name="TreeSplitter" Grid.Column="1" />
+                <Grid x:Name="GalleryViewHost" Grid.Column="2" />
+            </Grid>
+
             <!-- Phase 4: bottom floating filmstrip host (FilmstripBar is created on first hover). -->
             <Grid x:Name="FilmstripHost"
                   Margin="12,0,12,10"
@@ -230,6 +277,12 @@
                  underneath keeps zoom / pan and real HDR output while editing. -->
             <Grid x:Name="EditorHost" Visibility="Collapsed" />
 
+            <!-- Phase 6 (decision Q20): floating multi-task copy / move progress (created on first transfer) -->
+            <Grid x:Name="TransferTrayHost"
+                  Margin="0,0,0,14"
+                  HorizontalAlignment="Center"
+                  VerticalAlignment="Bottom" />
+
             <!-- Drag & drop highlight -->
             <Border x:Name="DropOverlay"
                     Margin="12"
@@ -265,6 +318,9 @@
                 </Border.OpacityTransition>
                 <TextBlock x:Name="HintText" Style="{StaticResource BodyTextBlockStyle}" />
             </Border>
+
+            <!-- Phase 6 (decision Q17): grid <-> viewer flying photo (never hit-testable) -->
+            <Canvas x:Name="TransitionLayer" IsHitTestVisible="False" />
 
             <!-- Phase 4 (decision Q16): "moved to the Recycle Bin" toast with an undo button
                  (about 5 s; clickable, unlike the hint toast). -->
