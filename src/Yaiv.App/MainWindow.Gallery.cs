@@ -1065,7 +1065,6 @@ public sealed partial class MainWindow
         AppConfig.TrySave(out _);
 
         string[] paths = selected.Select(e => e.PrimaryPath).ToArray();
-        string ext = NativeEdit.Extension(batchChoice.Format);
         int total = paths.Length;
         int succeeded = 0;
         int failed = 0;
@@ -1109,10 +1108,12 @@ public sealed partial class MainWindow
                             targetH = batchChoice.Height;
                             break;
                     }
+                    bool useHdr = batchChoice.KeepHdr && full.IsHdr && NativeEdit.IsFormatSupported(batchChoice.HdrFormat, true);
+                    ExportFormat chosenFormat = useHdr ? batchChoice.HdrFormat : batchChoice.SdrFormat;
+                    string ext = NativeEdit.Extension(chosenFormat);
                     string stem = Path.GetFileNameWithoutExtension(srcPath);
                     string destPath = UniqueResizeDestPath(targetDir, stem, ext);
-                    bool useHdr = batchChoice.Hdr && full.IsHdr && NativeEdit.IsFormatSupported(batchChoice.Format, true);
-                    var req = new ExportRequest(batchChoice.Format, useHdr, batchChoice.Quality, batchChoice.KeepExif, AllowOverwrite: false);
+                    var req = new ExportRequest(chosenFormat, useHdr, batchChoice.Quality, batchChoice.KeepExif, AllowOverwrite: false);
                     int expSt = NativeEdit.ExportResized(full, srcPath, destPath, targetW, targetH, req, null);
                     if (expSt == NativeStatus.Ok)
                     {

@@ -23,7 +23,8 @@ internal enum BatchResizeMode
 }
 
 internal sealed record BatchResizeDialogResult(BatchResizeMode Mode, uint Width, uint Height, double Percent,
-                                               ExportFormat Format, bool Hdr, int Quality, bool KeepExif);
+                                               ExportFormat SdrFormat, ExportFormat HdrFormat, bool KeepHdr,
+                                               int Quality, bool KeepExif);
 
 internal static class ResizeImageDialog
 {
@@ -456,13 +457,38 @@ internal static class ResizeImageDialog
         panel.Children.Add(outputSummary);
 
         var range = new RadioButtons { Header = "动态范围（含 HDR 照片时）" };
-        range.Items.Add("保留 HDR 输出（SDR 照片仍按普通 SDR 导出）");
+        range.Items.Add("保留 HDR 输出（HDR 与 SDR 分别按下方格式导出）");
         range.Items.Add("统一转为普通 SDR 导出");
         range.SelectedIndex = 0;
         panel.Children.Add(range);
 
-        var formatBox = new ComboBox { Header = "保存格式", MinWidth = 340 };
-        panel.Children.Add(formatBox);
+        var hdrFormatBox = new ComboBox { Header = "HDR 照片保存格式", MinWidth = 340 };
+        foreach (FormatChoice c in HdrChoices)
+        {
+            if (NativeEdit.IsFormatSupported(c.Format, true))
+            {
+                hdrFormatBox.Items.Add(new ComboBoxItem { Content = c.Label, Tag = c.Format });
+            }
+        }
+        if (hdrFormatBox.Items.Count > 0)
+        {
+            hdrFormatBox.SelectedIndex = 0;
+        }
+        panel.Children.Add(hdrFormatBox);
+
+        var sdrFormatBox = new ComboBox { Header = "SDR 照片保存格式", MinWidth = 340 };
+        foreach (FormatChoice c in SdrChoices)
+        {
+            if (NativeEdit.IsFormatSupported(c.Format, false))
+            {
+                sdrFormatBox.Items.Add(new ComboBoxItem { Content = c.Label, Tag = c.Format });
+            }
+        }
+        if (sdrFormatBox.Items.Count > 0)
+        {
+            sdrFormatBox.SelectedIndex = 0;
+        }
+        panel.Children.Add(sdrFormatBox);
 
         var quality = new Slider
         {
@@ -501,6 +527,12 @@ internal static class ResizeImageDialog
         uint resolvedW = 0;
         uint resolvedH = 0;
         double resolvedPct = 50;
+
+        bool KeepHdr() => range.SelectedIndex == 0 && hdrFormatBox.Items.Count > 0;
+        ExportFormat SelectedSdr() =>
+            sdrFormatBox.SelectedItem is ComboBoxItem { Tag: ExportFormat f } ? f : ExportFormat.Jpeg;
+        ExportFormat SelectedHdr() =>
+            hdrFormatBox.SelectedItem is ComboBoxItem { Tag: ExportFormat f } ? f : ExportFormat.Jpeg;
 
         void SyncBatchPixelLocks()
         {
@@ -599,7 +631,22 @@ internal static class ResizeImageDialog
                     ? string.Create(CultureInfo.InvariantCulture, $"全部 {count} 张按原图 {resolvedPct:0.#}% 等比缩放")
                     : "请输入有效的缩放百分比（1% - 400%）";
             }
-            dialog.IsPrimaryButtonEnabled = valid && formatBox.Items.Count > 0;
+            dialog.IsPrimaryButtonEnabled = valid && sdrFormatBox.Items.Count > 0;
+        }
+
+        void UpdateFormatVisibility()
+        {
+            bool keepHdr = KeepHdr();
+            hdrFormatBox.Visibility = keepHdr ? Visibility.Visible : Visibility.Collapsed;
+            sdrFormatBox.Header = keepHdr ? "SDR 照片保存格式" : "保存格式";
+            ExportFormat sdrF = SelectedSdr();
+            ExportFormat hdrF = SelectedHdr();
+            bool anyLossy = IsLossy(sdrF) || (keepHdr && IsLossy(hdrF));
+            quality.Visibility = anyLossy ? Visibility.Visible : Visibility.Collapsed;
+            bool hasLosslessCapable = sdrF is ExportFormat.Webp or ExportFormat.Jxl ||
+                                      (keepHdr && hdrF is ExportFormat.Webp or ExportFormat.Jxl);
+            quality.Header = hasLosslessCapable ? "质量（100 = 无损）" : "质量";
+            UpdateSummaryAndButton();
         }
 
         widthBox.TextChanged += (_, _) =>
@@ -627,46 +674,10 @@ internal static class ResizeImageDialog
             UpdateSummaryAndButton();
         };
 
-        bool Hdr() => range.SelectedIndex == 0;
-        ExportFormat Selected() =>
-            formatBox.SelectedItem is ComboBoxItem { Tag: ExportFormat f } ? f : ExportFormat.Jpeg;
-
-        void UpdateQuality()
-        {
-            ExportFormat f = Selected();
-            quality.Visibility = IsLossy(f) ? Visibility.Visible : Visibility.Collapsed;
-            quality.Header = f is ExportFormat.Webp or ExportFormat.Jxl ? "质量（100 = 无损）" : "质量";
-        }
-
-        void PopulateFormats()
-        {
-            bool hdr = Hdr();
-            bool hadSelection = formatBox.SelectedItem is not null;
-            ExportFormat previous = Selected();
-            formatBox.Items.Clear();
-            ComboBoxItem? first = null, prev = null;
-            foreach (FormatChoice c in hdr ? HdrChoices : SdrChoices)
-            {
-                if (!NativeEdit.IsFormatSupported(c.Format, hdr))
-                {
-                    continue;
-                }
-                var item = new ComboBoxItem { Content = c.Label, Tag = c.Format };
-                formatBox.Items.Add(item);
-                first ??= item;
-                if (hadSelection && c.Format == previous)
-                {
-                    prev = item;
-                }
-            }
-            formatBox.SelectedItem = prev ?? first;
-            UpdateQuality();
-            UpdateSummaryAndButton();
-        }
-
-        PopulateFormats();
-        formatBox.SelectionChanged += (_, _) => UpdateQuality();
-        range.SelectionChanged += (_, _) => PopulateFormats();
+        UpdateFormatVisibility();
+        hdrFormatBox.SelectionChanged += (_, _) => UpdateFormatVisibility();
+        sdrFormatBox.SelectionChanged += (_, _) => UpdateFormatVisibility();
+        range.SelectionChanged += (_, _) => UpdateFormatVisibility();
 
         SettingsDialog.AttachSmoothDim(dialog, onDimChanged);
         if (await dialog.ShowAsync() != ContentDialogResult.Primary)
@@ -675,6 +686,7 @@ internal static class ResizeImageDialog
         }
         UpdateSummaryAndButton();
         return new BatchResizeDialogResult(resolvedMode, resolvedW, resolvedH, resolvedPct,
-                                           Selected(), Hdr(), (int)Math.Round(quality.Value), exif.IsOn);
+                                           SelectedSdr(), SelectedHdr(), KeepHdr(),
+                                           (int)Math.Round(quality.Value), exif.IsOn);
     }
 }
