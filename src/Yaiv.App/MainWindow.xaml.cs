@@ -77,7 +77,8 @@ public sealed partial class MainWindow : Window
     private readonly Stopwatch _clock = Stopwatch.StartNew();
 
     // Phase 2 prefetch cache + frame stepper state (UI thread only).
-    private AppSettings? _appSettings;
+    private AppSettings AppConfig { get; }
+    private SingleInstanceHost? _singleInstanceHost;
     private NativeFrameCache? _cache;
     private bool _pumpHooked;
     private int _awaitIndex = -1;          // preview waiting to be presented (single-step navigation)
@@ -154,8 +155,10 @@ public sealed partial class MainWindow : Window
     private bool _viewerMode;
     private bool _updatingZoomSlider;
 
-    public MainWindow(string? initialPath)
+    internal MainWindow(string? initialPath, AppSettings settings, SingleInstanceHost? singleInstanceHost)
     {
+        AppConfig = settings;
+        _singleInstanceHost = singleInstanceHost;
         InitializeComponent();
 
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
@@ -236,6 +239,7 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            StopSingleInstanceHost();
             ReleaseHeldKey();
             UnhookPump();
             StopAnimationPlayback();
@@ -258,9 +262,48 @@ public sealed partial class MainWindow : Window
             _list = null;
         };
 
+        SyncSingleInstanceHost();
         if (!string.IsNullOrWhiteSpace(initialPath))
         {
             OpenPath(initialPath);
+        }
+    }
+
+    private void SyncSingleInstanceHost()
+    {
+        if (AppConfig.Browse.SingleInstance)
+        {
+            _singleInstanceHost ??= SingleInstanceHost.TryStart(path => DispatcherQueue.TryEnqueue(() => OpenForwardedPath(path)));
+        }
+        else
+        {
+            StopSingleInstanceHost();
+        }
+    }
+
+    private void StopSingleInstanceHost()
+    {
+        _singleInstanceHost?.Dispose();
+        _singleInstanceHost = null;
+    }
+
+    internal void OpenForwardedPath(string path)
+    {
+        if (_singleInstanceHost is null)
+        {
+            return;
+        }
+
+        WindowChrome.BringToForeground(WindowNative.GetWindowHandle(this));
+        AppWindow.MoveInZOrderAtTop();
+        if (!string.IsNullOrWhiteSpace(path))
+        {
+            if (_editing || _editorStarting)
+            {
+                ShowHint("请先保存或退出当前编辑后再打开新图片");
+                return;
+            }
+            OpenPath(path);
         }
     }
 
@@ -801,8 +844,6 @@ public sealed partial class MainWindow : Window
     }
 
     // ================================================================== prefetch cache (Phase 2)
-
-    private AppSettings AppConfig => _appSettings ??= AppSettings.Load();
 
     private NativeFrameCache? EnsureCache()
     {
@@ -2261,6 +2302,8 @@ public sealed partial class MainWindow : Window
         try
         {
             ReleaseHeldKey();
+            bool windowMode = AppSettings.Load().Browse.SingleInstance;
+            AppConfig.Browse.SingleInstance = windowMode;
             SettingsResult? updated = await SettingsDialog.ShowAsync(
                 root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue,
                 onDimChanged: active => ModalScrim.Opacity = active ? 1.0 : 0.0,
@@ -2273,11 +2316,13 @@ public sealed partial class MainWindow : Window
             AppConfig.Browse = updated.Browse;
             AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
             AppConfig.ThumbnailCache = updated.ThumbnailCache;  // Phase 6 (decision Q23)
-            if (!AppConfig.TrySave(out string? error))
+            if (!AppConfig.TrySave(out string? error, updateWindowMode: windowMode != updated.Browse.SingleInstance))
             {
+                AppConfig.Browse.SingleInstance = windowMode;
                 ShowHint($"设置保存失败：{error}");
             }
             // Everything applies at once, no restart.
+            SyncSingleInstanceHost();
             _cache?.Configure(updated.Cache.ToSnapshot());
             ApplyAppearance();
             ApplyFrostedStyle(renderImmediately: true);

@@ -1,16 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Globalization;
+using System.Runtime.InteropServices;
 using Microsoft.UI;
 using Microsoft.UI.Dispatching;
+using Microsoft.UI.Text;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Automation.Peers;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
-using Microsoft.UI.Xaml.Shapes;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
 using Yaiv.App.Interop;
 using Yaiv.App.Settings;
+using Rectangle = Microsoft.UI.Xaml.Shapes.Rectangle;
 
 namespace Yaiv.App.Controls;
 
@@ -18,14 +24,7 @@ namespace Yaiv.App.Controls;
 internal sealed record SettingsResult(CacheSettings Cache, BrowseSettings Browse, BackgroundMode TransparencyBackground,
                                       ThumbnailCacheSettings ThumbnailCache);
 
-/// <summary>
-/// Phase 4: unified settings dialog (status-bar gear or Ctrl+,), replacing the Phase 2 cache
-/// dialog. Sections: appearance (Q15 theme + transparency background), controls (Q3 / Q10
-/// wheel behaviour + RAW auto refinement), bottom filmstrip (Q11 Dock magnification switch
-/// and 1.2x - 2.4x factor) and memory / prefetch cache (Q8, unchanged behaviour incl. the
-/// live usage refresh and "release cache now"). The caller persists the result atomically.
-/// Windows-only UI: statically written, to be compiled and verified on Windows 11.
-/// </summary>
+/// <summary>Category navigation keeps each page's controls alive until the dialog closes.</summary>
 internal static partial class SettingsDialog
 {
     public static async Task<SettingsResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, AppSettings current,
@@ -35,59 +34,54 @@ internal static partial class SettingsDialog
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
 
-        var panel = new StackPanel { Spacing = 12, MinWidth = 400, Padding = new Thickness(0, 0, 12, 0) };
+        var windowModeRadios = new RadioButtons();
+        AutomationProperties.SetName(windowModeRadios, "窗口打开方式");
+        AddRadioOption(windowModeRadios, "独立多窗口（默认，方便并排对比）");
+        AddRadioOption(windowModeRadios, "单窗口复用（新打开的图片在已有窗口中切换并置顶）");
+        windowModeRadios.SelectedIndex = browse.SingleInstance ? 1 : 0;
 
-        // ---- appearance
-        panel.Children.Add(SectionHeader("外观", first: true));
+        const string defaultAppsLabel = "打开 Windows 默认应用设置";
+        var defaultApps = new Button { Content = WrappedText(defaultAppsLabel) };
+        AutomationProperties.SetName(defaultApps, defaultAppsLabel);
+        defaultApps.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps"));
+
         var themeRadios = new RadioButtons { Header = "界面主题" };
         themeRadios.Items.Add("跟随 Windows 系统");
         themeRadios.Items.Add("深色");
         themeRadios.Items.Add("浅色");
         themeRadios.SelectedIndex = (int)browse.Theme;
-        panel.Children.Add(themeRadios);
 
-        var backgroundBox = new ComboBox { Header = "透明图片底色", MinWidth = 200 };
+        var backgroundBox = new ComboBox { Header = "透明图片底色", MinWidth = 144 };
         backgroundBox.Items.Add("柔和棋盘格");
         backgroundBox.Items.Add("纯黑");
         backgroundBox.Items.Add("纯白");
         backgroundBox.Items.Add("深灰");
         backgroundBox.SelectedIndex = Math.Clamp((int)current.Viewer.TransparencyBackground, 0, 3);
-        panel.Children.Add(backgroundBox);
 
         // ---- frosted glass (4 floating buttons vs. Dock + Left/Right panels)
-        panel.Children.Add(SectionHeader("毛玻璃与透明度"));
-        FrameworkElement btnOpacityRow = CreatePercentSliderRow("悬浮按钮（4 个）背景不透明度", browse.ButtonGlassOpacity * 100.0, BrowseSettings.DefaultButtonGlassOpacity * 100.0, 0, 100, 5, out Slider btnOpacitySlider);
-        FrameworkElement btnBlurRow = CreatePercentSliderRow("悬浮按钮（4 个）模糊强度", browse.ButtonGlassBlur * 100.0, BrowseSettings.DefaultButtonGlassBlur * 100.0, 0, 200, 10, out Slider btnBlurSlider);
-        FrameworkElement btnBrightnessRow = CreatePercentSliderRow("悬浮按钮（4 个）明度", browse.ButtonGlassBrightness * 100.0, BrowseSettings.DefaultButtonGlassBrightness * 100.0, 0, 200, 5, out Slider btnBrightnessSlider);
-        FrameworkElement panelOpacityRow = CreatePercentSliderRow("Dock 栏与侧边面板背景不透明度", browse.PanelGlassOpacity * 100.0, BrowseSettings.DefaultPanelGlassOpacity * 100.0, 0, 100, 5, out Slider panelOpacitySlider);
-        FrameworkElement panelBlurRow = CreatePercentSliderRow("Dock 栏与侧边面板模糊强度", browse.PanelGlassBlur * 100.0, BrowseSettings.DefaultPanelGlassBlur * 100.0, 0, 200, 10, out Slider panelBlurSlider);
-        FrameworkElement panelBrightnessRow = CreatePercentSliderRow("Dock 栏与侧边面板明度", browse.PanelGlassBrightness * 100.0, BrowseSettings.DefaultPanelGlassBrightness * 100.0, 0, 200, 5, out Slider panelBrightnessSlider);
-        panel.Children.Add(btnOpacityRow);
-        panel.Children.Add(btnBlurRow);
-        panel.Children.Add(btnBrightnessRow);
-        panel.Children.Add(panelOpacityRow);
-        panel.Children.Add(panelBlurRow);
-        panel.Children.Add(panelBrightnessRow);
+        const string buttons = "悬浮按钮（4 个）";
+        const string panels = "Dock 栏与侧边面板";
+        FrameworkElement btnOpacityRow = CreatePercentSliderRow(buttons, "背景不透明度", browse.ButtonGlassOpacity * 100.0, BrowseSettings.DefaultButtonGlassOpacity * 100.0, 0, 100, 5, out Slider btnOpacitySlider);
+        FrameworkElement btnBlurRow = CreatePercentSliderRow(buttons, "模糊强度", browse.ButtonGlassBlur * 100.0, BrowseSettings.DefaultButtonGlassBlur * 100.0, 0, 200, 10, out Slider btnBlurSlider);
+        FrameworkElement btnBrightnessRow = CreatePercentSliderRow(buttons, "明度", browse.ButtonGlassBrightness * 100.0, BrowseSettings.DefaultButtonGlassBrightness * 100.0, 0, 200, 5, out Slider btnBrightnessSlider);
+        FrameworkElement panelOpacityRow = CreatePercentSliderRow(panels, "背景不透明度", browse.PanelGlassOpacity * 100.0, BrowseSettings.DefaultPanelGlassOpacity * 100.0, 0, 100, 5, out Slider panelOpacitySlider);
+        FrameworkElement panelBlurRow = CreatePercentSliderRow(panels, "模糊强度", browse.PanelGlassBlur * 100.0, BrowseSettings.DefaultPanelGlassBlur * 100.0, 0, 200, 10, out Slider panelBlurSlider);
+        FrameworkElement panelBrightnessRow = CreatePercentSliderRow(panels, "明度", browse.PanelGlassBrightness * 100.0, BrowseSettings.DefaultPanelGlassBrightness * 100.0, 0, 200, 5, out Slider panelBrightnessSlider);
 
         // ---- controls & browsing
-        panel.Children.Add(SectionHeader("操控与浏览"));
         var wheelRadios = new RadioButtons { Header = "鼠标滚轮" };
-        wheelRadios.Items.Add("以鼠标为中心缩放（默认）");
-        wheelRadios.Items.Add("切换上一张 / 下一张（按住 Ctrl + 滚轮仍可缩放）");
+        AddRadioOption(wheelRadios, "以鼠标为中心缩放（默认）");
+        AddRadioOption(wheelRadios, "切换上一张 / 下一张（按住 Ctrl + 滚轮仍可缩放）");
         wheelRadios.SelectedIndex = browse.Wheel == WheelAction.Navigate ? 1 : 0;
-        panel.Children.Add(wheelRadios);
 
         var rawToggle = new ToggleSwitch
         {
             Header = "RAW 自动后台精解",
-            OnContent = "开启：停留或放大后切换为 LibRaw 完整解码",
-            OffContent = "关闭：始终显示机内嵌入预览",
+            OnContent = WrappedText("开启：停留或放大后切换为 LibRaw 完整解码"),
+            OffContent = WrappedText("关闭：始终显示机内嵌入预览"),
             IsOn = browse.RawAutoRefine,
         };
-        panel.Children.Add(rawToggle);
 
-        // ---- filmstrip
-        panel.Children.Add(SectionHeader("底部缩略图栏"));
         var dockToggle = new ToggleSwitch
         {
             Header = "启用 macOS Dock 风格跟随放大",
@@ -105,8 +99,7 @@ internal static partial class SettingsDialog
             Value = browse.DockScale,
             IsEnabled = browse.DockMagnify,
             MaxWidth = 360,
-            HorizontalAlignment = HorizontalAlignment.Left,
-            MinWidth = 280,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
         };
         dockSlider.ThumbToolTipValueConverter = new ScaleFormatter();
         var dockHeader = new TextBlock();
@@ -115,34 +108,33 @@ internal static partial class SettingsDialog
         dockSlider.Header = dockHeader;
         dockSlider.ValueChanged += (_, _) => UpdateDockHeader();
         dockToggle.Toggled += (_, _) => dockSlider.IsEnabled = dockToggle.IsOn;
-        panel.Children.Add(dockToggle);
-        panel.Children.Add(dockSlider);
-
-        // ---- memory & prefetch cache (Phase 2 dialog content)
-        panel.Children.Add(SectionHeader("内存与预读缓存"));
         var cacheSection = new CacheSettingsSection(current.Cache, cache);
-        panel.Children.Add(cacheSection.Element);
-
-        // ---- Phase 6 (decision Q23): on-disk thumbnail cache
-        panel.Children.Add(SectionHeader("缩略图磁盘缓存"));
         var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, ownerHwnd);
-        panel.Children.Add(thumbSection.Element);
+
+        Grid layout = CreateLayout(xamlRoot,
+            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios),
+                CreateCard("系统文件关联与默认应用",
+                    WrappedText("安装后可在 Windows 默认应用中将《盯帧》设为图片默认查看器，或通过右键「打开方式」打开。"), defaultApps)]),
+            ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
+                CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
+                CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
+            ("浏览与操控", "\uE962", [CreateCard("鼠标与 RAW 解码", wheelRadios, rawToggle),
+                CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
+            ("缓存管理", "\uE7F8", [CreateCard("内存与预读缓存", cacheSection.Element),
+                CreateCard("本地缩略图磁盘缓存", thumbSection.Element)]),
+            ("关于", "\uE946", [CreateAboutCard()]));
 
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
             RequestedTheme = theme,
             Title = "设置",
-            Content = new ScrollViewer
-            {
-                Content = panel,
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-                HorizontalScrollMode = ScrollMode.Disabled,
-            },
+            Content = layout,
             PrimaryButtonText = "保存",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
+        dialog.Resources["ContentDialogMaxWidth"] = 760.0;
         AttachSmoothDim(dialog, onDimChanged);
 
         cacheSection.Start(dispatcher);
@@ -161,6 +153,7 @@ internal static partial class SettingsDialog
             return null;
         }
 
+        browse.SingleInstance = windowModeRadios.SelectedIndex == 1;
         browse.Theme = themeRadios.SelectedIndex switch
         {
             1 => AppTheme.Dark,
@@ -180,6 +173,175 @@ internal static partial class SettingsDialog
         browse.Normalize();
         var background = (BackgroundMode)Math.Clamp(backgroundBox.SelectedIndex, 0, 3);
         return new SettingsResult(cacheSection.Commit(), browse, background, thumbSection.Commit());
+    }
+
+    private const string XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
+
+    private static Grid CreateLayout(XamlRoot root, params (string Title, string Glyph, UIElement[] Cards)[] categories)
+    {
+        var layout = new Grid
+        {
+            Width = Math.Clamp(root.Size.Width - 80, 360, 688),
+            Height = Math.Clamp(root.Size.Height - 148, 220, 510),
+        };
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(layout.Width < 520 ? 132 : 168) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1) });
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        // The WinUI ListViewItem template supplies the subtle hover pill and 3 px accent indicator.
+        var rail = new ListView { SelectionMode = ListViewSelectionMode.Single, Padding = new Thickness(0, 0, 8, 0) };
+        AutomationProperties.SetName(rail, "设置分类");
+        ScrollViewer.SetHorizontalScrollMode(rail, ScrollMode.Disabled);
+        layout.Children.Add(rail);
+
+        var divider = (Border)XamlReader.Load($$"""
+            <Border xmlns="{{XamlNamespace}}" Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+            """);
+        Grid.SetColumn(divider, 1);
+        layout.Children.Add(divider);
+
+        var pages = new ScrollViewer[categories.Length];
+        for (int i = 0; i < categories.Length; i++)
+        {
+            var (title, glyph, cards) = categories[i];
+            var navContent = new Grid { ColumnSpacing = 9 };
+            navContent.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            navContent.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            navContent.Children.Add(new FontIcon { Glyph = glyph, FontSize = 16 });
+            TextBlock navLabel = WrappedText(title);
+            navLabel.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(navLabel, 1);
+            navContent.Children.Add(navLabel);
+            var item = new ListViewItem
+            {
+                Content = navContent,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                MinHeight = 42,
+                Padding = new Thickness(12, 3, 4, 3),
+            };
+            AutomationProperties.SetName(item, title);
+            rail.Items.Add(item);
+
+            var content = new StackPanel { Spacing = 10, Padding = new Thickness(18, 2, 16, 12) };
+            TextBlock heading = WrappedText(title);
+            heading.FontSize = 24;
+            heading.FontWeight = FontWeights.SemiBold;
+            heading.Margin = new Thickness(0, 0, 0, 4);
+            AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level1);
+            content.Children.Add(heading);
+            foreach (UIElement card in cards)
+            {
+                content.Children.Add(card);
+            }
+
+            var page = new ScrollViewer
+            {
+                Content = content,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollMode = ScrollMode.Disabled,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                Visibility = Visibility.Collapsed,
+            };
+            pages[i] = page;
+            Grid.SetColumn(page, 2);
+            layout.Children.Add(page);
+        }
+
+        rail.SelectionChanged += (_, _) =>
+        {
+            for (int i = 0; i < pages.Length; i++)
+            {
+                pages[i].Visibility = i == rail.SelectedIndex ? Visibility.Visible : Visibility.Collapsed;
+            }
+        };
+        rail.SelectedIndex = 0;
+        return layout;
+    }
+
+    private static Border CreateCard(string? title, params UIElement[] elements)
+    {
+        var card = (Border)XamlReader.Load($$"""
+            <Border xmlns="{{XamlNamespace}}" CornerRadius="8" Padding="16,14" BorderThickness="1"
+                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}" />
+            """);
+        var panel = new StackPanel { Spacing = 12 };
+        if (title is not null)
+        {
+            TextBlock heading = WrappedText(title);
+            heading.FontSize = 16;
+            heading.FontWeight = FontWeights.SemiBold;
+            AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level2);
+            panel.Children.Add(heading);
+        }
+        foreach (UIElement element in elements)
+        {
+            panel.Children.Add(element);
+        }
+        card.Child = panel;
+        return card;
+    }
+
+    private static Border CreateAboutCard()
+    {
+        var identity = new Grid();
+        if (LoadAboutIcon() is BitmapImage icon)
+        {
+            identity.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(64) });
+            identity.ColumnSpacing = 14;
+            var image = new Image { Width = 64, Height = 64, Source = icon };
+            AutomationProperties.SetName(image, "盯帧应用图标");
+            identity.Children.Add(image);
+        }
+        identity.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+
+        var details = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        TextBlock title = WrappedText("盯帧 | Yet Another Image Viewer");
+        title.FontSize = 18;
+        title.FontWeight = FontWeights.SemiBold;
+        details.Children.Add(title);
+        Version? version = typeof(SettingsDialog).Assembly.GetName().Version;
+        if (version is not null)
+        {
+            details.Children.Add(WrappedText($"版本 {version.ToString(version.Revision == 0 ? 3 : 4)}"));
+        }
+        Grid.SetColumn(details, identity.ColumnDefinitions.Count - 1);
+        identity.Children.Add(details);
+
+        return CreateCard(null, identity,
+            WrappedText("Windows 11 原生极速、全格式、真 HDR 看图软件"),
+            WrappedText("GNU General Public License v3.0 (GPL-3.0)"),
+            new HyperlinkButton
+            {
+                Content = "GitHub 项目主页",
+                NavigateUri = new Uri("https://github.com/EnderBull/Yet-Another-Image-Viewer"),
+            });
+    }
+
+    private static BitmapImage? LoadAboutIcon()
+    {
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon-512.png");
+        try
+        {
+            using FileStream file = File.OpenRead(iconPath);
+            using var stream = file.AsRandomAccessStream();
+            var icon = new BitmapImage();
+            icon.SetSource(stream);
+            return icon;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException)
+        {
+            return null;
+        }
+    }
+
+    private static TextBlock WrappedText(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap };
+
+    internal static void AddRadioOption(RadioButtons group, string text)
+    {
+        var option = new RadioButton { Content = WrappedText(text) };
+        AutomationProperties.SetName(option, text);
+        group.Items.Add(option);
     }
 
     /// <summary>
@@ -314,18 +476,7 @@ internal static partial class SettingsDialog
         }
     }
 
-    private static TextBlock SectionHeader(string text, bool first = false)
-    {
-        var header = new TextBlock { Text = text, Margin = new Thickness(0, first ? 0 : 12, 0, 0) };
-        if (Application.Current.Resources.TryGetValue("SubtitleTextBlockStyle", out object? style) && style is Style s)
-        {
-            header.Style = s;
-            header.FontSize = 16;
-        }
-        return header;
-    }
-
-    private static FrameworkElement CreatePercentSliderRow(string label, double initialPercent, double defaultPercent,
+    private static FrameworkElement CreatePercentSliderRow(string group, string label, double initialPercent, double defaultPercent,
                                                            double min, double max, double step, out Slider slider)
     {
         var s = new Slider
@@ -337,11 +488,11 @@ internal static partial class SettingsDialog
             LargeChange = step * 2,
             Value = Math.Clamp(initialPercent, min, max),
             MaxWidth = 360,
-            MinWidth = 280,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             ThumbToolTipValueConverter = new PercentFormatter(),
         };
-        var headerText = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var headerText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
+        AutomationProperties.SetName(s, group + label);
         var resetButton = new Button
         {
             Width = 26,
@@ -355,7 +506,7 @@ internal static partial class SettingsDialog
             Content = new FontIcon { Glyph = "\uE7A7", FontSize = 12 },
         };
         ToolTipService.SetToolTip(resetButton, string.Create(CultureInfo.InvariantCulture, $"恢复默认 ({Math.Round(defaultPercent):0}%)"));
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(resetButton, $"恢复{label}默认值");
+        AutomationProperties.SetName(resetButton, $"恢复{group}{label}默认值");
 
         void SyncState()
         {
@@ -368,14 +519,14 @@ internal static partial class SettingsDialog
         s.ValueChanged += (_, _) => SyncState();
         resetButton.Click += (_, _) => s.Value = defaultPercent;
 
-        var headerRow = new Grid { ColumnSpacing = 8, MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left };
+        var headerRow = new Grid { ColumnSpacing = 8 };
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         headerRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         headerRow.Children.Add(headerText);
         Grid.SetColumn(resetButton, 1);
         headerRow.Children.Add(resetButton);
 
-        var container = new StackPanel { Spacing = 2, MaxWidth = 360, HorizontalAlignment = HorizontalAlignment.Left };
+        var container = new StackPanel { Spacing = 2, MaxWidth = 360 };
         container.Children.Add(headerRow);
         container.Children.Add(s);
         slider = s;
@@ -412,7 +563,7 @@ internal static partial class SettingsDialog
         private readonly TextBlock _path = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Opacity = 0.85 };
         private readonly NumberBox _size;
         private readonly NumberBox _age;
-        private readonly TextBlock _usage = new() { Opacity = 0.85 };
+        private readonly TextBlock _usage = new() { Opacity = 0.85, TextWrapping = TextWrapping.Wrap };
         private readonly Button _clear = new() { Content = "手动清理缓存" };
         private int _statsRequest;
 
@@ -424,8 +575,8 @@ internal static partial class SettingsDialog
             _enabled = new ToggleSwitch
             {
                 Header = "本地磁盘缩略图缓存",
-                OnContent = "开启：再次打开同一文件夹时缩略图秒出",
-                OffContent = "关闭：只使用内存缓存",
+                OnContent = WrappedText("开启：再次打开同一文件夹时缩略图秒出"),
+                OffContent = WrappedText("关闭：只使用内存缓存"),
                 IsOn = _settings.DiskCacheEnabled,
             };
             _size = new NumberBox
@@ -479,9 +630,12 @@ internal static partial class SettingsDialog
             var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             buttons.Children.Add(browse);
             buttons.Children.Add(reset);
-            var usageRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+            var usageRow = new Grid { ColumnSpacing = 12 };
+            usageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            usageRow.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             usageRow.Children.Add(_clear);
             _usage.VerticalAlignment = VerticalAlignment.Center;
+            Grid.SetColumn(_usage, 1);
             usageRow.Children.Add(_usage);
 
             var element = new StackPanel { Spacing = 10 };

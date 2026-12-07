@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Microsoft.UI.Xaml;
+using Yaiv.App.Interop;
+using Yaiv.App.Settings;
 
 namespace Yaiv.App;
 
@@ -15,12 +17,30 @@ public partial class App : Application
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
         // Unpackaged app: the shell passes the double-clicked file on the command line.
-        // Each launch is an independent window/process (decision Q5, default multi-window).
         string? initialPath = Environment.GetCommandLineArgs()
             .Skip(1)
             .FirstOrDefault(a => !string.IsNullOrWhiteSpace(a) && !a.StartsWith("--", StringComparison.Ordinal));
 
-        _window = new MainWindow(initialPath);
+        AppSettings settings = AppSettings.Load();
+        SingleInstanceHost? host = null;
+        if (settings.Browse.SingleInstance)
+        {
+            if (SingleInstanceHost.TryForwardToExistingInstance(initialPath, connectTimeoutMs: 0))
+            {
+                Environment.Exit(0);
+            }
+
+            // Claim the listener before creating a window. A concurrent launch may have won
+            // after the first probe or may still be handling another request.
+            var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
+            host = SingleInstanceHost.TryStart(path => dispatcher.TryEnqueue(() => _window?.OpenForwardedPath(path)));
+            if (host is null && SingleInstanceHost.TryForwardToExistingInstance(initialPath))
+            {
+                Environment.Exit(0);
+            }
+        }
+
+        _window = new MainWindow(initialPath, settings, host);
         _window.Activate();
     }
 }

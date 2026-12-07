@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Yaiv.App.Interop;
@@ -26,10 +28,22 @@ internal sealed class AppSettings
     /// <summary>Phase 6 (decisions Q17-Q22): thumbnail gallery, pinned folders, card-copy targets.</summary>
     public GallerySettings Gallery { get; set; } = new();
 
-    public static string FilePath { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "YetAnotherImageViewer",
-        "settings.json");
+    internal static string DataDirectory { get; } = GetDataDirectory();
+
+    public static string FilePath { get; } = Path.Combine(DataDirectory, "settings.json");
+
+    private static readonly string SaveMutexName = "Yaiv.Settings." +
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FilePath.ToUpperInvariant())).AsSpan(0, 8));
+
+    private static string GetDataDirectory()
+    {
+        string? localData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
+        if (localData is null || !Path.IsPathFullyQualified(localData))
+        {
+            localData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+        }
+        return Path.Combine(localData, "YetAnotherImageViewer");
+    }
 
     public static AppSettings Load()
     {
@@ -63,7 +77,7 @@ internal sealed class AppSettings
     }
 
     /// <summary>Writes atomically (temp file + replace). Returns false with a message on failure.</summary>
-    public bool TrySave(out string? error)
+    public bool TrySave(out string? error, bool updateWindowMode = false)
     {
         error = null;
         try
@@ -77,15 +91,38 @@ internal sealed class AppSettings
             ThumbnailCache.Normalize();
             Gallery ??= new GallerySettings();
             Gallery.Normalize();
-            string? directory = Path.GetDirectoryName(FilePath);
-            if (!string.IsNullOrEmpty(directory))
+            using var saveMutex = new Mutex(false, SaveMutexName);
+            try
             {
-                Directory.CreateDirectory(directory);
+                if (!saveMutex.WaitOne(TimeSpan.FromSeconds(2)))
+                {
+                    error = "另一个窗口正在保存设置，请重试。";
+                    return false;
+                }
             }
-            string temp = FilePath + ".tmp";
-            File.WriteAllText(temp, JsonSerializer.Serialize(this, SettingsJsonContext.Default.AppSettings));
-            File.Move(temp, FilePath, overwrite: true);
-            return true;
+            catch (AbandonedMutexException)
+            {
+                // The previous writer exited before releasing the mutex. We own it now.
+            }
+
+            try
+            {
+                // Other windows can still be open after enabling reuse. An unrelated save
+                // from an older window must not overwrite the persisted window mode.
+                if (!updateWindowMode)
+                {
+                    Browse.SingleInstance = Load().Browse.SingleInstance;
+                }
+                Directory.CreateDirectory(DataDirectory);
+                string temp = FilePath + ".tmp";
+                File.WriteAllText(temp, JsonSerializer.Serialize(this, SettingsJsonContext.Default.AppSettings));
+                File.Move(temp, FilePath, overwrite: true);
+                return true;
+            }
+            finally
+            {
+                saveMutex.ReleaseMutex();
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
@@ -207,6 +244,8 @@ internal sealed class BrowseSettings
 
     public AppTheme Theme { get; set; } = AppTheme.System;
 
+    public bool SingleInstance { get; set; } = false;
+
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
 
     /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>
@@ -309,10 +348,7 @@ internal sealed class ThumbnailCacheSettings
 
     public ThumbnailCacheSettings Clone() => (ThumbnailCacheSettings)MemberwiseClone();
 
-    public static string DefaultDirectory { get; } = Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-        "YetAnotherImageViewer",
-        "ThumbCache");
+    public static string DefaultDirectory { get; } = Path.Combine(AppSettings.DataDirectory, "ThumbCache");
 
     public string EffectiveDirectory => string.IsNullOrWhiteSpace(CacheDirectory) ? DefaultDirectory : CacheDirectory;
 

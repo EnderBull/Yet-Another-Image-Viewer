@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[CmdletBinding()]
+param(
+    [string]$Version,
+    [switch]$SkipNative,
+    [switch]$SkipInno,
+    [string]$OutputDir
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+$repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$cacheRoot = Join-Path $repoRoot '.cache'
+$appProject = Join-Path $repoRoot 'src\Yaiv.App\Yaiv.App.csproj'
+if (-not $Version) {
+    [xml]$project = Get-Content -LiteralPath $appProject -Raw
+    $Version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
+}
+if ($Version -notmatch '\A[0-9]+(\.[0-9]+){1,3}(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?\z') {
+    throw "Invalid installer version '$Version'."
+}
+
+if (-not $OutputDir) {
+    $OutputDir = Join-Path $cacheRoot 'dist'
+}
+$OutputDir = [IO.Path]::GetFullPath($ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDir))
+$OutputDir = $OutputDir.TrimEnd('\')
+$cachePrefix = $cacheRoot + '\'
+if (-not $OutputDir.StartsWith($cachePrefix, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputDir must be a directory under the repository .cache folder.'
+}
+
+function Invoke-Checked([string]$File, [string[]]$Arguments) {
+    & $File @Arguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "'$File' failed with exit code $LASTEXITCODE."
+    }
+}
+
+function Get-InnoCompiler {
+    $compiler = Get-Command ISCC.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($compiler) {
+        return $compiler.Source
+    }
+    foreach ($root in @((Join-Path $env:LOCALAPPDATA 'Programs'), ${env:ProgramFiles(x86)}, $env:ProgramFiles)) {
+        if ($root) {
+            $candidate = Join-Path $root 'Inno Setup 6\ISCC.exe'
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+                return $candidate
+            }
+        }
+    }
+    throw 'Inno Setup 6 (ISCC.exe) was not found.'
+}
+
+# Each invocation builds into an empty staging folder, so old dependencies cannot leak into a new installer.
+$packageDir = Join-Path $cacheRoot ('package-stage\' + [Guid]::NewGuid().ToString('N'))
+$stageDir = Join-Path $packageDir 'app'
+$tempDir = Join-Path $packageDir 'temp'
+$null = New-Item -ItemType Directory -Path $stageDir, $tempDir -Force
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+$env:TEMP = $tempDir
+$env:TMP = $tempDir
+try {
+    if (-not $SkipNative) {
+        Write-Host 'Building the Release native DLL...'
+        & (Join-Path $PSScriptRoot 'build-windows.ps1') -Configuration Release -SkipApp
+    }
+
+    # The WinUI build output includes the unpackaged app's XBF pages and PRI index.
+    Write-Host 'Staging the Release x64 application...'
+    Invoke-Checked 'dotnet' @('build', $appProject, '-c', 'Release', '-p:Platform=x64', '--no-restore', '-o', $stageDir)
+
+    foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
+        'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
+        if (-not (Test-Path -LiteralPath (Join-Path $stageDir $name) -PathType Leaf)) {
+            throw "The staged application is missing '$name'."
+        }
+    }
+    foreach ($symbol in Get-ChildItem -LiteralPath $stageDir -Filter '*.pdb' -File -Recurse) {
+        Remove-Item -LiteralPath $symbol.FullName -Force
+    }
+    Write-Host "Verified staging: $stageDir"
+
+    if ($SkipInno) {
+        return
+    }
+
+    $iscc = Get-InnoCompiler
+    $baseName = "Yaiv-Setup-$Version-x64"
+    $buildOutput = Join-Path $packageDir 'installer'
+    $null = New-Item -ItemType Directory -Path $buildOutput, $OutputDir -Force
+    $innoScript = Join-Path $repoRoot 'installer\yaiv.iss'
+    Write-Host "Compiling the installer with $iscc..."
+    Invoke-Checked $iscc @("/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
+        "/DOutputBaseFilename=$baseName", $innoScript)
+
+    $compiled = Get-Item -LiteralPath (Join-Path $buildOutput "$baseName.exe")
+    if ($compiled.Length -le 0) {
+        throw 'ISCC produced an empty installer.'
+    }
+    $installerPath = Join-Path $OutputDir $compiled.Name
+    Move-Item -LiteralPath $compiled.FullName -Destination $installerPath -Force
+    $installer = Get-Item -LiteralPath $installerPath
+    Write-Host ('Installer: {0} ({1:N2} MB)' -f $installer.FullName, ($installer.Length / 1MB))
+}
+finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+}

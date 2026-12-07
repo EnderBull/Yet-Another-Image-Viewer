@@ -7,6 +7,28 @@ namespace Yaiv.App.Interop;
 internal static partial class WindowChrome
 {
     private const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+    private const int SW_RESTORE = 9;
+
+    [LibraryImport("user32.dll")]
+    private static partial int IsIconic(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    private static partial int ShowWindow(nint hwnd, int command);
+
+    [LibraryImport("user32.dll")]
+    private static partial int SetForegroundWindow(nint hwnd);
+
+    [LibraryImport("user32.dll")]
+    internal static partial int AllowSetForegroundWindow(uint processId);
+
+    public static void BringToForeground(nint hwnd)
+    {
+        if (IsIconic(hwnd) != 0)
+        {
+            ShowWindow(hwnd, SW_RESTORE);
+        }
+        SetForegroundWindow(hwnd);
+    }
 
     [LibraryImport("dwmapi.dll")]
     private static partial int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);

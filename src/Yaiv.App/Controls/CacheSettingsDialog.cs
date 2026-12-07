@@ -56,9 +56,9 @@ internal sealed class CacheSettingsSection
         };
 
         _burstRadios = new RadioButtons { Header = "连播突发缓存（按住方向键时）" };
-        _burstRadios.Items.Add("自动：本机物理内存的 50%（推荐）");
-        _burstRadios.Items.Add("自定义固定大小");
-        _burstRadios.Items.Add("动态不限（仅保留可用内存 15% 安全余量）");
+        SettingsDialog.AddRadioOption(_burstRadios, "自动：本机物理内存的 50%（推荐）");
+        SettingsDialog.AddRadioOption(_burstRadios, "自定义固定大小");
+        SettingsDialog.AddRadioOption(_burstRadios, "动态不限（仅保留可用内存 15% 安全余量）");
         _burstRadios.SelectedIndex = _edited.BurstPolicy switch
         {
             BurstPolicy.Fixed => FixedItem,
