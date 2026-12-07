@@ -778,6 +778,13 @@ YAIV_API yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, c
                                                      int32_t annotation_count, const yaiv_edit_point* points,
                                                      int32_t point_count, const yaiv_export_options* options,
                                                      int32_t* cancel_flag);
+/* Measures the tight rendered pixel bounds of a text annotation relative to
+ * its top-left anchor, using the exact same DirectWrite rasteriser that draws
+ * it. include_background non-zero expands to the rounded background card;
+ * outline_width_fraction > 0 expands by the outline radius. */
+YAIV_API yaiv_status YAIV_CALL yaiv_edit_measure_text(const char* utf8_text, float font_px,
+                                                      int32_t include_background, float outline_width_fraction,
+                                                      yaiv_rect_f* out_bounds);
 /* Releases the preview proxy kept between yaiv_edit_render_preview calls
  * (call when the editor closes; previews keep working afterwards). */
 YAIV_API void YAIV_CALL yaiv_edit_trim(void);

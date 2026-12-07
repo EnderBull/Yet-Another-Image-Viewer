@@ -803,6 +803,10 @@ internal static unsafe partial class NativeMethods
                                              int annotationCount, NativeEditPoint* points, int pointCount,
                                              in NativeExportOptions options, int* cancelFlag);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_measure_text", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int EditMeasureText(string utf8Text, float fontPx, int includeBackground,
+                                              float outlineWidthFraction, out NativeRectF outBounds);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_trim")]
     public static partial void EditTrim();
 

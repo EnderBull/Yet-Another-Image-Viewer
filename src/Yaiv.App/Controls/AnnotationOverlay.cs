@@ -40,12 +40,7 @@ public sealed class AnnotationOverlay : Canvas
     private readonly List<UIElement> _pending = new();
     private readonly Rectangle _selBorder;
     private readonly Rectangle[] _selHandles = new Rectangle[8];
-    private readonly TextBlock _measureBlock = new()
-    {
-        FontFamily = new FontFamily("Microsoft YaHei UI"),
-        FontWeight = FontWeights.SemiBold,
-        TextWrapping = TextWrapping.NoWrap,
-    };
+    private readonly Dictionary<(string Text, int Px, bool Bg, int OutlineMilli), (float L, float T, float W, float H)> _textMeasureCache = new();
 
     private ImageViewer? _viewer;
     private CropOverlay? _cropLayer;
@@ -281,28 +276,40 @@ public sealed class AnnotationOverlay : Canvas
             NormPoint anchor = a.Points[0];
             double scale = Math.Max(0.05, ViewScale);
             double fontPx = Math.Max(4.0, a.FontSize * LongEdgePixels);
-            double fontDips = Math.Max(4.0, fontPx * scale);
+            string txt = string.IsNullOrEmpty(a.Text) ? "请输入…" : a.Text;
+            float outlineFrac = a.TextOutline ? (a.TextOutlineWidth > 0f ? a.TextOutlineWidth : 0.06f) : 0f;
 
-            _measureBlock.FontSize = fontDips;
-            _measureBlock.Text = string.IsNullOrEmpty(a.Text) ? "请输入…" : a.Text;
-            _measureBlock.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            // Measure via the exact same native DirectWrite rasteriser that draws the pixels,
+            // capped to [16..256] px and scaled linearly so even 100 MP images measure in <0.5 ms.
+            float samplePx = (float)Math.Clamp(fontPx, 16.0, 256.0);
+            int keyPx = (int)Math.Round(samplePx);
+            int keyOutline = (int)Math.Round(outlineFrac * 1000f);
+            var key = (txt, keyPx, a.TextBackground, keyOutline);
+            if (!_textMeasureCache.TryGetValue(key, out var measured))
+            {
+                if (NativeEdit.TryMeasureText(txt, samplePx, a.TextBackground, outlineFrac,
+                                              out float ml, out float mt, out float mw, out float mh))
+                {
+                    measured = (ml, mt, mw, mh);
+                }
+                else
+                {
+                    measured = (0f, 0f, samplePx * Math.Max(1, txt.Length) * 0.8f, samplePx * 1.2f);
+                }
+                if (_textMeasureCache.Count >= 64)
+                {
+                    _textMeasureCache.Clear();
+                }
+                _textMeasureCache[key] = measured;
+            }
 
-            double boxW = Math.Max(_measureBlock.DesiredSize.Width / scale, 20.0 / scale);
-            double boxH = Math.Max(_measureBlock.DesiredSize.Height / scale, 16.0 / scale);
-            double extra = 0.0;
-            if (a.TextBackground)
-            {
-                extra = Math.Max(extra, Math.Max(2.0, fontPx * 0.15));
-            }
-            if (a.TextOutline)
-            {
-                float frac = a.TextOutlineWidth > 0f ? a.TextOutlineWidth : 0.06f;
-                extra = Math.Max(extra, Math.Max(1.0, fontPx * frac));
-            }
-            double xPx = anchor.X * W - extra;
-            double yPx = anchor.Y * H - extra;
-            return new NormRect((float)(xPx / W), (float)(yPx / H),
-                                (float)((boxW + extra * 2.0) / W), (float)((boxH + extra * 2.0) / H));
+            double k = fontPx / samplePx;
+            double padImg = 2.5 / scale;  // tiny visual breathing margin around the tight ink
+            double xPx = anchor.X * W + measured.L * k - padImg;
+            double yPx = anchor.Y * H + measured.T * k - padImg;
+            double textW = Math.Max(measured.W * k + padImg * 2.0, 18.0 / scale);
+            double textH = Math.Max(measured.H * k + padImg * 2.0, 14.0 / scale);
+            return new NormRect((float)(xPx / W), (float)(yPx / H), (float)(textW / W), (float)(textH / H));
         }
 
         if (a.Points.Length == 0)

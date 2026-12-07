@@ -164,6 +164,34 @@ internal static unsafe class NativeEdit
 
     public static bool IsFormatSupported(ExportFormat format, bool hdr) => NativeMethods.ExportFormatSupported(format, hdr ? 1 : 0) != 0;
 
+    /// <summary>Measures exact DirectWrite text pixel bounds relative to the top-left anchor.</summary>
+    public static bool TryMeasureText(string text, float fontPx, bool includeBackground, float outlineWidthFraction,
+                                      out float left, out float top, out float width, out float height)
+    {
+        left = top = width = height = 0f;
+        if (string.IsNullOrEmpty(text) || !(fontPx >= 1f))
+        {
+            return false;
+        }
+        try
+        {
+            if (NativeMethods.EditMeasureText(text, fontPx, includeBackground ? 1 : 0, outlineWidthFraction,
+                                              out NativeRectF r) == NativeStatus.Ok &&
+                r.Width > 0f && r.Height > 0f)
+            {
+                left = r.X;
+                top = r.Y;
+                width = r.Width;
+                height = r.Height;
+                return true;
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+        }
+        return false;
+    }
+
     /// <summary>Releases the native preview proxy (editor closed).</summary>
     public static void Trim()
     {

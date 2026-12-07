@@ -432,6 +432,101 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
     }
 }
 
+yaiv_status YAIV_CALL yaiv_edit_measure_text(const char* utf8Text, float fontPx, int32_t includeBackground,
+                                             float outlineWidthFraction, yaiv_rect_f* outBounds) {
+    if (outBounds == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    *outBounds = yaiv_rect_f{0.0f, 0.0f, 0.0f, 0.0f};
+    if (utf8Text == nullptr || utf8Text[0] == '\0' || !std::isfinite(fontPx) || fontPx < 1.0f || fontPx > 4096.0f) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        std::size_t n = 0;
+        while (n < kMaxTextBytes && utf8Text[n] != '\0') {
+            ++n;
+        }
+        core::TextRasterizer raster = edit::PlatformTextRasterizer();
+        if (!raster) {
+            return YAIV_E_UNSUPPORTED;
+        }
+        core::TextMask mask;
+        if (!raster(std::string_view(utf8Text, n), fontPx, mask) || mask.width == 0 || mask.height == 0 ||
+            mask.alpha.size() != static_cast<std::size_t>(mask.width) * mask.height) {
+            return YAIV_E_FAILED;
+        }
+        float left = -static_cast<float>(mask.originX);
+        float top = -static_cast<float>(mask.originY);
+        float right = left + static_cast<float>(mask.width);
+        float bottom = top + static_cast<float>(mask.height);
+
+        if (includeBackground != 0) {
+            const float pad = std::max(2.0f, fontPx * 0.15f);
+            left -= pad;
+            top -= pad;
+            right += pad;
+            bottom += pad;
+        } else {
+            // Scan tight visible glyph ink so the selection box hugs actual pixels (no ascender/descender air).
+            std::uint32_t minX = mask.width;
+            std::uint32_t minY = mask.height;
+            std::uint32_t maxX = 0;
+            std::uint32_t maxY = 0;
+            bool any = false;
+            for (std::uint32_t y = 0; y < mask.height; ++y) {
+                const std::uint8_t* row = mask.alpha.data() + static_cast<std::size_t>(y) * mask.width;
+                for (std::uint32_t x = 0; x < mask.width; ++x) {
+                    if (row[x] > 8u) {
+                        if (!any) {
+                            minX = maxX = x;
+                            minY = maxY = y;
+                            any = true;
+                        } else {
+                            if (x < minX) minX = x;
+                            if (x > maxX) maxX = x;
+                            if (y < minY) minY = y;
+                            if (y > maxY) maxY = y;
+                        }
+                    }
+                }
+            }
+            if (any) {
+                left = static_cast<float>(static_cast<int>(minX) - mask.originX);
+                top = static_cast<float>(static_cast<int>(minY) - mask.originY);
+                right = static_cast<float>(static_cast<int>(maxX) + 1 - mask.originX);
+                bottom = static_cast<float>(static_cast<int>(maxY) + 1 - mask.originY);
+            }
+        }
+        if (std::isfinite(outlineWidthFraction) && outlineWidthFraction > 0.0f) {
+            const float r = std::max(1.0f, std::round(fontPx * std::clamp(outlineWidthFraction, 0.0f, 0.30f)));
+            const float oLeft = -static_cast<float>(mask.originX) - r;
+            const float oTop = -static_cast<float>(mask.originY) - r;
+            const float oRight = -static_cast<float>(mask.originX) + static_cast<float>(mask.width) + r;
+            const float oBottom = -static_cast<float>(mask.originY) + static_cast<float>(mask.height) + r;
+            if (includeBackground == 0) {
+                left -= r;
+                top -= r;
+                right += r;
+                bottom += r;
+            } else {
+                left = std::min(left, oLeft);
+                top = std::min(top, oTop);
+                right = std::max(right, oRight);
+                bottom = std::max(bottom, oBottom);
+            }
+        }
+        outBounds->x = left;
+        outBounds->y = top;
+        outBounds->width = std::max(1.0f, right - left);
+        outBounds->height = std::max(1.0f, bottom - top);
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
 void YAIV_CALL yaiv_edit_trim(void) {
     ProxyCache& cache = Proxies();
     std::shared_ptr<const core::FloatImage> drop;
