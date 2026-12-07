@@ -162,6 +162,7 @@ public sealed partial class MainWindow : Window
 
         SetupWindowChrome();
         ApplyAppearance();
+        SettingsDialog.AnimateModalScrim(ModalScrim, show: false, immediate: true);
 
         RootGrid.PreviewKeyDown += OnPreviewKeyDown;
         RootGrid.PreviewKeyUp += OnPreviewKeyUp;
@@ -2089,8 +2090,7 @@ public sealed partial class MainWindow : Window
         {
             ReleaseHeldKey();
             SettingsResult? updated = await SettingsDialog.ShowAsync(
-                root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue,
-                onDimChanged: active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+                root, RootGrid.ActualTheme, AppConfig, _cache, DispatcherQueue, modalScrim: ModalScrim);
             if (updated is null)
             {
                 return;
@@ -2118,7 +2118,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
-            ModalScrim.Opacity = 0.0;
+            SettingsDialog.AnimateModalScrim(ModalScrim, show: false);
             UpdateGlassSuppression();
             if (_viewerMode)
             {
@@ -2724,7 +2724,7 @@ public sealed partial class MainWindow : Window
                 CloseButtonText = "取消",
                 DefaultButton = Microsoft.UI.Xaml.Controls.ContentDialogButton.Primary,
             };
-            SettingsDialog.AttachSmoothDim(dialog, active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+            SettingsDialog.AttachSmoothDim(dialog, ModalScrim);
             bool deleteKey = false;
             void ConfirmViaDelete()
             {
@@ -2757,7 +2757,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _deleteDialogOpen = false;
-            ModalScrim.Opacity = 0.0;
+            SettingsDialog.AnimateModalScrim(ModalScrim, show: false);
             UpdateGlassSuppression();
         }
         if (confirmed && string.Equals(path, _currentPath, StringComparison.Ordinal) && index == _currentIndex)

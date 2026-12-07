@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
@@ -87,6 +90,8 @@ public sealed partial class ImageViewer : UserControl
     private NativeImage? _pendingFull;
     private NativeImage? _baseSource;    // shared pixels of the base layer (re-shown by the software fallback)
     private NativeDisplayInfo _display;
+    private CompositionRoundedRectangleGeometry? _sdrClipGeometry;
+    private CompositionGeometricClip? _sdrClip;
     private BackgroundMode _background = BackgroundMode.Checkerboard;
     private bool _hdrOutput = true;
     private DispatcherQueueTimer? _displayTimer;
@@ -889,6 +894,7 @@ public sealed partial class ImageViewer : UserControl
         Debug.WriteLine($"[ImageViewer] D3D11 renderer ready (feature level 0x{info.FeatureLevel:X}, WARP={info.IsWarp != 0})");
         ResizeRenderer();
         RefreshDisplay();
+        UpdateSdrCompositionClip();
         StartDisplayPolling();
 
         if (_pendingBase is NativeImage pendingBase)
@@ -1012,10 +1018,53 @@ public sealed partial class ImageViewer : UserControl
         }
         bool changed = _renderer.UpdateDisplay(WindowHandle, out NativeDisplayInfo info);
         _display = info;
+        UpdateSdrCompositionClip();
         if (changed)
         {
             RequestRender();
             DisplayChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
+    /// <summary>
+    /// On SDR displays, applies a subtle GPU geometric clip to RenderPanel so Windows 11 DWM
+    /// always composites it through the standard desktop compositor (preventing NVIDIA/WDDM 3.2
+    /// opaque MPO idle-demotion brightness shifts). On HDR displays, clears the clip so FP16
+    /// HDR MPO direct scanout stays completely unclamped.
+    /// </summary>
+    private void UpdateSdrCompositionClip()
+    {
+        if (_useFallback)
+        {
+            return;
+        }
+        Visual visual = ElementCompositionPreview.GetElementVisual(RenderPanel);
+        if (DisplayIsHdr)
+        {
+            if (visual.Clip is not null)
+            {
+                visual.Clip = null;
+            }
+            return;
+        }
+        float w = (float)Math.Max(Host.ActualWidth, RenderPanel.ActualWidth);
+        float h = (float)Math.Max(Host.ActualHeight, RenderPanel.ActualHeight);
+        if (w <= 0f || h <= 0f)
+        {
+            return;
+        }
+        if (_sdrClipGeometry is null || _sdrClip is null)
+        {
+            Compositor compositor = visual.Compositor;
+            _sdrClipGeometry = compositor.CreateRoundedRectangleGeometry();
+            _sdrClip = compositor.CreateGeometricClip(_sdrClipGeometry);
+        }
+        _sdrClipGeometry.Offset = Vector2.Zero;
+        _sdrClipGeometry.Size = new Vector2(w, h);
+        _sdrClipGeometry.CornerRadius = new Vector2(0.5f, 0.5f);
+        if (!ReferenceEquals(visual.Clip, _sdrClip))
+        {
+            visual.Clip = _sdrClip;
         }
     }
 
@@ -1183,6 +1232,7 @@ public sealed partial class ImageViewer : UserControl
         // WinUI 3 composition (clamping FP16 HDR output). SwapChainPanel clips
         // itself to its own bounds natively.
         PictureCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        UpdateSdrCompositionClip();
         if (_transitionActive)
         {
             StopAnimation();

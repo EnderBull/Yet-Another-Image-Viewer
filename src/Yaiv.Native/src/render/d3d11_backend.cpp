@@ -335,8 +335,10 @@ public:
                 (layer1 && layer1->gpu) ? static_cast<const D3D11Texture*>(layer1->gpu.get())->textureId : 0;
 
             core::RenderConstants gpuConstants = constants;
-            // SDR swap chains (R10G10B10A2_UNORM / B8G8R8A8_UNORM, G22_NONE_P709) require exact
-            // linear-to-sRGB encoding in PSMain; HDR swap chains (FP16, G10_NONE_P709) stay linear.
+            // Signal swap-chain output mode to PSMain:
+            //   z = premultiplied alpha output (for DXGI_ALPHA_MODE_PREMULTIPLIED over Mica)
+            //   w = linear-to-sRGB encoding (for SDR G22 swap chains)
+            gpuConstants.frostedBrightness[2] = alphaIgnored_ ? 0.0f : 1.0f;
             gpuConstants.frostedBrightness[3] = hdrSwapChain_ ? 0.0f : 1.0f;
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -674,12 +676,13 @@ private:
             return false;
         }
 
-        // On HDR displays: use FP16 linear scRGB (R16G16B16A16_FLOAT + G10_NONE_P709) for unclamped HDR.
-        // On SDR displays: use native 10-bit G22 sRGB (R10G10B10A2_UNORM -> B8G8R8A8_UNORM fallback)
-        // matching the desktop's G22 color space, completely preventing Windows 11 DWM MPO idle
-        // demotion gamma shifts (4-second brightness jump on FP16-on-SDR) while preserving 10-bit gradation.
+        // On HDR displays: use FP16 linear scRGB (R16G16B16A16_FLOAT + ALPHA_MODE_IGNORE + G10_NONE_P709)
+        // for unclamped HDR direct scanout.
+        // On SDR displays: use WinUI-native BGRA8 premultiplied sRGB (B8G8R8A8_UNORM + ALPHA_MODE_PREMULTIPLIED
+        // + G22_NONE_P709) so the swap chain matches DWM's desktop composition surface identically and never
+        // triggers NVIDIA/Win11 opaque Hardware MPO idle-demotion brightness jumps.
         const DXGI_FORMAT hdrFormats[] = {DXGI_FORMAT_R16G16B16A16_FLOAT};
-        const DXGI_FORMAT sdrFormats[] = {DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM};
+        const DXGI_FORMAT sdrFormats[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
         const DXGI_FORMAT* formats = wantHdr ? hdrFormats : sdrFormats;
         const std::size_t formatCount = wantHdr ? std::size(hdrFormats) : std::size(sdrFormats);
 
@@ -692,18 +695,20 @@ private:
         desc.BufferCount = 2;
         desc.Scaling = DXGI_SCALING_STRETCH;  // the only scaling composition swap chains accept
 
-        bool alphaIgnored = true;
+        bool alphaIgnored = wantHdr;
         ComPtr<IDXGISwapChain1> swapChain;
         hr = E_FAIL;
+        const DXGI_ALPHA_MODE hdrAlphas[] = {DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED};
+        const DXGI_ALPHA_MODE sdrAlphas[] = {DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_ALPHA_MODE_IGNORE};
+        const DXGI_ALPHA_MODE* alphas = wantHdr ? hdrAlphas : sdrAlphas;
         for (std::size_t fi = 0; fi < formatCount && FAILED(hr); ++fi) {
             desc.Format = formats[fi];
             const DXGI_SWAP_EFFECT effects[] = {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL};
-            const DXGI_ALPHA_MODE alphas[] = {DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED};
             for (DXGI_SWAP_EFFECT fx : effects) {
-                for (DXGI_ALPHA_MODE am : alphas) {
+                for (std::size_t ai = 0; ai < 2; ++ai) {
                     desc.SwapEffect = fx;
-                    desc.AlphaMode = am;
-                    alphaIgnored = (am == DXGI_ALPHA_MODE_IGNORE);
+                    desc.AlphaMode = alphas[ai];
+                    alphaIgnored = (alphas[ai] == DXGI_ALPHA_MODE_IGNORE);
                     hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
                     if (SUCCEEDED(hr)) {
                         break;

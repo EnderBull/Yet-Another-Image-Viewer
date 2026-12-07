@@ -29,7 +29,7 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedPanelsRect[3];  // cx, cy, halfW, halfH (swap chain pixels)
     float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
-    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, 0, sdrEncode
+    float4 FrostedBrightness;     // buttonBrightness, panelBrightness, premulAlpha, sdrEncode
 };
 
 cbuffer BlurConstants : register(b1)
@@ -423,8 +423,14 @@ float4 PSMain(VSOut input) : SV_Target
         col = lerp(col, frosted, panelMask);
     }
 
+    bool premulAlpha = FrostedBrightness.z > 0.5;
     if (encodeSdr)
         col = LinearToSrgb(col);
+    if (premulAlpha && !insideImage)
+    {
+        float outAlpha = saturate(max(panelMask, btnMask));
+        return float4(col * outAlpha, outAlpha);
+    }
     return float4(col, 1.0);
 }
 )hlsl";
