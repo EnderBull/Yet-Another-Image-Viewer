@@ -18,11 +18,63 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ============ Row 0: Minimal merged Win11 title bar (file name only) ============ -->
+        <!-- ============ Row 0: Merged Win11 title bar (top-left Edit/Settings + centred file name) ============ -->
         <Grid x:Name="AppTitleBar" Height="32" Background="Transparent">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel x:Name="TitleLeftButtons"
+                        Grid.Column="0"
+                        Margin="6,0,0,0"
+                        Orientation="Horizontal"
+                        Spacing="2"
+                        VerticalAlignment="Center">
+                <Button x:Name="EditButton"
+                        Click="EditButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="编辑 (E)"
+                        AutomationProperties.Name="编辑">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE70F;" />
+                        <TextBlock FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="编辑" />
+                    </StackPanel>
+                </Button>
+
+                <Button x:Name="CacheSettingsButton"
+                        Click="CacheSettingsButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="设置 (Ctrl+,)"
+                        AutomationProperties.Name="设置">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE713;" />
+                        <TextBlock FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="设置" />
+                    </StackPanel>
+                </Button>
+            </StackPanel>
+
+            <!-- Dedicated drag region excluding the top-left buttons so clicks/hover stay 100% native -->
+            <Grid x:Name="TitleDragArea" Grid.Column="1" Background="Transparent" />
+
             <TextBlock x:Name="TitleText"
-                       Margin="16,0,0,0"
+                       Grid.ColumnSpan="2"
+                       HorizontalAlignment="Center"
                        VerticalAlignment="Center"
+                       IsHitTestVisible="False"
                        Style="{StaticResource CaptionTextBlockStyle}"
                        Text="盯帧"
                        TextTrimming="CharacterEllipsis"
@@ -493,34 +545,6 @@
                             ToolTipService.ToolTip="放大"
                             AutomationProperties.Name="放大">
                         <FontIcon FontSize="13" Glyph="&#xE8A3;" />
-                    </Button>
-
-                    <!-- Phase 5: discreet entry of the secondary editor (also E) -->
-                    <Rectangle x:Name="EditDivider" Width="1" Height="14" Margin="5,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-
-                    <Button x:Name="EditButton"
-                            Click="EditButton_Click"
-                            Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="编辑 (E)"
-                            AutomationProperties.Name="编辑">
-                        <FontIcon FontSize="13"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                  Glyph="&#xE70F;" />
-                    </Button>
-
-                    <!-- Phase 2 cache settings entry, Phase 4 unified settings dialog (also Ctrl+,) -->
-                    <Rectangle x:Name="SettingsDivider" Width="1" Height="14" Margin="5,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-
-                    <Button x:Name="CacheSettingsButton"
-                            Click="CacheSettingsButton_Click"
-                            Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="设置 (Ctrl+,)"
-                            AutomationProperties.Name="设置">
-                        <FontIcon FontSize="13"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                  Glyph="&#xE713;" />
                     </Button>
                 </StackPanel>
             </Grid>

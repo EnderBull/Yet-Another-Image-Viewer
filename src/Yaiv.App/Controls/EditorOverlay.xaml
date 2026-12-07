@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Phase 5 (decisions Q6 / Q13 / Q14): secondary editor workspace. The middle row is
-     transparent and not hit-testable (the ImageViewer underneath keeps zoom / pan / HDR);
-     only the crop and annotation layers capture the pointer while their tab is active. -->
+<!-- Phase 5 / 5.1 (decisions Q6 / Q13 / Q14): unified secondary editor workspace.
+     Fixed right sidebar holds Crop/Rotate, Basic Colour and Annotations simultaneously
+     without covering the picture (ImageViewer receives a matching right margin). -->
 <UserControl
     x:Class="Yaiv.App.Controls.EditorOverlay"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
@@ -14,13 +14,12 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
-            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ============ Top bar: back | modes | undo / redo / compare / save ============ -->
+        <!-- ============ Top action bar: back | undo / redo / compare / save ============ -->
         <Border x:Name="TopBar"
                 Grid.Row="0"
-                Height="52"
+                Height="48"
                 Padding="10,0,12,0"
                 Background="{ThemeResource LayerFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
@@ -29,7 +28,6 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
                 <StackPanel Grid.Column="0" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
@@ -38,11 +36,16 @@
                             Style="{StaticResource StatusBarButtonStyle}"
                             ToolTipService.ToolTip="取消编辑 (Esc)"
                             AutomationProperties.Name="取消编辑">
-                        <FontIcon FontSize="14" Glyph="&#xE72B;" />
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon FontSize="13" Glyph="&#xE72B;" />
+                            <TextBlock FontSize="12" Text="返回" />
+                        </StackPanel>
                     </Button>
+                    <Rectangle Width="1" Height="16" Margin="2,0" VerticalAlignment="Center"
+                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
                     <TextBlock VerticalAlignment="Center"
                                Style="{StaticResource BodyStrongTextBlockStyle}"
-                               Text="编辑" />
+                               Text="编辑图片" />
                     <ProgressRing x:Name="BusyRing"
                                   Width="16"
                                   Height="16"
@@ -51,28 +54,7 @@
                                   Visibility="Collapsed" />
                 </StackPanel>
 
-                <SelectorBar x:Name="ModeBar"
-                             Grid.Column="1"
-                             VerticalAlignment="Center"
-                             SelectionChanged="ModeBar_SelectionChanged">
-                    <SelectorBarItem x:Name="CropModeItem" Text="裁剪旋转" IsSelected="True">
-                        <SelectorBarItem.Icon>
-                            <FontIcon Glyph="&#xE7A8;" />
-                        </SelectorBarItem.Icon>
-                    </SelectorBarItem>
-                    <SelectorBarItem x:Name="AdjustModeItem" Text="基础调色">
-                        <SelectorBarItem.Icon>
-                            <FontIcon Glyph="&#xE790;" />
-                        </SelectorBarItem.Icon>
-                    </SelectorBarItem>
-                    <SelectorBarItem x:Name="AnnotateModeItem" Text="批注打码">
-                        <SelectorBarItem.Icon>
-                            <FontIcon Glyph="&#xEE56;" />
-                        </SelectorBarItem.Icon>
-                    </SelectorBarItem>
-                </SelectorBar>
-
-                <StackPanel Grid.Column="2"
+                <StackPanel Grid.Column="1"
                             HorizontalAlignment="Right"
                             VerticalAlignment="Center"
                             Orientation="Horizontal"
@@ -97,7 +79,10 @@
                             Style="{StaticResource StatusBarButtonStyle}"
                             ToolTipService.ToolTip="按住对比原图（或按住空格）"
                             AutomationProperties.Name="按住对比原图">
-                        <FontIcon FontSize="14" Glyph="&#xE7B3;" />
+                        <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                            <FontIcon FontSize="13" Glyph="&#xE7B3;" />
+                            <TextBlock FontSize="12" Text="对比原图" />
+                        </StackPanel>
                     </Button>
                     <Rectangle Width="1" Height="18" Margin="6,0" VerticalAlignment="Center"
                                Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
@@ -116,157 +101,328 @@
             </Grid>
         </Border>
 
-        <!-- ============ Canvas area: interaction layers over the ImageViewer ============ -->
-        <Grid x:Name="CanvasArea" Grid.Row="1">
-            <controls:CropOverlay x:Name="CropLayer" Visibility="Collapsed" />
-            <controls:AnnotationOverlay x:Name="AnnotationLayer" Visibility="Collapsed" />
-            <Border x:Name="CompareBadge"
-                    Margin="0,12,0,0"
-                    Padding="10,4"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Top"
-                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
-                    BorderThickness="1"
-                    CornerRadius="6"
-                    IsHitTestVisible="False"
-                    Visibility="Collapsed">
-                <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="原图" />
+        <!-- ============ Workspace: Left unified preview canvas | Fixed right sidebar ============ -->
+        <Grid Grid.Row="1">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <!-- Left column: strictly aligned over ImageViewer (which reserves right margin for SidePanel) -->
+            <Grid x:Name="CanvasArea" Grid.Column="0">
+                <controls:CropOverlay x:Name="CropLayer" Visibility="Collapsed" IsHitTestVisible="False" />
+                <controls:AnnotationOverlay x:Name="AnnotationLayer" Visibility="Collapsed" />
+                <Border x:Name="CompareBadge"
+                        Margin="0,12,0,0"
+                        Padding="10,4"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Top"
+                        Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                        BorderThickness="1"
+                        CornerRadius="6"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed">
+                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="原图" />
+                </Border>
+            </Grid>
+
+            <!-- Fixed right sidebar: all 3 tool groups visible together without covering the picture -->
+            <Border x:Name="SidePanel"
+                    Grid.Column="1"
+                    Width="316"
+                    Background="{ThemeResource LayerFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
+                    BorderThickness="1,0,0,0">
+                <ScrollViewer VerticalScrollBarVisibility="Auto"
+                              HorizontalScrollMode="Disabled">
+                    <StackPanel Padding="14,12,14,18" Spacing="14">
+
+                        <!-- ==================== Section 1: 裁剪与旋转 ==================== -->
+                        <StackPanel x:Name="CropSection" Spacing="8">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon FontSize="14" Glyph="&#xE7A8;" />
+                                    <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="裁剪旋转" />
+                                </StackPanel>
+                                <Button HorizontalAlignment="Right"
+                                        Padding="8,3"
+                                        FontSize="12"
+                                        Click="ResetGeometry_Click"
+                                        Content="重置"
+                                        ToolTipService.ToolTip="重置裁剪与旋转" />
+                            </Grid>
+
+                            <Grid x:Name="AspectGrid" ColumnSpacing="4" RowSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                            </Grid>
+
+                            <Grid ColumnSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Button Grid.Column="0" HorizontalAlignment="Stretch" Padding="0,6"
+                                        Click="RotateLeft_Click"
+                                        ToolTipService.ToolTip="向左旋转 90°" AutomationProperties.Name="向左旋转 90 度">
+                                    <FontIcon FontSize="14" Glyph="&#xE7AD;" />
+                                </Button>
+                                <Button Grid.Column="1" HorizontalAlignment="Stretch" Padding="0,6"
+                                        Click="RotateRight_Click"
+                                        ToolTipService.ToolTip="向右旋转 90°" AutomationProperties.Name="向右旋转 90 度">
+                                    <FontIcon FontSize="14" Glyph="&#xE7AD;" RenderTransformOrigin="0.5,0.5">
+                                        <FontIcon.RenderTransform>
+                                            <ScaleTransform ScaleX="-1" />
+                                        </FontIcon.RenderTransform>
+                                    </FontIcon>
+                                </Button>
+                                <Button Grid.Column="2" HorizontalAlignment="Stretch" Padding="0,6"
+                                        Click="FlipH_Click"
+                                        ToolTipService.ToolTip="水平翻转" AutomationProperties.Name="水平翻转">
+                                    <FontIcon FontSize="14" Glyph="&#xE8AB;" />
+                                </Button>
+                                <Button Grid.Column="3" HorizontalAlignment="Stretch" Padding="0,6"
+                                        Click="FlipV_Click"
+                                        ToolTipService.ToolTip="垂直翻转" AutomationProperties.Name="垂直翻转">
+                                    <FontIcon FontSize="14" Glyph="&#xE8AB;" RenderTransformOrigin="0.5,0.5">
+                                        <FontIcon.RenderTransform>
+                                            <RotateTransform Angle="90" />
+                                        </FontIcon.RenderTransform>
+                                    </FontIcon>
+                                </Button>
+                            </Grid>
+
+                            <StackPanel Spacing="2">
+                                <Grid>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="拉直角度" />
+                                    <TextBlock x:Name="StraightenText"
+                                               HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}"
+                                               Text="0.0°" />
+                                </Grid>
+                                <Slider x:Name="StraightenSlider"
+                                        Minimum="-45"
+                                        Maximum="45"
+                                        StepFrequency="0.1"
+                                        IsThumbToolTipEnabled="False"
+                                        AutomationProperties.Name="拉直角度" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                        <!-- ==================== Section 2: 基础调色 ==================== -->
+                        <StackPanel x:Name="AdjustSection" Spacing="6">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon FontSize="14" Glyph="&#xE790;" />
+                                    <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="基础调色" />
+                                </StackPanel>
+                                <Button HorizontalAlignment="Right"
+                                        Padding="8,3"
+                                        FontSize="12"
+                                        Click="ResetColor_Click"
+                                        Content="重置"
+                                        ToolTipService.ToolTip="重置亮度 / 对比度 / 饱和度" />
+                            </Grid>
+
+                            <StackPanel Spacing="0">
+                                <Grid>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="亮度" />
+                                    <TextBlock x:Name="BrightnessText" HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" Text="0" />
+                                </Grid>
+                                <Slider x:Name="BrightnessSlider" Minimum="-100" Maximum="100" StepFrequency="1"
+                                        IsThumbToolTipEnabled="False" AutomationProperties.Name="亮度" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="0">
+                                <Grid>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="对比度" />
+                                    <TextBlock x:Name="ContrastText" HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" Text="0" />
+                                </Grid>
+                                <Slider x:Name="ContrastSlider" Minimum="-100" Maximum="100" StepFrequency="1"
+                                        IsThumbToolTipEnabled="False" AutomationProperties.Name="对比度" />
+                            </StackPanel>
+
+                            <StackPanel Spacing="0">
+                                <Grid>
+                                    <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="饱和度" />
+                                    <TextBlock x:Name="SaturationText" HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" Text="0" />
+                                </Grid>
+                                <Slider x:Name="SaturationSlider" Minimum="-100" Maximum="100" StepFrequency="1"
+                                        IsThumbToolTipEnabled="False" AutomationProperties.Name="饱和度" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Rectangle Height="1" Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
+
+                        <!-- ==================== Section 3: 批注打码 ==================== -->
+                        <StackPanel x:Name="AnnotateSection" Spacing="10">
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                                    <FontIcon FontSize="14" Glyph="&#xEE56;" />
+                                    <TextBlock Style="{StaticResource BodyStrongTextBlockStyle}" Text="批注打码" />
+                                </StackPanel>
+                                <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2">
+                                    <Button Click="UndoAnnotation_Click"
+                                            Style="{StaticResource StatusBarButtonStyle}"
+                                            ToolTipService.ToolTip="撤销上一笔"
+                                            AutomationProperties.Name="撤销上一笔">
+                                        <FontIcon FontSize="13" Glyph="&#xE7A7;" />
+                                    </Button>
+                                    <Button Click="ClearAnnotations_Click"
+                                            Style="{StaticResource StatusBarButtonStyle}"
+                                            ToolTipService.ToolTip="清空批注"
+                                            AutomationProperties.Name="清空批注">
+                                        <FontIcon FontSize="13" Glyph="&#xE74D;" />
+                                    </Button>
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- 8 tool buttons (Select/Crop + 7 annotation tools), each with icon + label -->
+                            <Grid x:Name="ToolGrid" ColumnSpacing="4" RowSpacing="4">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+                            </Grid>
+
+                            <!-- Active selection banner: shown when an existing annotation is selected -->
+                            <Border x:Name="SelectedBanner"
+                                    Padding="8,6"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource AccentFillColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Visibility="Collapsed">
+                                <StackPanel Spacing="6">
+                                    <Grid>
+                                        <TextBlock x:Name="SelectedTitle"
+                                                   VerticalAlignment="Center"
+                                                   Style="{StaticResource CaptionTextBlockStyle}"
+                                                   FontWeight="SemiBold"
+                                                   Text="已选中" />
+                                        <StackPanel HorizontalAlignment="Right" Orientation="Horizontal" Spacing="2">
+                                            <Button x:Name="PrevAnnotButton"
+                                                    Click="PrevAnnotation_Click"
+                                                    Padding="5,2"
+                                                    Style="{StaticResource StatusBarButtonStyle}"
+                                                    ToolTipService.ToolTip="上一条批注"
+                                                    AutomationProperties.Name="上一条批注">
+                                                <FontIcon FontSize="11" Glyph="&#xE76B;" />
+                                            </Button>
+                                            <Button x:Name="NextAnnotButton"
+                                                    Click="NextAnnotation_Click"
+                                                    Padding="5,2"
+                                                    Style="{StaticResource StatusBarButtonStyle}"
+                                                    ToolTipService.ToolTip="下一条批注"
+                                                    AutomationProperties.Name="下一条批注">
+                                                <FontIcon FontSize="11" Glyph="&#xE76C;" />
+                                            </Button>
+                                            <Button Click="DeleteSelectedAnnotation_Click"
+                                                    Padding="5,2"
+                                                    Style="{StaticResource StatusBarButtonStyle}"
+                                                    ToolTipService.ToolTip="删除选中批注 (Delete)"
+                                                    AutomationProperties.Name="删除选中批注">
+                                                <FontIcon FontSize="12" Glyph="&#xE74D;" />
+                                            </Button>
+                                            <Button Click="DeselectAnnotation_Click"
+                                                    Padding="5,2"
+                                                    Style="{StaticResource StatusBarButtonStyle}"
+                                                    ToolTipService.ToolTip="取消选中"
+                                                    AutomationProperties.Name="取消选中">
+                                                <FontIcon FontSize="11" Glyph="&#xE711;" />
+                                            </Button>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <StackPanel x:Name="SelectedTextPanel" Spacing="4" Visibility="Collapsed">
+                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   Text="文字内容（改完即生效，也可双击画布文字）" />
+                                        <TextBox x:Name="SelectedTextBox"
+                                                 AcceptsReturn="True"
+                                                 TextWrapping="Wrap"
+                                                 MaxHeight="88"
+                                                 PlaceholderText="输入标注文字…" />
+                                    </StackPanel>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- Colour swatches -->
+                            <StackPanel x:Name="ColorSection" Spacing="4">
+                                <TextBlock Style="{StaticResource CaptionTextBlockStyle}" Text="颜色" />
+                                <StackPanel x:Name="SwatchPanel" Orientation="Horizontal" Spacing="5" />
+                            </StackPanel>
+
+                            <!-- Stroke width / Font size -->
+                            <StackPanel x:Name="SizeSection" Spacing="0">
+                                <Grid>
+                                    <TextBlock x:Name="SizeLabel" Style="{StaticResource CaptionTextBlockStyle}" Text="粗细" />
+                                    <TextBlock x:Name="SizeValueText" HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" Text="35%" />
+                                </Grid>
+                                <Slider x:Name="SizeSlider" Minimum="1" Maximum="100" StepFrequency="1" Value="35"
+                                        IsThumbToolTipEnabled="False" AutomationProperties.Name="粗细" />
+                            </StackPanel>
+
+                            <!-- Mosaic / Blur strength -->
+                            <StackPanel x:Name="StrengthSection" Spacing="0" Visibility="Collapsed">
+                                <Grid>
+                                    <TextBlock x:Name="StrengthLabel" Style="{StaticResource CaptionTextBlockStyle}" Text="强度" />
+                                    <TextBlock x:Name="StrengthValueText" HorizontalAlignment="Right"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Style="{StaticResource CaptionTextBlockStyle}" Text="35%" />
+                                </Grid>
+                                <Slider x:Name="StrengthSlider" Minimum="1" Maximum="100" StepFrequency="1" Value="35"
+                                        IsThumbToolTipEnabled="False" AutomationProperties.Name="强度" />
+                            </StackPanel>
+
+                            <!-- Context toggles -->
+                            <StackPanel x:Name="TogglePanel" Orientation="Horizontal" Spacing="6">
+                                <ToggleButton x:Name="RegionToggle" Content="画笔涂抹" Padding="10,4" FontSize="12"
+                                              ToolTipService.ToolTip="马赛克 / 模糊：开 = 画笔涂抹，关 = 拖出矩形" />
+                                <ToggleButton x:Name="FillToggle" Content="实心填充" Padding="10,4" FontSize="12"
+                                              ToolTipService.ToolTip="矩形 / 椭圆：实心填充" />
+                                <ToggleButton x:Name="OutlineToggle" Content="描边" Padding="10,4" FontSize="12"
+                                              ToolTipService.ToolTip="文字：轻描边" />
+                                <ToggleButton x:Name="BackgroundToggle" Content="底色" Padding="10,4" FontSize="12"
+                                              ToolTipService.ToolTip="文字：半透明底色" />
+                            </StackPanel>
+
+                            <TextBlock x:Name="AnnotateHint"
+                                       Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                       Style="{StaticResource CaptionTextBlockStyle}"
+                                       TextWrapping="Wrap"
+                                       Text="提示：裁剪/选择模式下可直接拖动裁剪框，或点击已有批注/马赛克拖拽 8 个手柄调整大小与属性。" />
+                        </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </Border>
         </Grid>
-
-        <!-- ============ Bottom contextual toolbar ============ -->
-        <Border x:Name="BottomBar"
-                Grid.Row="2"
-                MinHeight="56"
-                Padding="12,8"
-                Background="{ThemeResource LayerFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                BorderThickness="0,1,0,0">
-            <Grid>
-                <!-- Crop & rotate -->
-                <StackPanel x:Name="CropTools"
-                            HorizontalAlignment="Center"
-                            Orientation="Horizontal"
-                            Spacing="6">
-                    <StackPanel x:Name="AspectPanel" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" />
-                    <Rectangle Width="1" Height="20" Margin="6,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <Button Click="RotateLeft_Click" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="向左旋转 90°" AutomationProperties.Name="向左旋转 90 度">
-                        <FontIcon FontSize="14" Glyph="&#xE7AD;" />
-                    </Button>
-                    <Button Click="RotateRight_Click" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="向右旋转 90°" AutomationProperties.Name="向右旋转 90 度">
-                        <FontIcon FontSize="14" Glyph="&#xE7AD;" RenderTransformOrigin="0.5,0.5">
-                            <FontIcon.RenderTransform>
-                                <ScaleTransform ScaleX="-1" />
-                            </FontIcon.RenderTransform>
-                        </FontIcon>
-                    </Button>
-                    <Button Click="FlipH_Click" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="水平翻转" AutomationProperties.Name="水平翻转">
-                        <FontIcon FontSize="14" Glyph="&#xE8AB;" />
-                    </Button>
-                    <Button Click="FlipV_Click" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="垂直翻转" AutomationProperties.Name="垂直翻转">
-                        <FontIcon FontSize="14" Glyph="&#xE8AB;" RenderTransformOrigin="0.5,0.5">
-                            <FontIcon.RenderTransform>
-                                <RotateTransform Angle="90" />
-                            </FontIcon.RenderTransform>
-                        </FontIcon>
-                    </Button>
-                    <Rectangle Width="1" Height="20" Margin="6,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <TextBlock VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" Text="拉直" />
-                    <Slider x:Name="StraightenSlider"
-                            Width="200"
-                            VerticalAlignment="Center"
-                            Minimum="-45"
-                            Maximum="45"
-                            StepFrequency="0.1"
-                            IsThumbToolTipEnabled="False"
-                            AutomationProperties.Name="拉直角度" />
-                    <TextBlock x:Name="StraightenText"
-                               MinWidth="44"
-                               VerticalAlignment="Center"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               Text="0.0°" />
-                    <Button Click="ResetGeometry_Click" Content="重置"
-                            ToolTipService.ToolTip="重置裁剪与旋转" />
-                </StackPanel>
-
-                <!-- Basic colour -->
-                <StackPanel x:Name="AdjustTools"
-                            HorizontalAlignment="Center"
-                            Orientation="Horizontal"
-                            Spacing="14"
-                            Visibility="Collapsed">
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <TextBlock VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" Text="亮度" />
-                        <Slider x:Name="BrightnessSlider" Width="170" Minimum="-100" Maximum="100" StepFrequency="1"
-                                VerticalAlignment="Center" AutomationProperties.Name="亮度" />
-                        <TextBlock x:Name="BrightnessText" MinWidth="30" VerticalAlignment="Center"
-                                   Style="{StaticResource CaptionTextBlockStyle}" Text="0" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <TextBlock VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" Text="对比度" />
-                        <Slider x:Name="ContrastSlider" Width="170" Minimum="-100" Maximum="100" StepFrequency="1"
-                                VerticalAlignment="Center" AutomationProperties.Name="对比度" />
-                        <TextBlock x:Name="ContrastText" MinWidth="30" VerticalAlignment="Center"
-                                   Style="{StaticResource CaptionTextBlockStyle}" Text="0" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="8" VerticalAlignment="Center">
-                        <TextBlock VerticalAlignment="Center" Style="{StaticResource CaptionTextBlockStyle}" Text="饱和度" />
-                        <Slider x:Name="SaturationSlider" Width="170" Minimum="-100" Maximum="100" StepFrequency="1"
-                                VerticalAlignment="Center" AutomationProperties.Name="饱和度" />
-                        <TextBlock x:Name="SaturationText" MinWidth="30" VerticalAlignment="Center"
-                                   Style="{StaticResource CaptionTextBlockStyle}" Text="0" />
-                    </StackPanel>
-                    <Button Click="ResetColor_Click" Content="重置" VerticalAlignment="Center"
-                            ToolTipService.ToolTip="重置亮度 / 对比度 / 饱和度" />
-                </StackPanel>
-
-                <!-- Annotations & redaction -->
-                <StackPanel x:Name="AnnotateTools"
-                            HorizontalAlignment="Center"
-                            Orientation="Horizontal"
-                            Spacing="6"
-                            Visibility="Collapsed">
-                    <StackPanel x:Name="ToolPanel" Orientation="Horizontal" Spacing="2" VerticalAlignment="Center" />
-                    <Rectangle Width="1" Height="20" Margin="4,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <StackPanel x:Name="SwatchPanel" Orientation="Horizontal" Spacing="4" VerticalAlignment="Center" />
-                    <Rectangle Width="1" Height="20" Margin="4,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <TextBlock x:Name="SizeLabel" VerticalAlignment="Center"
-                               Style="{StaticResource CaptionTextBlockStyle}" Text="粗细" />
-                    <Slider x:Name="SizeSlider" Width="120" Minimum="1" Maximum="100" StepFrequency="1" Value="20"
-                            VerticalAlignment="Center" IsThumbToolTipEnabled="False" AutomationProperties.Name="粗细" />
-                    <TextBlock x:Name="StrengthLabel" VerticalAlignment="Center"
-                               Style="{StaticResource CaptionTextBlockStyle}" Text="强度" />
-                    <Slider x:Name="StrengthSlider" Width="110" Minimum="1" Maximum="100" StepFrequency="1" Value="35"
-                            VerticalAlignment="Center" IsThumbToolTipEnabled="False" AutomationProperties.Name="强度" />
-                    <ToggleButton x:Name="RegionToggle" Content="涂抹" VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="马赛克 / 模糊：开 = 画笔涂抹，关 = 拖出矩形" />
-                    <ToggleButton x:Name="FillToggle" Content="填充" VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="矩形 / 椭圆：实心填充" />
-                    <ToggleButton x:Name="OutlineToggle" Content="描边" VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="文字：轻描边" />
-                    <ToggleButton x:Name="BackgroundToggle" Content="底色" VerticalAlignment="Center"
-                                  ToolTipService.ToolTip="文字：半透明底色" />
-                    <Rectangle Width="1" Height="20" Margin="4,0" VerticalAlignment="Center"
-                               Fill="{ThemeResource DividerStrokeColorDefaultBrush}" />
-                    <Button Click="UndoAnnotation_Click" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="撤销上一笔" AutomationProperties.Name="撤销上一笔">
-                        <FontIcon FontSize="14" Glyph="&#xE7A7;" />
-                    </Button>
-                    <Button Click="ClearAnnotations_Click" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="清空批注" AutomationProperties.Name="清空批注">
-                        <FontIcon FontSize="14" Glyph="&#xE74D;" />
-                    </Button>
-                </StackPanel>
-            </Grid>
-        </Border>
     </Grid>
 </UserControl>

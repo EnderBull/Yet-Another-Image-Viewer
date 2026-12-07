@@ -256,7 +256,7 @@ public sealed partial class MainWindow : Window
     private void SetupWindowChrome()
     {
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
+        SetTitleBar(TitleDragArea);
         AppWindow.Title = AppName;
 
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
@@ -278,6 +278,7 @@ public sealed partial class MainWindow : Window
             UpdateTitleBarInsets();
         };
         AppTitleBar.SizeChanged += (_, _) => UpdateTitleBarInsets();
+        TitleLeftButtons.SizeChanged += (_, _) => UpdateTitleBarInsets();
 
         // Open at ~72 % x 78 % of the work area, centred.
         DisplayArea? area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
@@ -332,7 +333,15 @@ public sealed partial class MainWindow : Window
             scale = 1.0;
         }
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
-        AppTitleBar.Padding = new Thickness(titleBar.LeftInset / scale, 0, titleBar.RightInset / scale, 0);
+        double leftInset = titleBar.LeftInset / scale;
+        double rightInset = titleBar.RightInset / scale;
+        TitleLeftButtons.Margin = new Thickness(leftInset + 6.0, 0, 0, 0);
+        TitleDragArea.Margin = new Thickness(0, 0, rightInset, 0);
+        double leftOccupied = TitleLeftButtons.Visibility == Visibility.Visible
+            ? leftInset + 6.0 + TitleLeftButtons.ActualWidth + 12.0
+            : leftInset + 12.0;
+        double sideSafe = Math.Max(leftOccupied, rightInset + 12.0);
+        TitleText.Margin = new Thickness(sideSafe, 0, sideSafe, 0);
     }
 
     private void UpdateTitle(string? path)
@@ -680,6 +689,7 @@ public sealed partial class MainWindow : Window
         WelcomeError.Visibility = Visibility.Collapsed;
         Viewer.Visibility = Visibility.Visible;
         StatusBar.Visibility = Visibility.Visible;
+        EditButton.Visibility = _editing ? Visibility.Collapsed : Visibility.Visible;
         PrevGlassButton.Visibility = Visibility.Visible;
         NextGlassButton.Visibility = Visibility.Visible;
         InfoGlassButton.Visibility = Visibility.Visible;
@@ -1548,8 +1558,6 @@ public sealed partial class MainWindow : Window
             total += 48.0;                    // ZoomText
             if (showStepZoom) total += 74.0;  // ZoomOut + ZoomIn
             if (showSlider) total += 130.0;   // ZoomSlider
-            total += 52.0;                    // divider + CacheSettingsButton
-            total += 52.0;                    // Phase 5: divider + EditButton
             return total;
         }
 
@@ -2429,6 +2437,8 @@ public sealed partial class MainWindow : Window
         _fitsCancel?.Cancel();
         Viewer.WheelNavigates = false;
         StatusBar.Visibility = Visibility.Collapsed;
+        TitleLeftButtons.Visibility = Visibility.Collapsed;
+        UpdateTitleBarInsets();
         TreeGlassButton.Visibility = Visibility.Collapsed;
         InfoGlassButton.Visibility = Visibility.Collapsed;
         PrevGlassButton.Visibility = Visibility.Collapsed;
@@ -2447,6 +2457,9 @@ public sealed partial class MainWindow : Window
         Viewer.Margin = new Thickness(0);
         Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
         StatusBar.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
+        TitleLeftButtons.Visibility = Visibility.Visible;
+        EditButton.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
+        UpdateTitleBarInsets();
         TreeGlassButton.Visibility = Visibility.Visible;
         if (_viewerMode)
         {
@@ -3153,6 +3166,7 @@ public sealed partial class MainWindow : Window
         Viewer.Clear();
         Viewer.Visibility = Visibility.Collapsed;
         StatusBar.Visibility = Visibility.Collapsed;
+        EditButton.Visibility = Visibility.Collapsed;
         PrevGlassButton.Visibility = Visibility.Collapsed;
         NextGlassButton.Visibility = Visibility.Collapsed;
         InfoGlassButton.Visibility = Visibility.Collapsed;

@@ -104,6 +104,50 @@ public sealed class CropOverlay : Canvas
 
     internal bool IsDragging => _dragHandle >= 0;
 
+    internal int HitTestPoint(Point p) => HitTest(p);
+
+    internal InputSystemCursorShape CursorForHit(int hit) => hit switch
+    {
+        0 or 4 => InputSystemCursorShape.SizeNorthwestSoutheast,
+        2 or 6 => InputSystemCursorShape.SizeNortheastSouthwest,
+        1 or 5 => InputSystemCursorShape.SizeNorthSouth,
+        3 or 7 => InputSystemCursorShape.SizeWestEast,
+        8 => InputSystemCursorShape.SizeAll,
+        _ => InputSystemCursorShape.Arrow,
+    };
+
+    /// <summary>Allows the unified top interaction layer to delegate crop drags seamlessly.</summary>
+    internal bool BeginExternalDrag(Point viewPos)
+    {
+        if (_viewer is null)
+        {
+            return false;
+        }
+        int handle = HitTest(viewPos);
+        if (handle < 0)
+        {
+            return false;
+        }
+        _dragHandle = handle;
+        _dragStart = _crop;
+        _dragOrigin = _viewer.ViewToImage(viewPos);
+        return true;
+    }
+
+    internal void UpdateExternalDrag(Point viewPos)
+    {
+        if (_viewer is null || _dragHandle < 0)
+        {
+            return;
+        }
+        Point img = _viewer.ViewToImage(viewPos);
+        _crop = DragTo(img.X - _dragOrigin.X, img.Y - _dragOrigin.Y);
+        UpdateVisuals();
+        CropChanging?.Invoke(_crop);
+    }
+
+    internal void EndExternalDrag(bool commit) => EndDrag(commit);
+
     internal void Attach(ImageViewer viewer)
     {
         if (_viewer is not null)
