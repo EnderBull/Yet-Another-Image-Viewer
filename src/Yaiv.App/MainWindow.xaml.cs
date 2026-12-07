@@ -272,6 +272,12 @@ public sealed partial class MainWindow : Window
         SetTitleBar(TitleDragArea);
         AppWindow.Title = AppName;
 
+        string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon.ico");
+        if (File.Exists(iconPath))
+        {
+            AppWindow.SetIcon(iconPath);
+        }
+
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
         titleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
         titleBar.ButtonBackgroundColor = Colors.Transparent;

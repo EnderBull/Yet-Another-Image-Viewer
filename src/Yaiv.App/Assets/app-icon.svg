@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 盯帧 | Yet Another Image Viewer — Application Icon (5C-1)
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <!-- Pure flat high-saturation cyan -> cobalt blue -> violet gradient -->
+    <linearGradient id="flat-cbp" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06D6F2"/>
+      <stop offset="50%" stop-color="#2563EB"/>
+      <stop offset="100%" stop-color="#7C3AED"/>
+    </linearGradient>
+
+    <!-- Soft feathered glass shadows & highlights -->
+    <filter id="sh-back" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="7" stdDeviation="9" flood-color="#0A1028" flood-opacity="0.26"/>
+    </filter>
+    <filter id="sh-front" x="-35%" y="-35%" width="170%" height="170%">
+      <feDropShadow dx="0" dy="9" stdDeviation="11" flood-color="#0A1028" flood-opacity="0.30"/>
+    </filter>
+    <filter id="sheen-feather" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14"/>
+    </filter>
+    <filter id="frost-refract" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7.5"/>
+    </filter>
+    <filter id="sun-feather" x="-60%" y="-60%" width="220%" height="220%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+
+    <clipPath id="clip-back">
+      <rect x="42" y="42" width="126" height="122" rx="26"/>
+    </clipPath>
+    <clipPath id="clip-front">
+      <rect x="92" y="92" width="122" height="122" rx="28"/>
+    </clipPath>
+
+    <!-- Top & bottom 35mm film sprocket punch-outs -->
+    <mask id="mask-sprockets">
+      <rect x="42" y="42" width="126" height="122" rx="26" fill="#FFFFFF"/>
+      <g fill="#2A2A2A">
+        <rect x="57" y="49.5" width="12" height="8" rx="2.6"/>
+        <rect x="78" y="49.5" width="12" height="8" rx="2.6"/>
+        <rect x="99" y="49.5" width="12" height="8" rx="2.6"/>
+        <rect x="120" y="49.5" width="12" height="8" rx="2.6"/>
+        <rect x="141" y="49.5" width="12" height="8" rx="2.6"/>
+        <rect x="57" y="148.5" width="12" height="8" rx="2.6"/>
+        <rect x="78" y="148.5" width="12" height="8" rx="2.6"/>
+        <rect x="99" y="148.5" width="12" height="8" rx="2.6"/>
+        <rect x="120" y="148.5" width="12" height="8" rx="2.6"/>
+        <rect x="141" y="148.5" width="12" height="8" rx="2.6"/>
+      </g>
+    </mask>
+
+    <!-- Film rails vs center exposure window tonal separation -->
+    <linearGradient id="film-rail" x1="42" y1="42" x2="168" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0F172A" stop-opacity="0.56"/>
+      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.64"/>
+    </linearGradient>
+    <linearGradient id="film-mid" x1="42" y1="64" x2="168" y2="142" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E0F7FF" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#C7D2FE" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#DDD6FE" stop-opacity="0.26"/>
+    </linearGradient>
+    <linearGradient id="fg-silk" x1="92" y1="92" x2="214" y2="214" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.32"/>
+      <stop offset="48%" stop-color="#E0F2FE" stop-opacity="0.15"/>
+      <stop offset="100%" stop-color="#1E1B4B" stop-opacity="0.34"/>
+    </linearGradient>
+    <linearGradient id="rim-back" x1="42" y1="42" x2="168" y2="164" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.72"/>
+      <stop offset="45%" stop-color="#E0F2FE" stop-opacity="0.30"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.18"/>
+    </linearGradient>
+    <linearGradient id="rim-front" x1="92" y1="92" x2="214" y2="214" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.92"/>
+      <stop offset="38%" stop-color="#E0F2FE" stop-opacity="0.45"/>
+      <stop offset="72%" stop-color="#FFFFFF" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#FDE68A" stop-opacity="0.54"/>
+    </linearGradient>
+
+    <!-- Soft-faded mountain peaks & warm HDR sun -->
+    <linearGradient id="peak-grad-1" x1="140" y1="142" x2="140" y2="216" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.88"/>
+      <stop offset="65%" stop-color="#E0F2FE" stop-opacity="0.48"/>
+      <stop offset="100%" stop-color="#BAE6FD" stop-opacity="0.14"/>
+    </linearGradient>
+    <linearGradient id="peak-grad-2" x1="184" y1="158" x2="184" y2="216" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.64"/>
+      <stop offset="100%" stop-color="#C7D2FE" stop-opacity="0.18"/>
+    </linearGradient>
+    <radialGradient id="sun-orb-warm" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="42%" stop-color="#FEF3C7"/>
+      <stop offset="100%" stop-color="#FDE047" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer flat gradient rounded square -->
+  <rect x="16" y="16" width="224" height="224" rx="54" fill="url(#flat-cbp)"/>
+
+  <!-- Rear 35mm frosted film frame -->
+  <g filter="url(#sh-back)">
+    <g mask="url(#mask-sprockets)">
+      <g clip-path="url(#clip-back)">
+        <rect x="42" y="42" width="126" height="122" fill="url(#film-rail)"/>
+        <rect x="42" y="64" width="126" height="78" fill="url(#film-mid)"/>
+        <line x1="42" y1="64" x2="168" y2="64" stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="1.2"/>
+        <line x1="42" y1="142" x2="168" y2="142" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="1.2"/>
+        <ellipse cx="76" cy="60" rx="58" ry="26" fill="#FFFFFF" opacity="0.22" filter="url(#sheen-feather)"/>
+      </g>
+    </g>
+    <g fill="none" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="1">
+      <rect x="57" y="49.5" width="12" height="8" rx="2.6"/>
+      <rect x="78" y="49.5" width="12" height="8" rx="2.6"/>
+      <rect x="99" y="49.5" width="12" height="8" rx="2.6"/>
+      <rect x="120" y="49.5" width="12" height="8" rx="2.6"/>
+      <rect x="141" y="49.5" width="12" height="8" rx="2.6"/>
+      <rect x="57" y="148.5" width="12" height="8" rx="2.6"/>
+      <rect x="78" y="148.5" width="12" height="8" rx="2.6"/>
+      <rect x="99" y="148.5" width="12" height="8" rx="2.6"/>
+      <rect x="120" y="148.5" width="12" height="8" rx="2.6"/>
+      <rect x="141" y="148.5" width="12" height="8" rx="2.6"/>
+    </g>
+    <rect x="43" y="43" width="124" height="120" rx="25" fill="none" stroke="url(#rim-back)" stroke-width="2.2"/>
+  </g>
+
+  <!-- Front frosted glass frame with 5C-1 subtly rounded mountain peaks & warm sun -->
+  <rect x="92" y="92" width="122" height="122" rx="28" fill="#0B1026" fill-opacity="0.16" filter="url(#sh-front)"/>
+  <g clip-path="url(#clip-front)">
+    <g filter="url(#frost-refract)" opacity="0.48">
+      <rect x="42" y="64" width="126" height="78" fill="#E0F7FF" fill-opacity="0.34"/>
+    </g>
+    <rect x="92" y="92" width="122" height="122" fill="url(#fg-silk)"/>
+    <ellipse cx="120" cy="106" rx="74" ry="34" transform="rotate(-14 120 106)" fill="#FFFFFF" opacity="0.28" filter="url(#sheen-feather)"/>
+    <circle cx="177" cy="127" r="24" fill="url(#sun-orb-warm)" filter="url(#sun-feather)"/>
+    <circle cx="177" cy="127" r="9.5" fill="#FFFBEB"/>
+    <path d="M82 216 C104 188, 122 155, 134 145 C140 140, 146 140, 152 145 C164 155, 180 186, 200 216 Z" fill="url(#peak-grad-1)"/>
+    <path d="M136 216 C152 194, 166 170, 176 161 C181 157, 186 157, 191 161 C200 170, 212 192, 226 216 Z" fill="url(#peak-grad-2)"/>
+  </g>
+  <rect x="93" y="93" width="120" height="120" rx="27" fill="none" stroke="url(#rim-front)" stroke-width="2.6"/>
+</svg>
