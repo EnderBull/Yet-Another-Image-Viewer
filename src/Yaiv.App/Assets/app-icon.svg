@@ -3,11 +3,12 @@
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <!-- Pure flat high-saturation cyan -> cobalt blue -> violet gradient -->
+    <!-- Pure flat deep royal-cobalt -> sapphire -> royal-violet gradient (matched to user reference) -->
     <linearGradient id="flat-cbp" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#06D6F2"/>
-      <stop offset="50%" stop-color="#2563EB"/>
-      <stop offset="100%" stop-color="#7C3AED"/>
+      <stop offset="0%" stop-color="#1364D7"/>
+      <stop offset="48%" stop-color="#0E3CB0"/>
+      <stop offset="78%" stop-color="#2D33AC"/>
+      <stop offset="100%" stop-color="#5C3DD6"/>
     </linearGradient>
 
     <!-- Soft feathered glass shadows & highlights -->
