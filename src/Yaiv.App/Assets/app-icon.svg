@@ -3,13 +3,28 @@
      SPDX-License-Identifier: GPL-3.0-or-later -->
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
   <defs>
-    <!-- Pure flat deep royal-cobalt -> sapphire -> royal-violet gradient (matched to user reference) -->
-    <linearGradient id="flat-cbp" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#1364D7"/>
-      <stop offset="48%" stop-color="#0E3CB0"/>
-      <stop offset="78%" stop-color="#2D33AC"/>
-      <stop offset="100%" stop-color="#5C3DD6"/>
+    <!-- Multi-layer flat gradient mesh: luminous cyan-azure TL -> deep sapphire body -> vivid royal-purple BR -->
+    <clipPath id="clip-outer">
+      <path d="M 98.08 16 L 157.92 16 C 185.73 16 208.36 16 224.18 31.82 C 240 47.64 240 70.27 240 98.08 L 240 157.92 C 240 185.73 240 208.36 224.18 224.18 C 208.36 240 185.73 240 157.92 240 L 98.08 240 C 70.27 240 47.64 240 31.82 224.18 C 16 208.36 16 185.73 16 157.92 L 16 98.08 C 16 70.27 16 47.64 31.82 31.82 C 47.64 16 70.27 16 98.08 16 Z"/>
+    </clipPath>
+    <linearGradient id="bg-base" x1="16" y1="16" x2="240" y2="240" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D5EDB"/>
+      <stop offset="44%" stop-color="#0A35A6"/>
+      <stop offset="74%" stop-color="#1E2CA8"/>
+      <stop offset="100%" stop-color="#5834D6"/>
     </linearGradient>
+    <radialGradient id="bg-tl-cyan" cx="28" cy="24" r="154" fx="22" fy="18" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#14BAFA" stop-opacity="0.96"/>
+      <stop offset="34%" stop-color="#148FF4" stop-opacity="0.72"/>
+      <stop offset="68%" stop-color="#0E5CD6" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0A35A6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="bg-br-purple" cx="228" cy="226" r="152" fx="234" fy="232" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8B46FF" stop-opacity="0.98"/>
+      <stop offset="36%" stop-color="#703DF0" stop-opacity="0.76"/>
+      <stop offset="70%" stop-color="#4B32CC" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#1E2CA8" stop-opacity="0"/>
+    </radialGradient>
 
     <!-- Soft feathered glass shadows & highlights -->
     <filter id="sh-back" x="-30%" y="-30%" width="160%" height="160%">
@@ -97,7 +112,11 @@
   </defs>
 
   <!-- Outer flat gradient G2 continuous squircle -->
-  <path d="M 98.08 16 L 157.92 16 C 185.73 16 208.36 16 224.18 31.82 C 240 47.64 240 70.27 240 98.08 L 240 157.92 C 240 185.73 240 208.36 224.18 224.18 C 208.36 240 185.73 240 157.92 240 L 98.08 240 C 70.27 240 47.64 240 31.82 224.18 C 16 208.36 16 185.73 16 157.92 L 16 98.08 C 16 70.27 16 47.64 31.82 31.82 C 47.64 16 70.27 16 98.08 16 Z" fill="url(#flat-cbp)"/>
+  <g clip-path="url(#clip-outer)">
+    <rect x="16" y="16" width="224" height="224" fill="url(#bg-base)"/>
+    <rect x="16" y="16" width="224" height="224" fill="url(#bg-tl-cyan)"/>
+    <rect x="16" y="16" width="224" height="224" fill="url(#bg-br-purple)"/>
+  </g>
 
   <!-- Rear 35mm frosted film frame (G2 continuous squircle) -->
   <g filter="url(#sh-back)">
