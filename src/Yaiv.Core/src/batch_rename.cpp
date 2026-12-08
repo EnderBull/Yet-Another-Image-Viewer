@@ -313,11 +313,12 @@ bool IsReservedDeviceName(std::string_view part) {
     for (const std::string_view n : kNames) {
         if (upper == n) return true;
     }
-    if (upper.size() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) && upper[3] >= '1' &&
-        upper[3] <= '9') {
-        return true;
+    if (!upper.starts_with("COM") && !upper.starts_with("LPT")) {
+        return false;
     }
-    return false;
+    const auto digit = std::string_view(upper).substr(3);
+    return (digit.size() == 1 && digit[0] >= '1' && digit[0] <= '9') ||
+           digit == "\xC2\xB9" || digit == "\xC2\xB2" || digit == "\xC2\xB3";
 }
 
 std::string HexTag(std::uint64_t v) {
@@ -695,22 +696,50 @@ RenamePlan PlanBatchRename(const std::vector<RenameItem>& items, const std::vect
 
 RenameExecution ExecuteRenamePlan(const RenamePlan& plan, const RenameMoveFn& move) {
     RenameExecution result;
-    if (!plan.Executable() || !move) {
+    if (!plan.Executable() || !move || plan.phase1.size() != plan.phase2.size()) {
         return result;
     }
-    auto undo = [&](const std::vector<RenameStep>& steps, std::size_t done) {
-        bool ok = true;
-        for (std::size_t k = done; k-- > 0;) {
-            ok = move(steps[k].to, steps[k].from) && ok;
+
+    // Reserve recovery storage before changing the filesystem.
+    std::vector<RenameRecovery> paths;
+    paths.reserve(plan.phase1.size());
+    std::size_t longestPath = 0;
+    for (std::size_t i = 0; i < plan.phase1.size(); ++i) {
+        const auto& first = plan.phase1[i];
+        const auto& second = plan.phase2[i];
+        if (first.to != second.from) {
+            return result;
         }
-        return ok;
+        paths.push_back({{}, first.from});
+        paths.back().currentPath.reserve(std::max(first.to.size(), second.to.size()));
+        longestPath = std::max({longestPath, first.from.size(), first.to.size(), second.to.size()});
+    }
+    result.failedFrom.reserve(longestPath);
+    result.failedTo.reserve(longestPath);
+
+    auto rollback = [&](std::size_t staged, std::size_t finalized) {
+        while (finalized > 0) {
+            const auto& step = plan.phase2[--finalized];
+            if (!move(step.to, step.from)) {
+                paths[finalized].currentPath = step.to;
+            }
+        }
+        while (staged > 0) {
+            const auto& step = plan.phase1[--staged];
+            if (paths[staged].currentPath.empty() && !move(step.to, step.from)) {
+                paths[staged].currentPath = step.to;
+            }
+        }
+        std::erase_if(paths, [](const RenameRecovery& entry) { return entry.currentPath.empty(); });
+        result.rolledBack = paths.empty();
+        result.unrecovered = std::move(paths);
     };
     for (std::size_t i = 0; i < plan.phase1.size(); ++i) {
         if (!move(plan.phase1[i].from, plan.phase1[i].to)) {
             result.failedStep = i;
             result.failedFrom = plan.phase1[i].from;
             result.failedTo = plan.phase1[i].to;
-            result.rolledBack = undo(plan.phase1, i);
+            rollback(i, 0);
             return result;
         }
     }
@@ -719,9 +748,7 @@ RenameExecution ExecuteRenamePlan(const RenamePlan& plan, const RenameMoveFn& mo
             result.failedStep = plan.phase1.size() + i;
             result.failedFrom = plan.phase2[i].from;
             result.failedTo = plan.phase2[i].to;
-            const bool second = undo(plan.phase2, i);
-            const bool first = undo(plan.phase1, plan.phase1.size());
-            result.rolledBack = second && first;
+            rollback(plan.phase1.size(), i);
             return result;
         }
     }

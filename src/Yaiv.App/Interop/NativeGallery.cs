@@ -361,6 +361,22 @@ internal sealed unsafe class NativeBatchRename : IDisposable
             (byte* b, int s, out int r) => NativeMethods.BatchRenameGetNewName(h, index, companion ? 1 : 0, b, s, out r)) ?? string.Empty;
     }
 
+    public string GetRecoveryMapping()
+    {
+        nint handle = Handle;
+        int count = NativeMethods.BatchRenameUnrecoveredCount(handle);
+        var mapping = new StringBuilder();
+        for (int i = 0; i < count; i++)
+        {
+            string? current = NativeMethods.GetUtf8String((byte* b, int s, out int r) =>
+                NativeMethods.BatchRenameUnrecoveredPath(handle, i, 0, b, s, out r));
+            string? original = NativeMethods.GetUtf8String((byte* b, int s, out int r) =>
+                NativeMethods.BatchRenameUnrecoveredPath(handle, i, 1, b, s, out r));
+            mapping.AppendLine($"{current} → {original}");
+        }
+        return mapping.ToString();
+    }
+
     /// <summary>Blocking (renames files): worker thread.</summary>
     public int Execute(out int renamedFiles) => NativeMethods.BatchRenameExecute(Handle, out renamedFiles);
 

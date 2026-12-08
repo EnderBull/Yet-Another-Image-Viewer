@@ -2,12 +2,21 @@
 #include "yaiv/core/psd_decoder.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <system_error>
 #include <thread>
+
+#if defined(_MSC_VER) && defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include "yaiv/core/frame_buffer.h"
 #include "yaiv/core/jpeg_metadata.h"
@@ -15,6 +24,21 @@
 namespace yaiv::core {
 
 namespace {
+
+// This frame owns no C++ objects. The caller owns the decompression scratch buffer.
+template <typename Work>
+bool ReadMappedBand(const Work& read) {
+#if defined(_MSC_VER) && defined(_WIN32)
+    __try {
+        read();
+    } __except (GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+#else
+    read();
+#endif
+    return true;
+}
 
 constexpr std::uint32_t kMaxPsdEdge = 30000;
 constexpr std::uint32_t kMaxPsbEdge = 300000;
@@ -731,6 +755,7 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
 
         std::atomic<bool> cancelled{false};
         std::atomic<bool> oom{false};
+        std::atomic<bool> ioFailed{false};
         const bool fastRawRgb16 = info.compression == 0 && readChannels == 3 && info.depth == 16;
         const bool fastRawRgb8 = info.compression == 0 && readChannels == 3 && info.depth == 8;
         auto decodeBand = [&](std::uint32_t oyBegin, std::uint32_t oyEnd) {
@@ -739,56 +764,68 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
                 if (info.compression != 0) {
                     row.resize(static_cast<std::size_t>(rowBytes));
                 }
-                for (std::uint32_t oy = oyBegin; oy < oyEnd; ++oy) {
-                    if ((oy & 63u) == 0 && (cancelled.load(std::memory_order_relaxed) || options.cancel.IsCancelled())) {
-                        cancelled.store(true, std::memory_order_relaxed);
-                        return;
-                    }
-                    const std::uint32_t y = oy * k;
-                    std::uint8_t* rowDst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride;
-                    if (fastRawRgb16) {
-                        const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
-                        const std::uint8_t* pG =
-                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
-                        const std::uint8_t* pB =
-                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
-                        auto* d16 = reinterpret_cast<std::uint16_t*>(rowDst);
-                        const std::size_t step = static_cast<std::size_t>(k) * 2;
-                        for (std::uint32_t x = 0; x < outW; ++x, pR += step, pG += step, pB += step, d16 += 3) {
-                            d16[0] = ReadBe16(pR);
-                            d16[1] = ReadBe16(pG);
-                            d16[2] = ReadBe16(pB);
+                const auto read = [&] {
+                    for (std::uint32_t oy = oyBegin; oy < oyEnd; ++oy) {
+                        if ((oy & 63u) == 0 && options.cancel.IsCancelled()) {
+                            cancelled.store(true, std::memory_order_relaxed);
+                            return;
                         }
-                        continue;
-                    }
-                    if (fastRawRgb8) {
-                        const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
-                        const std::uint8_t* pG =
-                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
-                        const std::uint8_t* pB =
-                            dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
-                        std::uint8_t* d8 = rowDst;
-                        for (std::uint32_t x = 0; x < outW; ++x, pR += k, pG += k, pB += k, d8 += 3) {
-                            d8[0] = *pR;
-                            d8[1] = *pG;
-                            d8[2] = *pB;
+                        if ((oy & 63u) == 0 && ioFailed.load(std::memory_order_relaxed)) {
+                            return;
                         }
-                        continue;
-                    }
-                    for (std::uint32_t c = 0; c < readChannels; ++c) {
-                        const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
-                        const std::uint32_t len = rowLength[i];
-                        const std::uint8_t* src = len > 0 ? dataBase + static_cast<std::size_t>(rowOffset[i] - dataBaseOffset) : nullptr;
-                        if (info.compression == 0) {
-                            ScatterChannelRow(src, rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
-                        } else {
-                            const std::size_t got = len > 0 ? UnpackBits({src, len}, row) : 0u;
-                            if (got < row.size()) {
-                                std::memset(row.data() + got, 0, row.size() - got);  // tolerate short rows
+                        const std::uint32_t y = oy * k;
+                        std::uint8_t* rowDst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride;
+                        if (fastRawRgb16) {
+                            const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
+                            const std::uint8_t* pG =
+                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
+                            const std::uint8_t* pB =
+                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
+                            auto* d16 = reinterpret_cast<std::uint16_t*>(rowDst);
+                            const std::size_t step = static_cast<std::size_t>(k) * 2;
+                            for (std::uint32_t x = 0; x < outW; ++x, pR += step, pG += step, pB += step, d16 += 3) {
+                                d16[0] = ReadBe16(pR);
+                                d16[1] = ReadBe16(pG);
+                                d16[2] = ReadBe16(pB);
                             }
-                            ScatterChannelRow(row.data(), rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                            continue;
+                        }
+                        if (fastRawRgb8) {
+                            const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
+                            const std::uint8_t* pG =
+                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
+                            const std::uint8_t* pB =
+                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
+                            std::uint8_t* d8 = rowDst;
+                            for (std::uint32_t x = 0; x < outW; ++x, pR += k, pG += k, pB += k, d8 += 3) {
+                                d8[0] = *pR;
+                                d8[1] = *pG;
+                                d8[2] = *pB;
+                            }
+                            continue;
+                        }
+                        for (std::uint32_t c = 0; c < readChannels; ++c) {
+                            const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
+                            const std::uint32_t len = rowLength[i];
+                            const std::uint8_t* src = len > 0 ? dataBase + static_cast<std::size_t>(rowOffset[i] - dataBaseOffset) : nullptr;
+                            if (info.compression == 0) {
+                                ScatterChannelRow(src, rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                            } else {
+                                const std::size_t got = len > 0 ? UnpackBits({src, len}, row) : 0u;
+                                if (got < row.size()) {
+                                    std::memset(row.data() + got, 0, row.size() - got);  // tolerate short rows
+                                }
+                                ScatterChannelRow(row.data(), rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                            }
                         }
                     }
+                };
+                if (hasMapped) {
+                    if (!ReadMappedBand(read)) {
+                        ioFailed.store(true, std::memory_order_relaxed);
+                    }
+                } else {
+                    read();
                 }
             } catch (const std::bad_alloc&) {
                 oom.store(true, std::memory_order_relaxed);
@@ -798,21 +835,27 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
         const std::uint64_t totalOutPixels = static_cast<std::uint64_t>(outW) * outH;
         const unsigned hw = std::thread::hardware_concurrency();
         const unsigned threads = (totalOutPixels >= 500'000 && outH >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
-        if (threads <= 1) {
-            decodeBand(0, outH);
-        } else {
-            std::vector<std::thread> workers;
-            workers.reserve(threads - 1);
-            for (unsigned t = 1; t < threads; ++t) {
-                const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(outH) * t) / threads);
-                const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(outH) * (t + 1)) / threads);
-                workers.emplace_back(decodeBand, b, e);
+        {
+            const auto boundary = [&](unsigned i) {
+                return static_cast<std::uint32_t>(static_cast<std::uint64_t>(outH) * i / threads);
+            };
+            std::array<std::jthread, 7> workers;
+            unsigned next = 1;
+            try {
+                for (; next < threads; ++next) {
+                    workers[next - 1] = std::jthread(decodeBand, boundary(next), boundary(next + 1));
+                }
+            } catch (const std::system_error&) {
+                // Complete unstarted bands on this thread.
+            } catch (const std::bad_alloc&) {
             }
-            const std::uint32_t mainEnd = static_cast<std::uint32_t>(static_cast<std::uint64_t>(outH) / threads);
-            decodeBand(0, mainEnd);
-            for (auto& w : workers) {
-                w.join();
+            decodeBand(0, boundary(1));
+            if (next < threads) {
+                decodeBand(boundary(next), outH);
             }
+        }
+        if (ioFailed.load(std::memory_order_relaxed)) {
+            return Fail(std::move(img), PsdStatus::Corrupt, "PSD: I/O error reading mapped file");
         }
         if (oom.load(std::memory_order_relaxed)) {
             return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");

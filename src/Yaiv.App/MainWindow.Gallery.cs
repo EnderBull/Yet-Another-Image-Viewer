@@ -7,8 +7,6 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
-using Windows.Storage;
-using Windows.Storage.Pickers;
 using WinRT.Interop;
 using Yaiv.App.Controls;
 using Yaiv.App.Editing;
@@ -830,20 +828,8 @@ public sealed partial class MainWindow
         return image;
     }
 
-    private async Task<string?> PickExportDestinationAsync(string suggestedStem, ExportFormat format)
-    {
-        string ext = NativeEdit.Extension(format);
-        var picker = new FileSavePicker
-        {
-            SuggestedStartLocation = PickerLocationId.PicturesLibrary,
-            SuggestedFileName = suggestedStem,
-            DefaultFileExtension = ext,
-        };
-        picker.FileTypeChoices.Add(format.ToString().ToUpperInvariant(), new List<string> { ext });
-        InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
-        StorageFile? file = await picker.PickSaveFileAsync();
-        return file?.Path;
-    }
+    private string? PickExportDestination(string sourcePath, string suggestedStem, ExportFormat format) =>
+        NativeEdit.PickSavePath(WindowNative.GetWindowHandle(this), Path.GetDirectoryName(sourcePath), suggestedStem, format);
 
     private async Task SaveCurrentAsAsync()
     {
@@ -877,7 +863,7 @@ public sealed partial class MainWindow
             return;
         }
         string stem = Path.GetFileNameWithoutExtension(path);
-        string? dest = await PickExportDestinationAsync(stem, choice.Format);
+        string? dest = PickExportDestination(path, stem, choice.Format);
         if (string.IsNullOrEmpty(dest))
         {
             return;
@@ -937,7 +923,7 @@ public sealed partial class MainWindow
         }
         string stem = string.Create(CultureInfo.InvariantCulture,
             $"{Path.GetFileNameWithoutExtension(path)}_{choice.Width}x{choice.Height}");
-        string? dest = await PickExportDestinationAsync(stem, choice.Format);
+        string? dest = PickExportDestination(path, stem, choice.Format);
         if (string.IsNullOrEmpty(dest))
         {
             return;
@@ -1015,7 +1001,7 @@ public sealed partial class MainWindow
             }
             string stem = string.Create(CultureInfo.InvariantCulture,
                 $"{Path.GetFileNameWithoutExtension(path)}_{choice.Width}x{choice.Height}");
-            string? dest = await PickExportDestinationAsync(stem, choice.Format);
+            string? dest = PickExportDestination(path, stem, choice.Format);
             if (string.IsNullOrEmpty(dest))
             {
                 return;
@@ -1096,16 +1082,16 @@ public sealed partial class MainWindow
                     switch (batchChoice.Mode)
                     {
                         case BatchResizeMode.ByWidth:
-                            targetW = batchChoice.Width;
-                            targetH = (uint)Math.Clamp(Math.Round((double)batchChoice.Width * srcH / srcW), 1, 16384);
+                            (targetW, targetH) = ResizeImageDialog.FitAspect(batchChoice.Width,
+                                (double)batchChoice.Width * srcH / srcW);
                             break;
                         case BatchResizeMode.ByHeight:
-                            targetH = batchChoice.Height;
-                            targetW = (uint)Math.Clamp(Math.Round((double)batchChoice.Height * srcW / srcH), 1, 16384);
+                            (targetW, targetH) = ResizeImageDialog.FitAspect(
+                                (double)batchChoice.Height * srcW / srcH, batchChoice.Height);
                             break;
                         case BatchResizeMode.Percent:
-                            targetW = (uint)Math.Clamp(Math.Round(srcW * batchChoice.Percent / 100.0), 1, 16384);
-                            targetH = (uint)Math.Clamp(Math.Round(srcH * batchChoice.Percent / 100.0), 1, 16384);
+                            (targetW, targetH) = ResizeImageDialog.FitAspect(srcW * batchChoice.Percent / 100.0,
+                                srcH * batchChoice.Percent / 100.0);
                             break;
                         default:
                             targetW = batchChoice.Width;

@@ -14,6 +14,12 @@
 #include <string>
 #include <vector>
 
+#if defined(YAIV_HAVE_LIBTIFF)
+#include <tiffio.h>
+
+#include "codecs/tiff_decoder.h"
+#endif
+
 #include "platform_decoders.h"
 #include "render/render_backend.h"
 #include "test_harness.h"
@@ -271,6 +277,9 @@ void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
     registry.Register(std::make_shared<FakeVectorDecoder>());
     registry.Register(std::make_shared<FakeHdrDecoder>());
     registry.Register(std::make_shared<FakeFitsDecoder>());
+#if defined(YAIV_HAVE_LIBTIFF)
+    registry.Register(std::make_shared<codecs::TiffDecoder>());
+#endif
 }
 
 // ---- recording fake GPU backend (stands in for D3D11) --------------------------
@@ -414,7 +423,11 @@ TEST_CASE("abi: version, status strings, natural compare, supported extensions")
     CHECK_EQ(yaiv_natural_compare(nullptr, nullptr), 0);
     CHECK(yaiv_natural_compare(nullptr, "a") < 0);
 
+#if defined(YAIV_HAVE_LIBTIFF)
+    CHECK_EQ(std::string(yaiv_supported_extensions()), std::string("fit;fits;fts;gif;ico;jpeg;jpg;jxr;png;tif;tiff;vec"));
+#else
     CHECK_EQ(std::string(yaiv_supported_extensions()), std::string("fit;fits;fts;gif;ico;jpeg;jpg;jxr;png;vec"));
+#endif
     CHECK_EQ(yaiv_is_supported_path("C:\\a\\B.JPG"), 1);
     CHECK_EQ(yaiv_is_supported_path("C:\\a\\b.txt"), 0);
     CHECK_EQ(yaiv_is_supported_path(nullptr), 0);
@@ -1515,7 +1528,7 @@ TEST_CASE("abi phase 5: save policy, format availability, inscribed crop") {
     CHECK_EQ(yaiv_is_overwritable_path("/x/a.psb"), 0);
     CHECK_EQ(yaiv_is_overwritable_path("/x/a.gif"), 0);
     CHECK_EQ(yaiv_is_overwritable_path(nullptr), 0);
-    // Linux test build: no codec library -> only the pure C++ BMP writer.
+    // BMP is always available and the JPEG/AVIF encoders are disabled in this test target.
     CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_BMP, 0), 1);
     CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_BMP, 1), 0);
     CHECK_EQ(yaiv_export_format_supported(YAIV_EXPORT_JPEG, 0), 0);
@@ -1718,6 +1731,119 @@ TEST_CASE("abi phase 5: export — BMP written atomically, protected sources, ex
     CHECK(hdrFile[54] >= 250);  // B of the first pixel
     yaiv_image_release(src);
 }
+
+#if defined(YAIV_HAVE_LIBTIFF)
+TEST_CASE("TIFF exports preserve EXIF and protect multi-page, 16-bit and metadata-bearing originals") {
+    yaiv::test::ScopedTempDir dir("abi-tiff-export");
+    const auto openTiff = [&](const char* name, const char* mode) {
+#if defined(_WIN32)
+        return TIFFOpenW((dir.Path() / name).c_str(), mode);
+#else
+        return TIFFOpen((dir.Path() / name).c_str(), mode);
+#endif
+    };
+    const auto create = [&](const char* name, int pages, int depth, bool metadata, bool bigEndian = false) {
+        std::unique_ptr<TIFF, decltype(&TIFFClose)> image(openTiff(name, bigEndian ? "wb" : "wl"), TIFFClose);
+        REQUIRE(image != nullptr);
+        TIFF* tif = image.get();
+        std::uint64_t exifOffset = 0;
+        if (metadata) {
+            TIFFCreateEXIFDirectory(tif);
+            REQUIRE(TIFFSetField(tif, EXIFTAG_DATETIMEORIGINAL, "2026:12:08 12:34:56") == 1);
+            REQUIRE(TIFFSetField(tif, EXIFTAG_PIXELXDIMENSION, std::uint32_t{2}) == 1);
+            REQUIRE(TIFFWriteCustomDirectory(tif, &exifOffset) == 1);
+            TIFFCreateDirectory(tif);
+        }
+        for (int i = 0; i < pages; ++i) {
+            REQUIRE(TIFFSetField(tif, TIFFTAG_IMAGEWIDTH, std::uint32_t{2}) == 1);
+            REQUIRE(TIFFSetField(tif, TIFFTAG_IMAGELENGTH, std::uint32_t{1}) == 1);
+            REQUIRE(TIFFSetField(tif, TIFFTAG_BITSPERSAMPLE, depth) == 1);
+            REQUIRE(TIFFSetField(tif, TIFFTAG_SAMPLESPERPIXEL, 1) == 1);
+            REQUIRE(TIFFSetField(tif, TIFFTAG_PHOTOMETRIC, PHOTOMETRIC_MINISBLACK) == 1);
+            if (metadata) {
+                REQUIRE(TIFFSetField(tif, TIFFTAG_MAKE, "Test Camera") == 1);
+                REQUIRE(TIFFSetField(tif, TIFFTAG_ORIENTATION, ORIENTATION_BOTRIGHT) == 1);
+                REQUIRE(TIFFSetField(tif, TIFFTAG_EXIFIFD, exifOffset) == 1);
+            }
+            std::uint16_t row[] = {123, 456};
+            REQUIRE(TIFFWriteScanline(tif, row, 0, 0) == 1);
+            REQUIRE(TIFFWriteDirectory(tif) == 1);
+        }
+    };
+    create("multi.tiff", 2, 8, false);
+    create("high.tiff", 1, 16, false);
+    create("plain.tiff", 1, 8, false);
+    create("meta.tiff", 1, 8, true, true);
+    const std::string multi = dir.Utf8() + "/multi.tiff";
+    const std::string highDepth = dir.Utf8() + "/high.tiff";
+    const std::string plain = dir.Utf8() + "/plain.tiff";
+    const std::string metadata = dir.Utf8() + "/meta.tiff";
+    CHECK_EQ(yaiv_edit_can_overwrite_file(plain.c_str()), 1);
+    for (const auto* protectedPath : {&multi, &highDepth, &metadata}) {
+        CHECK_EQ(yaiv_edit_can_overwrite_file(protectedPath->c_str()), 0);
+    }
+
+    // The normal ABI receives decoded pixels separately from the original path.
+    const std::string jpg = dir.Touch("pixels.jpg");
+    yaiv_image* raw = nullptr;
+    REQUIRE(yaiv_decode_file(jpg.c_str(), nullptr, &raw) == YAIV_OK);
+    std::unique_ptr<yaiv_image, decltype(&yaiv_image_release)> source(raw, yaiv_image_release);
+    raw = nullptr;
+    REQUIRE(yaiv_decode_file(multi.c_str(), nullptr, &raw) == YAIV_OK);
+    std::unique_ptr<yaiv_image, decltype(&yaiv_image_release)> firstPage(raw, yaiv_image_release);
+    const yaiv_edit_params params = EditParams();
+    yaiv_export_options options = ExportOptions(YAIV_EXPORT_TIFF);
+    options.allow_overwrite = 1;
+    options.keep_exif = 1;
+    const auto save = [&](const std::string& from, const std::string& to) {
+        return yaiv_edit_export_file(source.get(), from.c_str(), to.c_str(), &params, nullptr, 0, nullptr, 0,
+                                     &options, nullptr);
+    };
+
+    for (const auto* protectedPath : {&multi, &highDepth, &metadata}) {
+        const auto before = ReadBytes(*protectedPath);
+        CHECK_EQ(save(*protectedPath, *protectedPath), YAIV_E_PROTECTED_SOURCE);
+        CHECK_EQ(save(plain, *protectedPath), YAIV_E_PROTECTED_SOURCE);
+        CHECK_EQ(yaiv_edit_export_resized_file(source.get(), protectedPath->c_str(), protectedPath->c_str(),
+                                          1, 1, &options, nullptr), YAIV_E_PROTECTED_SOURCE);
+        CHECK(ReadBytes(*protectedPath) == before);
+    }
+    CHECK_EQ(save(plain, plain), YAIV_OK);
+
+    const auto firstPagePath = dir.Utf8() + "/first-page.tiff";
+    REQUIRE(yaiv_edit_export_file(firstPage.get(), multi.c_str(), firstPagePath.c_str(), &params, nullptr, 0,
+                                  nullptr, 0, &options, nullptr) == YAIV_OK);
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> page(openTiff("first-page.tiff", "r"), TIFFClose);
+    REQUIRE(page != nullptr);
+    CHECK_EQ(TIFFNumberOfDirectories(page.get()), 1u);
+    std::uint32_t pageWidth = 0;
+    REQUIRE(TIFFGetField(page.get(), TIFFTAG_IMAGEWIDTH, &pageWidth) == 1);
+    CHECK_EQ(pageWidth, 2u);
+    const auto out = dir.Utf8() + "/exported.tiff";
+    REQUIRE(save(metadata, out) == YAIV_OK);
+    std::unique_ptr<TIFF, decltype(&TIFFClose)> result(openTiff("exported.tiff", "r"), TIFFClose);
+    REQUIRE(result != nullptr);
+    CHECK_EQ(TIFFNumberOfDirectories(result.get()), 1u);
+    std::vector<std::uint8_t> row(static_cast<std::size_t>(TIFFScanlineSize(result.get())));
+    REQUIRE(!row.empty());
+    CHECK_EQ(TIFFReadScanline(result.get(), row.data(), 0, 0), 1);
+    char* make = nullptr;
+    REQUIRE(TIFFGetField(result.get(), TIFFTAG_MAKE, &make) == 1);
+    CHECK_EQ(std::string(make), std::string("Test Camera"));
+    std::uint16_t orientation = 0;
+    REQUIRE(TIFFGetField(result.get(), TIFFTAG_ORIENTATION, &orientation) == 1);
+    CHECK_EQ(orientation, ORIENTATION_TOPLEFT);
+    std::uint64_t exifOffset = 0;
+    REQUIRE(TIFFGetField(result.get(), TIFFTAG_EXIFIFD, &exifOffset) == 1);
+    REQUIRE(TIFFReadEXIFDirectory(result.get(), exifOffset) == 1);
+    char* timestamp = nullptr;
+    REQUIRE(TIFFGetField(result.get(), EXIFTAG_DATETIMEORIGINAL, &timestamp) == 1);
+    CHECK_EQ(std::string(timestamp), std::string("2026:12:08 12:34:56"));
+    std::uint32_t width = 0;
+    REQUIRE(TIFFGetField(result.get(), EXIFTAG_PIXELXDIMENSION, &width) == 1);
+    CHECK_EQ(width, 400u);
+}
+#endif
 
 // ---- Phase 6: thumbnail gallery / card-copy workflow --------------------------------
 

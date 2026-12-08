@@ -10,6 +10,15 @@
 #include <thread>
 #include <vector>
 
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
+
 #include "test_harness.h"
 #include "test_temp_dir.h"
 #include "yaiv/core/thumb_blob.h"
@@ -62,6 +71,28 @@ TEST_CASE("key: folded path / separators, size, mtime and edge all matter") {
     CHECK(ThumbCacheKeyCheck(Key("c:/photos/img_1.jpg")) != a);
     CHECK_EQ(ThumbCacheFileName(0x0123456789abcdefull), std::string("0123456789abcdef.ytc"));
     CHECK_EQ(ThumbCacheKeyHash(Key("/a")), ThumbCacheKeyHash(Key("/a")));  // stable
+}
+
+TEST_CASE("cache: PID-scoped temp collisions never truncate an existing writer") {
+    yaiv::test::ScopedTempDir dir("thumbcache-temp-collision");
+#if defined(_WIN32)
+    const auto pid = ::GetCurrentProcessId();
+#else
+    const auto pid = ::getpid();
+#endif
+    const auto key = Key("/p/a.jpg");
+    const auto prefix = ThumbCacheFileName(ThumbCacheKeyHash(key)) + ".tmp";
+    const fs::path occupied = dir.Path() / (prefix + std::to_string(pid) + ".0");
+    const fs::path legacy = dir.Path() / (prefix + "1");
+    std::ofstream(occupied, std::ios::binary) << "existing writer";
+    std::ofstream(legacy, std::ios::binary) << "legacy writer";
+    ThumbDiskCache cache(ThumbCacheConfig{true, dir.Utf8(), 1 << 20, 0});
+    const auto data = Payload(100, 3);
+    REQUIRE(cache.Put(key, data));
+    CHECK_EQ(fs::file_size(occupied), 15u);
+    CHECK_EQ(fs::file_size(legacy), 13u);
+    CHECK_EQ(CountFiles(dir.Path()), 3u);
+    CHECK(cache.Get(key) == data);
 }
 
 TEST_CASE("cache: put / get round trip, miss on changed source, disabled cache") {

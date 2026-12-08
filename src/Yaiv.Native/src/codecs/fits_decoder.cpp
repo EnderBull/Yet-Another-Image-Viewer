@@ -5,11 +5,13 @@
 
 #include <fitsio.h>
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <mutex>
 #include <new>
 #include <string>
+#include <vector>
 
 #include "codecs/codec_common.h"
 #include "yaiv/core/extension_filter.h"
@@ -75,6 +77,7 @@ DecodeStatus ReadFits(std::vector<std::uint8_t>& bytes, core::FitsPlanes& planes
     int hdus = 0;
     ffthdu(f, &hdus, &status);
     long naxes[3] = {0, 0, 0};
+    constexpr int kMaxAxes = 16;
     int naxis = 0;
     bool found = false;
     for (int i = 1; i <= hdus && status == 0 && !found; ++i) {
@@ -85,13 +88,13 @@ DecodeStatus ReadFits(std::vector<std::uint8_t>& bytes, core::FitsPlanes& planes
         if (type != IMAGE_HDU) {
             continue;
         }
-        long dims[3] = {0, 0, 0};
+        long dims[kMaxAxes] = {};
         int bitpix = 0;
         int n = 0;
-        if (ffgipr(f, 3, &bitpix, &n, dims, &status) != 0) {
+        if (ffgipr(f, kMaxAxes, &bitpix, &n, dims, &status) != 0) {
             break;
         }
-        if (n >= 2 && dims[0] > 0 && dims[1] > 0) {
+        if (n >= 2 && n <= kMaxAxes && std::all_of(dims, dims + n, [](long d) { return d > 0; })) {
             found = true;
             naxis = n;
             naxes[0] = dims[0];
@@ -113,12 +116,15 @@ DecodeStatus ReadFits(std::vector<std::uint8_t>& bytes, core::FitsPlanes& planes
     planes.width = static_cast<std::uint32_t>(naxes[0]);
     planes.height = static_cast<std::uint32_t>(naxes[1]);
     planes.channels = naxis >= 3 && naxes[2] >= 3 ? 3u : 1u;
-    const std::uint64_t samples = static_cast<std::uint64_t>(planes.width) * planes.height * planes.channels;
-    if (samples > kMaxFitsSamples) {
+    const std::uint64_t pixels = static_cast<std::uint64_t>(planes.width) * planes.height;
+    if (pixels > kMaxFitsSamples / planes.channels) {
         message = "FITS: image too large";
         return DecodeStatus::OutOfMemory;
     }
+    const std::uint64_t samples = pixels * planes.channels;
+    std::vector<long> first;
     try {
+        first.assign(static_cast<std::size_t>(naxis), 1);
         planes.data.resize(static_cast<std::size_t>(samples));
     } catch (const std::bad_alloc&) {
         return DecodeStatus::OutOfMemory;
@@ -127,10 +133,9 @@ DecodeStatus ReadFits(std::vector<std::uint8_t>& bytes, core::FitsPlanes& planes
     keys.rowOrder = ReadString(f, "ROWORDER");
     keys.xOffset = ReadLong(f, "XBAYROFF");
     keys.yOffset = ReadLong(f, "YBAYROFF");
-    long first[3] = {1, 1, 1};
     float nul = std::numeric_limits<float>::quiet_NaN();
     int anyNull = 0;
-    if (ffgpxv(f, TFLOAT, first, static_cast<LONGLONG>(samples), &nul, planes.data.data(), &anyNull, &status) != 0) {
+    if (ffgpxv(f, TFLOAT, first.data(), static_cast<LONGLONG>(samples), &nul, planes.data.data(), &anyNull, &status) != 0) {
         message = "cfitsio: cannot read pixels (status " + std::to_string(status) + ")";
         return DecodeStatus::Corrupt;
     }

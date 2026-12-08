@@ -47,8 +47,24 @@ internal sealed unsafe class NativeImage : SafeHandle
     /// <summary>New handle sharing the same immutable pixels (ABI v3 yaiv_image_retain).</summary>
     public NativeImage? Retain()
     {
-        nint raw = NativeMethods.ImageRetain(handle);
-        return raw != nint.Zero && Adopt(raw, out NativeImage? image) == NativeStatus.Ok ? image : null;
+        bool addedRef = false;
+        try
+        {
+            DangerousAddRef(ref addedRef);
+            nint raw = NativeMethods.ImageRetain(handle);
+            return raw != nint.Zero && Adopt(raw, out NativeImage? image) == NativeStatus.Ok ? image : null;
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+        finally
+        {
+            if (addedRef)
+            {
+                DangerousRelease();
+            }
+        }
     }
 
     /// <summary>SDR BGRA8 rendition (tone mapped when HDR); shares the pixels when already BGRA8.</summary>

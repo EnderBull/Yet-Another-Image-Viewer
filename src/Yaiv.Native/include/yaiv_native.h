@@ -763,6 +763,8 @@ typedef struct yaiv_export_options {
  * png / webp / bmp / tif / tiff), 0 for export-only professional sources
  * (RAW, PSD / PSB, FITS, SVG, ICO, GIF, HEIC / HEIF, AVIF, JXL, JXR, unknown). */
 YAIV_API int32_t YAIV_CALL yaiv_is_overwritable_path(const char* utf8_path);
+/* Content-aware check for an existing file, including TIFF page/depth/metadata protection. */
+YAIV_API int32_t YAIV_CALL yaiv_edit_can_overwrite_file(const char* utf8_path);
 /* 1 when this build can write `format` in the given mode (hdr non-zero = HDR). */
 YAIV_API int32_t YAIV_CALL yaiv_export_format_supported(yaiv_export_format format, int32_t hdr);
 /* Largest crop (canvas space) of the preset aspect that leaves no transparent
@@ -915,6 +917,11 @@ YAIV_API yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8_path, uint
 YAIV_API yaiv_status YAIV_CALL yaiv_pick_folder(void* owner_hwnd, const char* utf8_title, const char* utf8_initial_dir,
                                                 char* buffer, int32_t buffer_size, int32_t* required_size);
 
+/* Selects a filesystem path for export without creating the file. Extension excludes the dot. */
+YAIV_API yaiv_status YAIV_CALL yaiv_pick_save_path(void* owner_hwnd, const char* utf8_initial_dir,
+    const char* utf8_stem, const char* utf8_extension, const char* utf8_filter, char* buffer,
+    int32_t buffer_size, int32_t* required_size);
+
 /*
  * Variable-capsule batch rename (decision Q21). Template syntax (Yaiv.Core
  * batch_rename.h): literal text, "{{" / "}}" for braces, and the capsules
@@ -972,6 +979,10 @@ YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_get_new_name(const yaiv_batch_r
  * when a step failed and everything was rolled back; YAIV_E_FAILED when the
  * rollback was incomplete. *out_renamed_files (optional) = files at their new name. */
 YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_execute(yaiv_batch_rename* session, int32_t* out_renamed_files);
+/* Recovery paths from the most recent execution. Set original != 0 for the original path. */
+YAIV_API int32_t YAIV_CALL yaiv_batch_rename_last_unrecovered_count(yaiv_batch_rename* session);
+YAIV_API yaiv_status YAIV_CALL yaiv_batch_rename_last_unrecovered_path(yaiv_batch_rename* session, int32_t index,
+    int32_t original, char* buffer, int32_t buffer_size, int32_t* required_size);
 
 #ifdef __cplusplus
 }  /* extern "C" */

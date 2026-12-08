@@ -851,6 +851,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_is_overwritable_path", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int IsOverwritablePath(string utf8Path);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_edit_can_overwrite_file", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int EditCanOverwriteFile(string utf8Path);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_export_format_supported")]
     public static partial int ExportFormatSupported(ExportFormat format, int hdr);
 
@@ -938,6 +941,10 @@ internal static unsafe partial class NativeMethods
     public static partial int PickFolder(nint ownerHwnd, string? utf8Title, string? utf8InitialDir, byte* buffer,
                                          int bufferSize, out int requiredSize);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_pick_save_path", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int PickSavePath(nint owner, string? initialDirectory, string stem, string extension,
+                                           string filter, byte* buffer, int bufferSize, out int requiredSize);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_create")]
     public static partial int BatchRenameCreate(NativeRenameItem* items, int count, uint flags, int* cancelFlag, out nint session);
 
@@ -954,6 +961,13 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_get_new_name")]
     public static partial int BatchRenameGetNewName(nint session, int index, int companion, byte* buffer, int bufferSize,
                                                     out int requiredSize);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_last_unrecovered_count")]
+    public static partial int BatchRenameUnrecoveredCount(nint session);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_last_unrecovered_path")]
+    public static partial int BatchRenameUnrecoveredPath(nint session, int index, int original,
+                                                         byte* buffer, int bufferSize, out int requiredSize);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_batch_rename_execute")]
     public static partial int BatchRenameExecute(nint session, out int renamedFiles);

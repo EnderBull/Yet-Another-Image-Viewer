@@ -3,10 +3,22 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <system_error>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "yaiv/core/directory_scanner.h"
 #include "yaiv/core/utf8.h"
@@ -24,6 +36,26 @@ constexpr std::uint64_t kMaxPayloadBytes = 64ull << 20;  // sanity bound of one 
 constexpr std::string_view kExtension = ".ytc";
 constexpr std::string_view kTmpMarker = ".ytc.tmp";
 constexpr std::int64_t kStaleTmpSeconds = 3600;
+std::atomic<std::uint64_t> gTempCounter{0};
+
+std::string TempName(std::uint64_t hash) {
+#if defined(_WIN32)
+    const auto pid = ::GetCurrentProcessId();
+#else
+    const auto pid = ::getpid();
+#endif
+    const auto counter = gTempCounter.fetch_add(1, std::memory_order_relaxed);
+    return ThumbCacheFileName(hash) + ".tmp" + std::to_string(pid) + "." + std::to_string(counter);
+}
+
+int CreateTemp(const fs::path& path, std::FILE*& file) {
+#if defined(_WIN32)
+    return _wfopen_s(&file, path.c_str(), L"wbx");
+#else
+    file = std::fopen(path.c_str(), "wbx");
+    return file != nullptr ? 0 : errno;
+#endif
+}
 
 struct Hasher {
     std::uint64_t h;
@@ -113,7 +145,7 @@ std::optional<std::uint64_t> ParseCacheName(std::string_view name) {
     return v;
 }
 
-// "<16 hex>.ytc.tmp<digits>" written by Put.
+// Both the legacy counter and the current PID.counter are recognized for stale cleanup.
 bool IsTmpName(std::string_view name) {
     if (name.size() <= 16 + kTmpMarker.size() || name.substr(16, kTmpMarker.size()) != kTmpMarker) {
         return false;
@@ -121,10 +153,13 @@ bool IsTmpName(std::string_view name) {
     for (std::size_t i = 0; i < 16; ++i) {
         if (!IsHex(name[i])) return false;
     }
-    for (std::size_t i = 16 + kTmpMarker.size(); i < name.size(); ++i) {
-        if (name[i] < '0' || name[i] > '9') return false;
-    }
-    return true;
+    const auto suffix = name.substr(16 + kTmpMarker.size());
+    const auto digits = [](std::string_view s) {
+        return !s.empty() && s.find_first_not_of("0123456789") == std::string_view::npos;
+    };
+    const auto dot = suffix.find('.');
+    return dot == std::string_view::npos ? digits(suffix)
+        : digits(suffix.substr(0, dot)) && digits(suffix.substr(dot + 1));
 }
 
 std::int64_t SecondsOf(fs::file_time_type t) noexcept {
@@ -367,7 +402,6 @@ bool ThumbDiskCache::Put(const ThumbCacheKey& key, std::span<const std::uint8_t>
         }
         EnsureIndexedLocked();
         file = FilePath(hash);
-        tmp = dir_ / PathFromUtf8(ThumbCacheFileName(hash) + ".tmp" + std::to_string(++tmpCounter_));
     }
     std::error_code ec;
     fs::create_directories(file.parent_path(), ec);
@@ -379,18 +413,23 @@ bool ThumbDiskCache::Put(const ThumbCacheKey& key, std::span<const std::uint8_t>
     PutU64(header.data() + 16, ThumbCacheKeyCheck(key));
     PutU64(header.data() + 24, payload.size());
     PutU32(header.data() + 32, Checksum(payload.data(), payload.size()));
-    {
-        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
-        if (!out) {
+    std::FILE* out = nullptr;
+    for (unsigned attempt = 0; attempt < 16 && out == nullptr; ++attempt) {
+        tmp = file.parent_path() / PathFromUtf8(TempName(hash));
+        const int error = CreateTemp(tmp, out);
+        if (error != 0 && error != EEXIST) {
             return false;
         }
-        out.write(reinterpret_cast<const char*>(header.data()), static_cast<std::streamsize>(header.size()));
-        out.write(reinterpret_cast<const char*>(payload.data()), static_cast<std::streamsize>(payload.size()));
-        out.close();
-        if (!out) {
-            fs::remove(tmp, ec);
-            return false;
-        }
+    }
+    if (out == nullptr) {
+        return false;
+    }
+    const bool written = std::fwrite(header.data(), 1, header.size(), out) == header.size() &&
+                         std::fwrite(payload.data(), 1, payload.size(), out) == payload.size();
+    const int closeError = std::fclose(out);
+    if (!written || closeError != 0) {
+        fs::remove(tmp, ec);
+        return false;
     }
     // The rename and the index update form one step under the lock, so a concurrent
     // prune can never delete the new file between them (index and folder stay equal).

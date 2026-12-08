@@ -2338,8 +2338,7 @@ public sealed partial class MainWindow : Window
         try
         {
             ReleaseHeldKey();
-            bool windowMode = AppSettings.Load().Browse.SingleInstance;
-            AppConfig.Browse.SingleInstance = windowMode;
+            bool windowMode = AppConfig.RefreshWindowMode();
             SettingsResult? updated = await SettingsDialog.ShowAsync(this, RootGrid.RequestedTheme, AppConfig, _cache, DispatcherQueue);
             if (updated is null)
             {
@@ -2349,7 +2348,7 @@ public sealed partial class MainWindow : Window
             AppConfig.Browse = updated.Browse;
             AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
             AppConfig.ThumbnailCache = updated.ThumbnailCache;  // Phase 6 (decision Q23)
-            if (!AppConfig.TrySave(out string? error, updateWindowMode: windowMode != updated.Browse.SingleInstance))
+            if (!AppConfig.TrySave(out string? error))
             {
                 AppConfig.Browse.SingleInstance = windowMode;
                 ShowHint($"设置保存失败：{error}");

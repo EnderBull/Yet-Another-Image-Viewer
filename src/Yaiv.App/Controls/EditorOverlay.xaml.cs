@@ -18,10 +18,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Shapes;
-using Windows.Storage;
-using Windows.Storage.Pickers;
 using Windows.System;
-using WinRT.Interop;
 using Yaiv.App.Editing;
 using Yaiv.App.Interop;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
@@ -316,17 +313,25 @@ public sealed partial class EditorOverlay : UserControl
         {
             return;
         }
-        _detailRendering = true;
         int request = _renderRequest;
         EditState state = DisplayState();
         NativeImage source = _source;
+        NativeImage? retained = source.Retain();
+        if (retained is null)
+        {
+            return;
+        }
+        _detailRendering = true;
         (int Status, NativeImage? Image) result;
         try
         {
             result = await Task.Run(() =>
             {
-                int st = NativeEdit.RenderPreview(source, state, 8192, false, null, out NativeImage? img);
-                return (st, img);
+                using (retained)
+                {
+                    int st = NativeEdit.RenderPreview(retained, state, 8192, false, null, out NativeImage? img);
+                    return (st, img);
+                }
             });
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -1205,21 +1210,29 @@ public sealed partial class EditorOverlay : UserControl
         {
             return;
         }
-        _rendering = true;
-        _renderQueued = false;
         int request = _renderRequest;
         EditState state = DisplayState();
         uint edge = PreviewEdge();
         NativeImage source = _source;
+        NativeImage? retained = source.Retain();
+        if (retained is null)
+        {
+            return;
+        }
         var cancel = new DecodeCancellation();
+        _rendering = true;
+        _renderQueued = false;
         _renderCancel = cancel;
         (int Status, NativeImage? Image) result;
         try
         {
             result = await Task.Run(() =>
             {
-                int st = NativeEdit.RenderPreview(source, state, edge, false, cancel, out NativeImage? img);
-                return (st, img);
+                using (retained)
+                {
+                    int st = NativeEdit.RenderPreview(retained, state, edge, false, cancel, out NativeImage? img);
+                    return (st, img);
+                }
             });
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -1304,13 +1317,21 @@ public sealed partial class EditorOverlay : UserControl
         }
         NativeImage source = _source;
         uint edge = PreviewEdge();
+        NativeImage? retained = source.Retain();
+        if (retained is null)
+        {
+            return;
+        }
         (int Status, NativeImage? Image) result;
         try
         {
             result = await Task.Run(() =>
             {
-                int st = NativeEdit.RenderPreview(source, EditState.Identity, edge, true, null, out NativeImage? img);
-                return (st, img);
+                using (retained)
+                {
+                    int st = NativeEdit.RenderPreview(retained, EditState.Identity, edge, true, null, out NativeImage? img);
+                    return (st, img);
+                }
             });
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
@@ -1487,7 +1508,9 @@ public sealed partial class EditorOverlay : UserControl
             }
             else
             {
-                dest = await PickDestinationAsync(choice.Format);
+                dest = NativeEdit.PickSavePath(WindowHandleProvider?.Invoke() ?? nint.Zero,
+                    System.IO.Path.GetDirectoryName(_sourcePath), System.IO.Path.GetFileNameWithoutExtension(_sourcePath) + "_edited",
+                    choice.Format);
                 if (dest is null)
                 {
                     return;
@@ -1512,12 +1535,23 @@ public sealed partial class EditorOverlay : UserControl
         EditState state = _history.Current;
         NativeImage source = _source;
         string sourcePath = _sourcePath;
+        NativeImage? retained = source.Retain();
+        if (retained is null)
+        {
+            return;
+        }
         SetBusy(true);
         HintRequested?.Invoke("正在保存…");
         int status;
         try
         {
-            status = await Task.Run(() => NativeEdit.Export(source, sourcePath, dest, state, request, null));
+            status = await Task.Run(() =>
+            {
+                using (retained)
+                {
+                    return NativeEdit.Export(retained, sourcePath, dest, state, request, null);
+                }
+            });
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -1527,6 +1561,10 @@ public sealed partial class EditorOverlay : UserControl
         {
             SetBusy(false);
         }
+        if (!_active || !ReferenceEquals(source, _source))
+        {
+            return;
+        }
         if (status == NativeStatus.Ok)
         {
             _history.MarkSaved();
@@ -1534,59 +1572,7 @@ public sealed partial class EditorOverlay : UserControl
                                   dest));
             return;
         }
-        if (choice.Action == SaveAction.SaveAs)
-        {
-            RemoveEmptyPlaceholder(dest);
-        }
         HintRequested?.Invoke($"保存失败：{Describe(status)}");
-    }
-
-    private static void RemoveEmptyPlaceholder(string path)
-    {
-        try
-        {
-            var info = new FileInfo(path);
-            if (info.Exists && info.Length == 0)
-            {
-                info.Delete();
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
-    private async Task<string?> PickDestinationAsync(ExportFormat format)
-    {
-        string extension = NativeEdit.Extension(format);
-        var picker = new FileSavePicker
-        {
-            SuggestedStartLocation = PickerLocationId.PicturesLibrary,
-            SuggestedFileName = System.IO.Path.GetFileNameWithoutExtension(_sourcePath) + "_edited",
-            DefaultFileExtension = extension,
-            SettingsIdentifier = "yaiv-editor-export",
-        };
-        string label = format switch
-        {
-            ExportFormat.Jpeg => "JPEG 图像",
-            ExportFormat.Png => "PNG 图像",
-            ExportFormat.Webp => "WebP 图像",
-            ExportFormat.Tiff => "TIFF 图像",
-            ExportFormat.Bmp => "BMP 图像",
-            ExportFormat.Jxl => "JPEG XL 图像",
-            _ => "图像",
-        };
-        picker.FileTypeChoices.Add(label, new List<string> { extension });
-        nint hwnd = WindowHandleProvider?.Invoke() ?? nint.Zero;
-        if (hwnd != nint.Zero)
-        {
-            InitializeWithWindow.Initialize(picker, hwnd);
-        }
-        StorageFile? file = await picker.PickSaveFileAsync();
-        return file is null || string.IsNullOrEmpty(file.Path) ? null : file.Path;
     }
 
     private async Task RequestCloseAsync()

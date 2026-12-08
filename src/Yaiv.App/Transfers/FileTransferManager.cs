@@ -4,6 +4,8 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using Microsoft.Win32.SafeHandles;
 using Microsoft.UI.Dispatching;
 
 namespace Yaiv.App.Transfers;
@@ -144,7 +146,7 @@ internal sealed class TransferTask : INotifyPropertyChanged
                 TransferState.Cancelled => $"{files} · 已取消",
                 TransferState.Failed => $"{files} · 失败：{Error}",
                 _ => FailedFiles > 0
-                    ? string.Create(CultureInfo.InvariantCulture, $"{files} · 完成，{FailedFiles} 个失败")
+                    ? string.Create(CultureInfo.InvariantCulture, $"{files} · 完成，{FailedFiles} 个失败 · {Error}")
                     : SkippedFiles > 0
                         ? string.Create(CultureInfo.InvariantCulture, $"{files} · 完成，跳过 {SkippedFiles} 个")
                         : $"{files} · 完成",
@@ -192,9 +194,58 @@ internal sealed class TransferTask : INotifyPropertyChanged
 /// </list>
 /// Windows-only UI glue (file APIs are portable); statically written, verified on Windows.
 /// </summary>
-internal sealed class FileTransferManager : IDisposable
+internal sealed partial class FileTransferManager : IDisposable
 {
     private const int BufferSize = 1 << 20;
+    private const uint ReadAttributes = 0x80;
+    private const uint GenericRead = 0x80000000;
+    private const uint DeleteAccess = 0x10000;
+    private const uint OpenExisting = 3;
+    private const uint OpenReparsePoint = 0x00200000;
+    private const uint SequentialScan = 0x08000000;
+    private const uint MoveReplaceExisting = 1;
+    private const int FileNotFound = 2;
+    private const int PathNotFound = 3;
+    private const int NotSameDevice = 17;
+    private const int FileDispositionInfo = 4;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileSnapshot
+    {
+        public uint AttributeBits;
+        public uint CreatedLow, CreatedHigh, AccessedLow, AccessedHigh, WrittenLow, WrittenHigh;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+
+        public readonly FileAttributes Attributes => (FileAttributes)AttributeBits;
+        public readonly long Length => Combine(SizeHigh, SizeLow);
+        public readonly DateTime CreationTimeUtc => DateTime.FromFileTimeUtc(Combine(CreatedHigh, CreatedLow));
+        public readonly DateTime LastWriteTimeUtc => DateTime.FromFileTimeUtc(Combine(WrittenHigh, WrittenLow));
+
+        public readonly bool SameFile(FileSnapshot other) =>
+            Volume == other.Volume && IndexHigh == other.IndexHigh && IndexLow == other.IndexLow;
+
+        public readonly bool SameVersion(FileSnapshot other) =>
+            SameFile(other) && Length == other.Length && WrittenHigh == other.WrittenHigh && WrittenLow == other.WrittenLow;
+
+        private static long Combine(uint high, uint low) => ((long)high << 32) | low;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    private static partial SafeFileHandle OpenFile(string path, uint access, FileShare share,
+                                                   nint security, uint disposition, uint flags, nint templateFile);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandle(SafeFileHandle file, out FileSnapshot info);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "MoveFileExW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool MoveFileEx(string source, string target, uint flags);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SetFileInformationByHandle(SafeFileHandle file, int infoClass,
+                                                          in byte deleteFile, uint size);
     private const string PartSuffix = ".yaivpart";
     private static readonly long ReportIntervalTicks = Stopwatch.Frequency / 10;
 
@@ -340,15 +391,46 @@ internal sealed class FileTransferManager : IDisposable
 
         bool sameFolder = group.Count > 0 && string.Equals(
             Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(group[0]) ?? string.Empty),
-            Path.TrimEndingDirectorySeparator(destination), StringComparison.OrdinalIgnoreCase);
+            Path.TrimEndingDirectorySeparator(destination), StringComparison.Ordinal);
         if (sameFolder && task.Kind == TransferKind.Move)
         {
-            meter.Skipped += group.Count;  // moving onto itself: nothing to do
+            meter.Skipped += group.Count;
+            meter.Bytes += group.Sum(SafeLength);
             return;
         }
 
+        var selfMoves = new bool[group.Count];
+        int conflict = -1;
+        for (int i = 0; i < group.Count; i++)
+        {
+            if (!File.Exists(targets[i]))
+            {
+                continue;
+            }
+            if (task.Kind == TransferKind.Move)
+            {
+                try
+                {
+                    selfMoves[i] = PathsAreSameFile(group[i], targets[i]);
+                }
+                catch (IOException)
+                {
+                    // Retry the identity check immediately before the transfer.
+                }
+            }
+            if (selfMoves[i])
+            {
+                meter.Skipped++;
+                meter.Bytes += SafeLength(group[i]);
+            }
+            else if (conflict < 0)
+            {
+                conflict = i;
+            }
+        }
+
         bool overwrite = false;
-        if (sameFolder || targets.Any(File.Exists))
+        if (sameFolder || conflict >= 0)
         {
             ConflictAnswer answer;
             if (sameFolder)
@@ -361,9 +443,8 @@ internal sealed class FileTransferManager : IDisposable
             }
             else
             {
-                string conflicting = targets.First(File.Exists);
-                answer = await AskAsync(new ConflictRequest(task.Kind, group[Array.IndexOf(targets, conflicting)],
-                                                            conflicting, remaining), token).ConfigureAwait(false);
+                answer = await AskAsync(new ConflictRequest(task.Kind, group[conflict],
+                                                            targets[conflict], remaining), token).ConfigureAwait(false);
                 if (answer.ApplyToAll)
                 {
                     task.StickyAnswer = answer;
@@ -372,10 +453,13 @@ internal sealed class FileTransferManager : IDisposable
             switch (answer.Choice)
             {
                 case ConflictChoice.Skip:
-                    meter.Skipped += group.Count;
-                    foreach (string f in group)
+                    for (int i = 0; i < group.Count; i++)
                     {
-                        meter.Bytes += SafeLength(f);
+                        if (!selfMoves[i])
+                        {
+                            meter.Skipped++;
+                            meter.Bytes += SafeLength(group[i]);
+                        }
                     }
                     return;
                 case ConflictChoice.Overwrite:
@@ -390,16 +474,22 @@ internal sealed class FileTransferManager : IDisposable
         for (int i = 0; i < group.Count; i++)
         {
             token.ThrowIfCancellationRequested();
+            if (selfMoves[i])
+            {
+                continue;
+            }
             meter.Current = Path.GetFileName(group[i]);
             try
             {
-                if (string.Equals(group[i], targets[i], StringComparison.OrdinalIgnoreCase))
+                if (TransferFile(task, group[i], targets[i], overwrite, meter, token))
+                {
+                    meter.Done++;
+                }
+                else
                 {
                     meter.Skipped++;
-                    continue;
+                    meter.Bytes += SafeLength(group[i]);
                 }
-                TransferFile(task, group[i], targets[i], overwrite, meter, token);
-                meter.Done++;
             }
             catch (OperationCanceledException)
             {
@@ -414,30 +504,68 @@ internal sealed class FileTransferManager : IDisposable
         }
     }
 
-    private void TransferFile(TransferTask task, string source, string target, bool overwrite, Meter meter,
+    private bool TransferFile(TransferTask task, string source, string target, bool overwrite, Meter meter,
                               CancellationToken token)
     {
-        if (task.Kind == TransferKind.Move && SameVolume(source, target))
+        bool move = task.Kind == TransferKind.Move;
+        if ((move || overwrite) && PathsAreSameFile(source, target))
+        {
+            return false;
+        }
+
+        uint moveFlags = overwrite ? MoveReplaceExisting : 0;
+        if (move)
         {
             long length = SafeLength(source);
-            File.Move(source, target, overwrite);  // same volume: a rename, instant
-            meter.Bytes += length;
-            Report(task, meter, force: false);
-            return;
+            // Without MOVEFILE_COPY_ALLOWED, Windows reports the actual volume boundary,
+            // including boundaries reached through mount points and redirected paths.
+            if (MoveFileEx(Win32Path(source), Win32Path(target), moveFlags))
+            {
+                meter.Bytes += length;
+                return true;
+            }
+            int error = Marshal.GetLastPInvokeError();
+            if (error != NotSameDevice)
+            {
+                throw FileError(error);
+            }
         }
+
+        // Keep the original handle through commit. Deny writes and renames, and request
+        // delete access up front so deletion can only affect the object we actually read.
+        using SafeFileHandle sourceHandle = OpenFile(Win32Path(source), GenericRead | (move ? DeleteAccess : 0),
+            FileShare.Read, 0, OpenExisting, SequentialScan | (move ? OpenReparsePoint : 0), 0);
+        if (sourceHandle.IsInvalid)
+        {
+            throw FileError(Marshal.GetLastPInvokeError());
+        }
+        FileSnapshot sourceEntry = Snapshot(sourceHandle);
+        // If the final component is a link, read the file it resolves to and
+        // remove only the link entry after verifying both handles.
+        using SafeFileHandle? resolvedHandle = move && sourceEntry.Attributes.HasFlag(FileAttributes.ReparsePoint)
+            ? OpenFile(Win32Path(source), GenericRead, FileShare.Read | FileShare.Delete, 0, OpenExisting, SequentialScan, 0)
+            : null;
+        if (resolvedHandle?.IsInvalid == true)
+        {
+            throw FileError(Marshal.GetLastPInvokeError());
+        }
+        SafeFileHandle readHandle = resolvedHandle ?? sourceHandle;
+        FileSnapshot snapshot = Snapshot(readHandle);
+        using var input = new FileStream(readHandle, FileAccess.Read, BufferSize, isAsync: false);
 
         string part = target + "." + Guid.NewGuid().ToString("N")[..8] + PartSuffix;
         long copied = 0;
+        bool partCreated = false;
+        FileSnapshot destination = default;
         try
         {
-            using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.Read, BufferSize,
-                                              FileOptions.SequentialScan))
             using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, BufferSize,
                                                FileOptions.SequentialScan))
             {
+                partCreated = true;
                 try
                 {
-                    output.SetLength(input.Length);  // one allocation on the target volume
+                    output.SetLength(snapshot.Length);
                 }
                 catch (IOException)
                 {
@@ -455,27 +583,91 @@ internal sealed class FileTransferManager : IDisposable
                 output.SetLength(copied);
                 output.Flush(flushToDisk: true);
             }
-            File.SetCreationTimeUtc(part, File.GetCreationTimeUtc(source));
-            File.SetLastWriteTimeUtc(part, File.GetLastWriteTimeUtc(source));
-            File.Move(part, target, overwrite);
+            token.ThrowIfCancellationRequested();
+            File.SetCreationTimeUtc(part, snapshot.CreationTimeUtc);
+            File.SetLastWriteTimeUtc(part, snapshot.LastWriteTimeUtc);
+            if (overwrite && TryReadPath(target) is FileSnapshot currentTarget && snapshot.SameFile(currentTarget))
+            {
+                TryDelete(part);
+                meter.Bytes -= copied;
+                return false;
+            }
+            if (move)
+            {
+                destination = TryReadPath(part) ?? throw new IOException("无法核对写入的目标副本。");
+            }
+            if (!MoveFileEx(Win32Path(part), Win32Path(target), moveFlags))
+            {
+                throw FileError(Marshal.GetLastPInvokeError());
+            }
         }
         catch
         {
             meter.Bytes -= copied;
-            TryDelete(part);
+            if (partCreated)
+            {
+                TryDelete(part);
+            }
             throw;
         }
 
-        if (task.Kind == TransferKind.Move)
+        if (move)
         {
-            // Cross-volume move: the copy is verified before the source goes away.
-            if (new FileInfo(target).Length != copied)
+            try
             {
-                throw new IOException("复制后大小不一致，已保留源文件");
+                if (copied != snapshot.Length ||
+                    TryReadPath(target) is not FileSnapshot saved || !destination.SameVersion(saved) || saved.Length != copied ||
+                    !snapshot.SameVersion(Snapshot(readHandle)) ||
+                    TryReadPath(source) is not FileSnapshot current || !snapshot.SameVersion(current) ||
+                    TryReadPath(source, OpenReparsePoint) is not FileSnapshot entry || !sourceEntry.SameVersion(entry))
+                {
+                    throw new IOException("源文件身份、大小或修改时间已变化，或目标大小不一致。");
+                }
+                byte deleteFile = 1;
+                if (!SetFileInformationByHandle(sourceHandle, FileDispositionInfo, in deleteFile, sizeof(byte)))
+                {
+                    throw FileError(Marshal.GetLastPInvokeError());
+                }
             }
-            File.Delete(source);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new IOException($"目标副本已保存，源文件已保留。{ex.Message}", ex);
+            }
         }
+        return true;
     }
+
+    private static string Win32Path(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (full.Length < 248 || full.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            return full;
+        }
+        return full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+    }
+
+    private static bool PathsAreSameFile(string source, string target) =>
+        TryReadPath(target) is FileSnapshot targetInfo &&
+        TryReadPath(source) is FileSnapshot sourceInfo && sourceInfo.SameFile(targetInfo);
+
+    private static FileSnapshot? TryReadPath(string path, uint flags = 0)
+    {
+        using SafeFileHandle handle = OpenFile(Win32Path(path), ReadAttributes, FileShare.ReadWrite | FileShare.Delete,
+                                               0, OpenExisting, flags, 0);
+        if (!handle.IsInvalid)
+        {
+            return Snapshot(handle);
+        }
+        int error = Marshal.GetLastPInvokeError();
+        return error is FileNotFound or PathNotFound ? null : throw FileError(error);
+    }
+
+    private static FileSnapshot Snapshot(SafeFileHandle handle) =>
+        GetFileInformationByHandle(handle, out FileSnapshot info) ? info : throw FileError(Marshal.GetLastPInvokeError());
+
+    private static IOException FileError(int code) => new(new Win32Exception(code).Message,
+                                                          unchecked((int)0x80070000) | code);
 
     private async Task<ConflictAnswer> AskAsync(ConflictRequest request, CancellationToken token)
     {
@@ -561,7 +753,8 @@ internal sealed class FileTransferManager : IDisposable
         throw new IOException("无法生成不冲突的文件名");
     }
 
-    private static bool SameVolume(string a, string b)
+    /// <summary>Drive-root hint used to choose the default drag-and-drop action.</summary>
+    public static bool IsSameVolume(string a, string b)
     {
         try
         {
@@ -574,9 +767,6 @@ internal sealed class FileTransferManager : IDisposable
             return false;
         }
     }
-
-    /// <summary>Same volume: drag-and-drop defaults to move; otherwise copy (decision Q20).</summary>
-    public static bool IsSameVolume(string a, string b) => SameVolume(a, b);
 
     private static long SafeLength(string path)
     {

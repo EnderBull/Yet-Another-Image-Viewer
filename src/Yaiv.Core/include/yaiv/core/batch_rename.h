@@ -157,6 +157,11 @@ RenamePlan PlanBatchRename(const std::vector<RenameItem>& items, const std::vect
 // Moves `from` to `to`; must fail (return false) when `to` exists.
 using RenameMoveFn = std::function<bool(const std::string& from, const std::string& to)>;
 
+struct RenameRecovery {
+    std::string currentPath;
+    std::string originalPath;
+};
+
 struct RenameExecution {
     bool ok = false;
     std::size_t completed = 0;      // files at their final name (== phase2.size() on success)
@@ -164,6 +169,7 @@ struct RenameExecution {
     bool rolledBack = false;        // every completed step was undone
     std::string failedFrom;
     std::string failedTo;
+    std::vector<RenameRecovery> unrecovered;
 };
 
 RenameExecution ExecuteRenamePlan(const RenamePlan& plan, const RenameMoveFn& move);

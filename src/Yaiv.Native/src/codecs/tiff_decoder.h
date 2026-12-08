@@ -18,6 +18,9 @@
 
 namespace yaiv::native::codecs {
 
+// Checks that the current TIFF can be replaced by the single-image 8-bit encoder.
+bool CanOverwriteTiff(std::string_view utf8Path);
+
 class TiffDecoder final : public core::IImageDecoder {
 public:
     std::string_view Name() const noexcept override { return "libtiff"; }

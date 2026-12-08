@@ -180,7 +180,7 @@ std::size_t IfdSize(const std::vector<Entry>& entries) noexcept {
     return size;
 }
 
-// Writes one IFD at the current end of `w` (which must equal `at`).
+// Writes one IFD at its final TIFF offset, including the out-of-line values.
 void WriteIfd(Writer& w, const std::vector<Entry>& entries, std::size_t at) {
     std::size_t data = at + 2 + entries.size() * 12 + 4;
     w.U16(static_cast<std::uint16_t>(entries.size()));
@@ -239,37 +239,30 @@ bool KeepIfd0Tag(std::uint16_t tag) noexcept {
     }
 }
 
-std::vector<std::uint8_t> RebuildTiffExif(const std::uint8_t* data, std::size_t size) {
-    Tiff t(const_cast<std::uint8_t*>(data), size);  // read-only use
-    if (!t.Open()) {
-        return {};
-    }
-    const std::size_t ifd0 = t.Ifd0();
-    if (ifd0 == 0) {
-        return {};
-    }
+struct MetadataIfds {
     std::vector<Entry> base;
     std::vector<Entry> exif;
     std::vector<Entry> gps;
+};
+
+MetadataIfds ReadMetadataIfds(const Tiff& t, std::size_t ifd0) {
+    MetadataIfds result;
     for (Entry& e : ReadIfd(t, ifd0)) {
-        if (e.tag == kTagExifIfd && (e.type == 4 || e.type == 13)) {
-            for (Entry& x : ReadIfd(t, t.U32(t.Find(ifd0, kTagExifIfd) + 8))) {
-                if (x.tag != kTagMakerNote && x.tag != kTagInteropIfd && x.type != 13) {
-                    exif.push_back(std::move(x));
-                }
-            }
-        } else if (e.tag == kTagGpsIfd && (e.type == 4 || e.type == 13)) {
-            gps = ReadIfd(t, t.U32(t.Find(ifd0, kTagGpsIfd) + 8));
+        if ((e.tag == kTagExifIfd || e.tag == kTagGpsIfd) && (e.type == 4 || e.type == 13) && e.count == 1) {
+            auto nested = ReadIfd(t, t.U32(t.Find(ifd0, e.tag) + 8));
+            std::erase_if(nested, [](const Entry& x) {
+                return x.type == 13 || x.tag == kTagMakerNote || x.tag == kTagInteropIfd;
+            });
+            (e.tag == kTagExifIfd ? result.exif : result.gps) = std::move(nested);
         } else if (KeepIfd0Tag(e.tag)) {
-            base.push_back(std::move(e));
+            result.base.push_back(std::move(e));
         }
     }
-    if (base.empty() && exif.empty() && gps.empty()) {
-        return {};
-    }
-    const bool little = t.Little();
-    // Pointer entries get their final values once the layout is known; add
-    // them now (sorted by tag) with placeholders so the sizes are right.
+    return result;
+}
+
+bool WriteMetadataIfds(Writer& w, MetadataIfds& ifds, bool little, std::size_t ifd0At) {
+    auto& [base, exif, gps] = ifds;
     if (!exif.empty()) {
         base.push_back(PointerEntry(kTagExifIfd, little, 0));
     }
@@ -277,9 +270,12 @@ std::vector<std::uint8_t> RebuildTiffExif(const std::uint8_t* data, std::size_t 
         base.push_back(PointerEntry(kTagGpsIfd, little, 0));
     }
     std::sort(base.begin(), base.end(), [](const Entry& a, const Entry& b) { return a.tag < b.tag; });
-    const std::size_t ifd0At = 8;
     const std::size_t exifAt = ifd0At + IfdSize(base);
     const std::size_t gpsAt = exifAt + (exif.empty() ? 0 : IfdSize(exif));
+    const std::size_t end = gpsAt + (gps.empty() ? 0 : IfdSize(gps));
+    if (end > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+    }
     for (Entry& e : base) {
         if (e.tag == kTagExifIfd) {
             e = PointerEntry(kTagExifIfd, little, static_cast<std::uint32_t>(exifAt));
@@ -287,17 +283,33 @@ std::vector<std::uint8_t> RebuildTiffExif(const std::uint8_t* data, std::size_t 
             e = PointerEntry(kTagGpsIfd, little, static_cast<std::uint32_t>(gpsAt));
         }
     }
-    Writer w(little);
-    w.bytes.push_back(little ? 'I' : 'M');
-    w.bytes.push_back(little ? 'I' : 'M');
-    w.U16(42);
-    w.U32(static_cast<std::uint32_t>(ifd0At));
     WriteIfd(w, base, ifd0At);
     if (!exif.empty()) {
         WriteIfd(w, exif, exifAt);
     }
     if (!gps.empty()) {
         WriteIfd(w, gps, gpsAt);
+    }
+    return true;
+}
+
+std::vector<std::uint8_t> RebuildTiffExif(const std::uint8_t* data, std::size_t size) {
+    Tiff t(const_cast<std::uint8_t*>(data), size);  // read-only use
+    if (!t.Open() || t.Ifd0() == 0) {
+        return {};
+    }
+    MetadataIfds ifds = ReadMetadataIfds(t, t.Ifd0());
+    if (ifds.base.empty() && ifds.exif.empty() && ifds.gps.empty()) {
+        return {};
+    }
+    const bool little = t.Little();
+    Writer w(little);
+    w.bytes.push_back(little ? 'I' : 'M');
+    w.bytes.push_back(little ? 'I' : 'M');
+    w.U16(42);
+    w.U32(8);
+    if (!WriteMetadataIfds(w, ifds, little, 8)) {
+        return {};
     }
     return std::move(w.bytes);
 }
@@ -508,6 +520,37 @@ std::vector<std::uint8_t> PrepareExifForExport(const std::uint8_t* data, std::si
         return {};
     }
     return tiff;
+}
+
+bool AttachExifToTiff(std::vector<std::uint8_t>& encoded, std::vector<std::uint8_t> exif) {
+    if (exif.empty()) {
+        return true;
+    }
+    Tiff pixels(encoded.data(), encoded.size());
+    Tiff metadata(exif.data(), exif.size());
+    if (!pixels.Open() || !metadata.Open() || pixels.Little() != metadata.Little() ||
+        pixels.Ifd0() == 0 || metadata.Ifd0() == 0) {
+        return false;
+    }
+    MetadataIfds ifds = ReadMetadataIfds(metadata, metadata.Ifd0());
+    for (Entry& e : ReadIfd(pixels, pixels.Ifd0())) {
+        if (std::none_of(ifds.base.begin(), ifds.base.end(), [&](const Entry& entry) { return entry.tag == e.tag; })) {
+            ifds.base.push_back(std::move(e));
+        }
+    }
+    // Keep the encoded strips at their existing offsets. Point the TIFF header at
+    // the new combined directory, with recalculated value and EXIF/GPS offsets.
+    const std::size_t ifd0At = (encoded.size() + 1) & ~std::size_t{1};
+    Writer appended(pixels.Little());
+    if (!WriteMetadataIfds(appended, ifds, pixels.Little(), ifd0At)) {
+        return false;
+    }
+    encoded.resize(ifd0At);
+    encoded.insert(encoded.end(), appended.bytes.begin(), appended.bytes.end());
+    Tiff combined(encoded.data(), encoded.size());
+    combined.Open();
+    combined.W32(4, static_cast<std::uint32_t>(ifd0At));
+    return true;
 }
 
 }  // namespace yaiv::core

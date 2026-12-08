@@ -181,7 +181,28 @@ internal static unsafe class NativeEdit
             : NormRect.Full;
     }
 
-    public static bool IsOverwritable(string path) => NativeMethods.IsOverwritablePath(path) != 0;
+    public static string? PickSavePath(nint owner, string? initialDirectory, string stem, ExportFormat format)
+    {
+        string extension = Extension(format).TrimStart('.');
+        string filter = format == ExportFormat.Jxl ? "JPEG XL" : format.ToString().ToUpperInvariant();
+        // One call: querying the size again would show another dialog.
+        byte[] buffer = new byte[4 * 32768];
+        try
+        {
+            fixed (byte* p = buffer)
+            {
+                int status = NativeMethods.PickSavePath(owner, initialDirectory, stem, extension, filter,
+                                                        p, buffer.Length, out _);
+                return status == NativeStatus.Ok ? Marshal.PtrToStringUTF8((nint)p) : null;
+            }
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    public static bool IsOverwritable(string path) => NativeMethods.EditCanOverwriteFile(path) != 0;
 
     public static bool IsFormatSupported(ExportFormat format, bool hdr) => NativeMethods.ExportFormatSupported(format, hdr ? 1 : 0) != 0;
 

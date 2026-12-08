@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "abi_types.h"
+#include "codecs/tiff_decoder.h"
 #include "edit/atomic_file.h"
 #include "edit/edit_encoders.h"
 #include "edit/text_rasterizer.h"
@@ -24,6 +25,7 @@
 #include "yaiv/core/edit_model.h"
 #include "yaiv/core/edit_pipeline.h"
 #include "yaiv/core/exif_preserve.h"
+#include "yaiv/core/image_probe.h"
 #include "yaiv/core/pixel_pack.h"
 #include "yaiv/core/save_policy.h"
 #include "yaiv/core/utf8.h"
@@ -65,6 +67,29 @@ constexpr std::size_t kMaxTextBytes = 1u << 16;
 constexpr std::uint64_t kMaxExifScanBytes = 512ull << 20;  // whole file up to this size, else its head
 constexpr std::uint64_t kExifHeadBytes = 64ull << 20;
 constexpr float kHdrWhite = core::kHdrReferenceWhiteNits / core::kScRgbWhiteNits;
+
+bool CanReplaceFile(const char* path) {
+    const auto format = core::OverwriteFormatForPath(path);
+    if (!format) {
+        return false;
+    }
+    std::ifstream file(core::PathFromUtf8(path), std::ios::binary);
+    if (!file) {
+        return false;
+    }
+    std::uint8_t header[4]{};
+    file.read(reinterpret_cast<char*>(header), sizeof(header));
+    const bool tiff = core::SniffImageContainer(header, static_cast<std::size_t>(file.gcount())) ==
+                      core::ImageContainer::Tiff;
+    if (!tiff) {
+        return *format != core::ExportFormat::Tiff && !file.bad();
+    }
+#if defined(YAIV_HAVE_LIBTIFF)
+    return *format == core::ExportFormat::Tiff && yaiv::native::codecs::CanOverwriteTiff(path);
+#else
+    return false;
+#endif
+}
 
 core::ColorRgba8 Color(const uint8_t c[4]) noexcept {
     return core::ColorRgba8{c[0], c[1], c[2], c[3]};
@@ -231,6 +256,14 @@ int32_t YAIV_CALL yaiv_is_overwritable_path(const char* utf8Path) {
     }
 }
 
+int32_t YAIV_CALL yaiv_edit_can_overwrite_file(const char* utf8Path) {
+    try {
+        return utf8Path != nullptr && CanReplaceFile(utf8Path) ? 1 : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
 int32_t YAIV_CALL yaiv_export_format_supported(yaiv_export_format format, int32_t hdr) {
     if (!core::IsValidExportFormat(format)) {
         return 0;
@@ -347,9 +380,6 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
         const bool hdrContent = IsHdrSource(src);
         const auto format = static_cast<core::ExportFormat>(options->format);
         const bool hdr = options->hdr != 0 && hdrContent;  // SDR sources always export SDR
-        if (!edit::ExportFormatAvailable(format, hdr)) {
-            return YAIV_E_UNSUPPORTED;
-        }
         const bool allowOverwrite = options->allow_overwrite != 0;
         const bool destExists = [&] {
             std::error_code ec;
@@ -359,7 +389,8 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
         if (utf8SourcePath != nullptr && *utf8SourcePath != '\0' &&
             core::PathsReferToSameFile(utf8SourcePath, utf8DestPath)) {
             const std::optional<core::ExportFormat> keep = core::OverwriteFormatForPath(utf8SourcePath);
-            if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite) {
+            if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite ||
+                !CanReplaceFile(utf8SourcePath)) {
                 return YAIV_E_PROTECTED_SOURCE;
             }
             if (*keep != format) {
@@ -367,12 +398,15 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
             }
         }
         if (destExists) {
-            if (!core::IsOverwritablePath(utf8DestPath)) {
+            if (!CanReplaceFile(utf8DestPath)) {
                 return YAIV_E_PROTECTED_SOURCE;  // never replace a RAW / PSD / ... file with an export
             }
             if (!allowOverwrite) {
                 return YAIV_E_FILE_EXISTS;
             }
+        }
+        if (!edit::ExportFormatAvailable(format, hdr)) {
+            return YAIV_E_UNSUPPORTED;
         }
         const core::FloatImage full = core::FloatFromFrame(src.frame);
         if (!full.Valid()) {
@@ -415,8 +449,11 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
         if (renderOptions.cancel.IsCancelled()) {
             return YAIV_E_CANCELLED;
         }
+        if (destExists && !CanReplaceFile(utf8DestPath)) {
+            return YAIV_E_PROTECTED_SOURCE;
+        }
         const edit::WriteResult written =
-            edit::WriteFileAtomic(utf8DestPath, encoded.bytes.data(), encoded.bytes.size(), allowOverwrite);
+            edit::WriteFileAtomic(utf8DestPath, encoded.bytes.data(), encoded.bytes.size(), allowOverwrite && destExists);
         switch (written.status) {
             case edit::WriteStatus::Ok: return YAIV_OK;
             case edit::WriteStatus::InvalidArgument: return YAIV_E_INVALID_ARG;
@@ -447,9 +484,6 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
         const bool hdrContent = IsHdrSource(src);
         const auto format = static_cast<core::ExportFormat>(options->format);
         const bool hdr = options->hdr != 0 && hdrContent;
-        if (!edit::ExportFormatAvailable(format, hdr)) {
-            return YAIV_E_UNSUPPORTED;
-        }
         const bool allowOverwrite = options->allow_overwrite != 0;
         const bool destExists = [&] {
             std::error_code ec;
@@ -458,7 +492,8 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
         if (utf8SourcePath != nullptr && *utf8SourcePath != '\0' &&
             core::PathsReferToSameFile(utf8SourcePath, utf8DestPath)) {
             const std::optional<core::ExportFormat> keep = core::OverwriteFormatForPath(utf8SourcePath);
-            if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite) {
+            if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite ||
+                !CanReplaceFile(utf8SourcePath)) {
                 return YAIV_E_PROTECTED_SOURCE;
             }
             if (*keep != format) {
@@ -466,7 +501,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
             }
         }
         if (destExists) {
-            if (!core::IsOverwritablePath(utf8DestPath)) {
+            if (!CanReplaceFile(utf8DestPath)) {
                 return YAIV_E_PROTECTED_SOURCE;
             }
             if (!allowOverwrite) {
@@ -474,6 +509,9 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
             }
         }
         const core::CancellationToken cancel(cancelFlag);
+        if (!edit::ExportFormatAvailable(format, hdr)) {
+            return YAIV_E_UNSUPPORTED;
+        }
         const core::FloatImage full = core::FloatFromFrame(src.frame);
         if (!full.Valid()) {
             return YAIV_E_OUT_OF_MEMORY;
@@ -514,8 +552,11 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
         if (cancel.IsCancelled()) {
             return YAIV_E_CANCELLED;
         }
+        if (destExists && !CanReplaceFile(utf8DestPath)) {
+            return YAIV_E_PROTECTED_SOURCE;
+        }
         const edit::WriteResult written =
-            edit::WriteFileAtomic(utf8DestPath, encoded.bytes.data(), encoded.bytes.size(), allowOverwrite);
+            edit::WriteFileAtomic(utf8DestPath, encoded.bytes.data(), encoded.bytes.size(), allowOverwrite && destExists);
         switch (written.status) {
             case edit::WriteStatus::Ok: return YAIV_OK;
             case edit::WriteStatus::InvalidArgument: return YAIV_E_INVALID_ARG;

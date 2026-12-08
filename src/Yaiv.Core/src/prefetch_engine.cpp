@@ -358,7 +358,13 @@ void PrefetchEngine::WorkerLoop() {
             if (stop_) {
                 return;
             }
-            job = PickJobLocked();
+            try {
+                job = PickJobLocked();
+            } catch (const std::exception&) {
+                readyCv_.notify_all();
+                workCv_.wait_for(lock, std::chrono::milliseconds(25), [&] { return stop_; });
+                continue;
+            }
             if (job) {
                 break;
             }
@@ -469,9 +475,6 @@ std::shared_ptr<PrefetchEngine::Job> PrefetchEngine::PickJobLocked() {
         return nullptr;
     }
     const auto it = std::find(requests_.begin(), requests_.end(), *key);
-    if (it != requests_.end()) {
-        requests_.erase(it);
-    }
     auto job = std::make_shared<Job>();
     job->key = *key;
     job->path = paths_[static_cast<std::size_t>(key->index)];
@@ -485,6 +488,9 @@ std::shared_ptr<PrefetchEngine::Job> PrefetchEngine::PickJobLocked() {
     }
     job->estimatedBytes = EstimateBytesLocked(*key);
     inflight_.push_back(job);
+    if (it != requests_.end()) {
+        requests_.erase(it);
+    }
     return job;
 }
 

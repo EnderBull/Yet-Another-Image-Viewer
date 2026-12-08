@@ -31,7 +31,16 @@ using core::DecodeStatus;
 
 namespace {
 
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(_MSC_VER)
+bool ReadMapped(const std::uint8_t* data, void* out, std::size_t size) noexcept {
+    __try {
+        std::memcpy(out, data, size);
+        return true;
+    } __except (GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
+        return false;
+    }
+}
+
 // Zero-copy read-only OS memory-mapped view of a PSD / PSB file.
 // Untouched gigabytes of Layer & Mask data (Section 4) are never faulted from
 // disk, and multi-threaded composite decoding reads straight from mapped pages
@@ -86,10 +95,7 @@ public:
         if (view_ == nullptr || offset > size_ || n > size_ - offset) {
             return false;
         }
-        if (n > 0) {
-            std::memcpy(dst, view_ + offset, n);
-        }
-        return true;
+        return n == 0 || ReadMapped(view_ + offset, dst, n);
     }
 
     std::span<const std::uint8_t> MappedData() const noexcept override {
@@ -105,27 +111,6 @@ private:
     bool notFound_ = false;
 };
 
-void DecodePsdInto(core::IByteSource* src, const core::PsdDecodeOptions* opts, core::PsdImage* out) {
-    *out = core::DecodePsd(*src, *opts);
-}
-
-#if defined(_MSC_VER)
-// Guards against EXCEPTION_IN_PAGE_ERROR if a removable / network drive drops
-// while reading mapped pages. Keeps zero C++ unwind objects in this frame.
-bool DecodePsdMappedGuarded(core::IByteSource* src, const core::PsdDecodeOptions* opts, core::PsdImage* out) {
-    __try {
-        DecodePsdInto(src, opts, out);
-        return true;
-    } __except (GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH) {
-        return false;
-    }
-}
-#else
-bool DecodePsdMappedGuarded(core::IByteSource* src, const core::PsdDecodeOptions* opts, core::PsdImage* out) {
-    DecodePsdInto(src, opts, out);
-    return true;
-}
-#endif
 #endif  // _WIN32
 
 }  // namespace
@@ -149,24 +134,25 @@ DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::Dec
 
     core::PsdImage psd;
     bool decodedFromMap = false;
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(_MSC_VER)
     {
         MappedFileByteSource mapped(utf8Path);
         if (mapped.NotFound()) {
             return Fail(DecodeStatus::NotFound, "PSD: cannot read file");
         }
         if (mapped.IsMapped()) {
-            const std::span<const std::uint8_t> bytes = mapped.MappedData();
-            if (bytes.size() < 6) {
+            std::uint8_t magic[6];
+            if (mapped.Size() < sizeof(magic)) {
                 return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
             }
-            const core::ImageContainer container = core::SniffImageContainer(bytes.data(), 6);
+            if (!mapped.Read(0, magic, sizeof(magic))) {
+                return Fail(DecodeStatus::Failed, "PSD: I/O error reading mapped file");
+            }
+            const core::ImageContainer container = core::SniffImageContainer(magic, sizeof(magic));
             if (container != core::ImageContainer::Psd && container != core::ImageContainer::Psb) {
                 return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
             }
-            if (!DecodePsdMappedGuarded(&mapped, &options, &psd)) {
-                return Fail(DecodeStatus::Failed, "PSD: I/O error reading mapped file");
-            }
+            psd = core::DecodePsd(mapped, options);
             decodedFromMap = true;
         }
     }

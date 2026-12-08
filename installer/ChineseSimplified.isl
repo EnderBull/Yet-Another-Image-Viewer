@@ -439,6 +439,10 @@ ShutdownBlockReasonUninstallingApp=正在卸载 %1。
 
 [CustomMessages]
 
+InstallingDotNet10=正在安装 .NET 10 x64 运行时…
+DotNet10InstallFailed=无法安装 .NET 10 x64 运行时（错误 %1）。
+DotNet10RuntimeMissing=安装后仍未检测到 .NET 10 x64 运行时（退出码 %1）。
+
 NameAndVersion=%1 版本 %2
 AdditionalIcons=附加快捷方式：
 CreateDesktopIcon=创建桌面快捷方式(&D)

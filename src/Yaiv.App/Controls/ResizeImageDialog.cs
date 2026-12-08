@@ -99,15 +99,23 @@ internal static class ResizeImageDialog
         return false;
     }
 
+    internal static (uint Width, uint Height) FitAspect(double width, double height)
+    {
+        double scale = Math.Min(1.0, MaxEdge / Math.Max(width, height));
+        return ((uint)Math.Clamp(Math.Round(width * scale), MinEdge, MaxEdge),
+                (uint)Math.Clamp(Math.Round(height * scale), MinEdge, MaxEdge));
+    }
+
     // ------------------------------------------------------------------ single image
 
     public static async Task<ResizeDialogResult?> ShowAsync(XamlRoot xamlRoot, ElementTheme theme, string sourcePath,
                                                             uint sourceWidth, uint sourceHeight, bool sourceHdr,
                                                             Action<bool>? onDimChanged)
     {
-        uint origW = Math.Clamp(sourceWidth, MinEdge, MaxEdge);
-        uint origH = Math.Clamp(sourceHeight, MinEdge, MaxEdge);
+        uint origW = Math.Max(sourceWidth, MinEdge);
+        uint origH = Math.Max(sourceHeight, MinEdge);
         double aspect = (double)origW / origH;
+        (uint initialW, uint initialH) = FitAspect(origW, origH);
         ExportFormat? keep = NativeEdit.OverwriteFormat(sourcePath);
 
         var panel = new StackPanel { Spacing = 14, MinWidth = 420 };
@@ -124,8 +132,8 @@ internal static class ResizeImageDialog
         panel.Children.Add(modeRadios);
 
         // ---- pixel mode inputs (live keystroke aspect coupling)
-        TextBox widthBox = CreateUnsignedIntBox("宽度（像素）", origW.ToString(CultureInfo.InvariantCulture), "1 - 16384");
-        TextBox heightBox = CreateUnsignedIntBox("高度（像素）", origH.ToString(CultureInfo.InvariantCulture), "1 - 16384");
+        TextBox widthBox = CreateUnsignedIntBox("宽度（像素）", initialW.ToString(CultureInfo.InvariantCulture), "1 - 16384");
+        TextBox heightBox = CreateUnsignedIntBox("高度（像素）", initialH.ToString(CultureInfo.InvariantCulture), "1 - 16384");
         var pixelGrid = new Grid { ColumnSpacing = 12 };
         pixelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         pixelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -249,11 +257,25 @@ internal static class ResizeImageDialog
             {
                 valid = double.IsFinite(percentBox.Value) && percentBox.Value >= 1 && percentBox.Value <= 400;
                 double pct = valid ? percentBox.Value : 100;
-                targetW = (uint)Math.Clamp(Math.Round(origW * pct / 100.0), MinEdge, MaxEdge);
-                targetH = (uint)Math.Clamp(Math.Round(origH * pct / 100.0), MinEdge, MaxEdge);
+                (targetW, targetH) = FitAspect(origW * pct / 100.0, origH * pct / 100.0);
                 outputSummary.Text = string.Create(CultureInfo.InvariantCulture, $"输出尺寸：{targetW} × {targetH} 像素");
             }
             dialog.IsPrimaryButtonEnabled = valid && formatBox.Items.Count > 0;
+        }
+
+        void SetLockedSize(double width, double height)
+        {
+            (uint w, uint h) = FitAspect(width, height);
+            string wText = w.ToString(CultureInfo.InvariantCulture);
+            string hText = h.ToString(CultureInfo.InvariantCulture);
+            if (widthBox.Text != wText)
+            {
+                widthBox.Text = wText;
+            }
+            if (heightBox.Text != hText)
+            {
+                heightBox.Text = hText;
+            }
         }
 
         widthBox.TextChanged += (_, _) =>
@@ -267,8 +289,7 @@ internal static class ResizeImageDialog
                 syncing = true;
                 if (TryParseEdge(widthBox.Text, out uint w))
                 {
-                    uint h = (uint)Math.Clamp(Math.Round(w / aspect), MinEdge, MaxEdge);
-                    heightBox.Text = h.ToString(CultureInfo.InvariantCulture);
+                    SetLockedSize(w, w / aspect);
                 }
                 else if (string.IsNullOrWhiteSpace(widthBox.Text))
                 {
@@ -290,8 +311,7 @@ internal static class ResizeImageDialog
                 syncing = true;
                 if (TryParseEdge(heightBox.Text, out uint h))
                 {
-                    uint w = (uint)Math.Clamp(Math.Round(h * aspect), MinEdge, MaxEdge);
-                    widthBox.Text = w.ToString(CultureInfo.InvariantCulture);
+                    SetLockedSize(h * aspect, h);
                 }
                 else if (string.IsNullOrWhiteSpace(heightBox.Text))
                 {
@@ -307,11 +327,11 @@ internal static class ResizeImageDialog
             syncing = true;
             if (TryParseEdge(widthBox.Text, out uint w))
             {
-                heightBox.Text = ((uint)Math.Clamp(Math.Round(w / aspect), MinEdge, MaxEdge)).ToString(CultureInfo.InvariantCulture);
+                SetLockedSize(w, w / aspect);
             }
             else if (TryParseEdge(heightBox.Text, out uint h))
             {
-                widthBox.Text = ((uint)Math.Clamp(Math.Round(h * aspect), MinEdge, MaxEdge)).ToString(CultureInfo.InvariantCulture);
+                SetLockedSize(h * aspect, h);
             }
             syncing = false;
             UpdateSummaryAndButton();

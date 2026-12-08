@@ -57,6 +57,7 @@ struct yaiv_batch_rename {
     std::vector<yaiv::core::RenameToken> tokens;
     bool planned = false;
     yaiv::core::RenamePlan plan;
+    std::vector<yaiv::core::RenameRecovery> unrecovered;
 };
 
 namespace {
@@ -160,6 +161,50 @@ private:
 
 std::wstring Wide(std::string_view utf8) {
     return core::PathFromUtf8(utf8).wstring();
+}
+#endif
+
+#if defined(_WIN32)
+void SetPickerFolder(IFileDialog& dialog, const char* utf8InitialDir) {
+    if (utf8InitialDir != nullptr && *utf8InitialDir != '\0') {
+        std::error_code ec;
+        const fs::path initial = core::PathFromUtf8(utf8InitialDir);
+        if (fs::is_directory(initial, ec)) {
+            ComRef<IShellItem> folder;
+            if (SUCCEEDED(::SHCreateItemFromParsingName(initial.wstring().c_str(), nullptr, IID_IShellItem,
+                                                        reinterpret_cast<void**>(folder.Put())))) {
+                // SetFolder (not SetDefaultFolder): always open exactly the last choice.
+                dialog.SetFolder(folder.Get());
+            }
+        }
+    }
+}
+
+yaiv_status ShowPicker(IFileDialog& dialog, void* ownerHwnd, char* buffer, int32_t bufferSize, int32_t* requiredSize) {
+    const HRESULT shown = dialog.Show(static_cast<HWND>(ownerHwnd));
+    if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+        return YAIV_E_CANCELLED;
+    }
+    if (FAILED(shown)) {
+        return YAIV_E_FAILED;
+    }
+    ComRef<IShellItem> result;
+    if (FAILED(dialog.GetResult(result.Put()))) {
+        return YAIV_E_FAILED;
+    }
+    PWSTR wide = nullptr;
+    if (FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &wide)) || wide == nullptr) {
+        return YAIV_E_FAILED;
+    }
+    std::string utf8;
+    try {
+        utf8 = core::PathToUtf8(fs::path(wide));
+    } catch (...) {
+        ::CoTaskMemFree(wide);
+        throw;
+    }
+    ::CoTaskMemFree(wide);
+    return CopyString(utf8, buffer, bufferSize, requiredSize);
 }
 #endif
 
@@ -347,42 +392,8 @@ yaiv_status YAIV_CALL yaiv_pick_folder(void* ownerHwnd, const char* utf8Title, c
             const std::wstring title = Wide(utf8Title);
             dialog->SetTitle(title.c_str());
         }
-        if (utf8InitialDir != nullptr && *utf8InitialDir != '\0') {
-            std::error_code ec;
-            const fs::path initial = core::PathFromUtf8(utf8InitialDir);
-            if (fs::is_directory(initial, ec)) {
-                ComRef<IShellItem> folder;
-                if (SUCCEEDED(::SHCreateItemFromParsingName(initial.wstring().c_str(), nullptr, IID_IShellItem,
-                                                            reinterpret_cast<void**>(folder.Put())))) {
-                    // SetFolder (not SetDefaultFolder): always open exactly the last choice.
-                    dialog->SetFolder(folder.Get());
-                }
-            }
-        }
-        const HRESULT shown = dialog->Show(static_cast<HWND>(ownerHwnd));
-        if (shown == HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
-            return YAIV_E_CANCELLED;
-        }
-        if (FAILED(shown)) {
-            return YAIV_E_FAILED;
-        }
-        ComRef<IShellItem> result;
-        if (FAILED(dialog->GetResult(result.Put()))) {
-            return YAIV_E_FAILED;
-        }
-        PWSTR wide = nullptr;
-        if (FAILED(result->GetDisplayName(SIGDN_FILESYSPATH, &wide)) || wide == nullptr) {
-            return YAIV_E_FAILED;
-        }
-        std::string utf8;
-        try {
-            utf8 = core::PathToUtf8(fs::path(wide));
-        } catch (...) {
-            ::CoTaskMemFree(wide);
-            throw;
-        }
-        ::CoTaskMemFree(wide);
-        return CopyString(utf8, buffer, bufferSize, requiredSize);
+        SetPickerFolder(*dialog.Get(), utf8InitialDir);
+        return ShowPicker(*dialog.Get(), ownerHwnd, buffer, bufferSize, requiredSize);
     } catch (const std::bad_alloc&) {
         return YAIV_E_OUT_OF_MEMORY;
     } catch (...) {
@@ -391,6 +402,55 @@ yaiv_status YAIV_CALL yaiv_pick_folder(void* ownerHwnd, const char* utf8Title, c
 #else
     (void)ownerHwnd;
     (void)utf8Title;
+    (void)utf8InitialDir;
+    return YAIV_E_UNSUPPORTED;
+#endif
+}
+
+yaiv_status YAIV_CALL yaiv_pick_save_path(void* ownerHwnd, const char* utf8InitialDir,
+    const char* utf8Stem, const char* utf8Extension, const char* utf8Filter, char* buffer,
+    int32_t bufferSize, int32_t* requiredSize) {
+    if (requiredSize != nullptr) {
+        *requiredSize = 0;
+    }
+    if (buffer == nullptr || bufferSize <= 0 || utf8Stem == nullptr || utf8Extension == nullptr ||
+        *utf8Extension == '\0' || utf8Filter == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    buffer[0] = '\0';
+#if defined(_WIN32)
+    try {
+        yaiv::native::wic::ThreadComScope com;
+        if (!com.Usable()) {
+            return YAIV_E_FAILED;
+        }
+        ComRef<IFileSaveDialog> dialog;
+        if (FAILED(::CoCreateInstance(CLSID_FileSaveDialog, nullptr, CLSCTX_INPROC_SERVER, IID_IFileSaveDialog,
+                                      reinterpret_cast<void**>(dialog.Put())))) {
+            return YAIV_E_FAILED;
+        }
+        FILEOPENDIALOGOPTIONS options = 0;
+        const std::wstring extension = Wide(utf8Extension);
+        const std::wstring pattern = L"*." + extension;
+        const std::wstring filter = Wide(utf8Filter);
+        const COMDLG_FILTERSPEC types[] = {{filter.c_str(), pattern.c_str()}};
+        if (FAILED(dialog->GetOptions(&options)) ||
+            FAILED(dialog->SetOptions(options | FOS_OVERWRITEPROMPT | FOS_PATHMUSTEXIST |
+                                      FOS_NOCHANGEDIR | FOS_FORCEFILESYSTEM | FOS_NOTESTFILECREATE)) ||
+            FAILED(dialog->SetFileTypes(1, types)) ||
+            FAILED(dialog->SetDefaultExtension(extension.c_str())) ||
+            FAILED(dialog->SetFileName(Wide(utf8Stem).c_str()))) {
+            return YAIV_E_FAILED;
+        }
+        SetPickerFolder(*dialog.Get(), utf8InitialDir);
+        return ShowPicker(*dialog.Get(), ownerHwnd, buffer, bufferSize, requiredSize);
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+#else
+    (void)ownerHwnd;
     (void)utf8InitialDir;
     return YAIV_E_UNSUPPORTED;
 #endif
@@ -544,6 +604,7 @@ yaiv_status YAIV_CALL yaiv_batch_rename_execute(yaiv_batch_rename* session, int3
         if (!session->planned) {
             return YAIV_E_INVALID_ARG;
         }
+        session->unrecovered.clear();
         // The folder may have changed while the dialog was open: plan again
         // against a fresh listing, with fresh temporary names.
         session->existing = ListFolders(session->folders);
@@ -554,7 +615,8 @@ yaiv_status YAIV_CALL yaiv_batch_rename_execute(yaiv_batch_rename* session, int3
         if (session->plan.okCount == 0) {
             return YAIV_OK;  // nothing to rename
         }
-        const core::RenameExecution run = core::ExecuteRenamePlan(session->plan, MoveNoReplace);
+        core::RenameExecution run = core::ExecuteRenamePlan(session->plan, MoveNoReplace);
+        session->unrecovered = std::move(run.unrecovered);
         if (outRenamedFiles != nullptr) {
             *outRenamedFiles = ToIndex(run.completed);
         }
@@ -564,6 +626,35 @@ yaiv_status YAIV_CALL yaiv_batch_rename_execute(yaiv_batch_rename* session, int3
         return run.rolledBack ? YAIV_E_IO : YAIV_E_FAILED;
     } catch (const std::bad_alloc&) {
         return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+int32_t YAIV_CALL yaiv_batch_rename_last_unrecovered_count(yaiv_batch_rename* session) {
+    if (session == nullptr) {
+        return 0;
+    }
+    try {
+        std::lock_guard lock(session->mutex);
+        return ToIndex(session->unrecovered.size());
+    } catch (...) {
+        return 0;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_batch_rename_last_unrecovered_path(yaiv_batch_rename* session, int32_t index,
+    int32_t original, char* buffer, int32_t bufferSize, int32_t* requiredSize) {
+    if (session == nullptr || index < 0) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        std::lock_guard lock(session->mutex);
+        if (static_cast<std::size_t>(index) >= session->unrecovered.size()) {
+            return YAIV_E_INVALID_ARG;
+        }
+        const auto& entry = session->unrecovered[static_cast<std::size_t>(index)];
+        return CopyString(original != 0 ? entry.originalPath : entry.currentPath, buffer, bufferSize, requiredSize);
     } catch (...) {
         return YAIV_E_FAILED;
     }

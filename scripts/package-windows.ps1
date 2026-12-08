@@ -130,7 +130,7 @@ try {
 
     # The WinUI build output includes the unpackaged app's XBF pages and PRI index.
     Write-Host 'Staging the Release x64 application...'
-    Invoke-Checked 'dotnet' @('build', $appProject, '-c', 'Release', '-p:Platform=x64', '--no-restore', '-o', $stageDir)
+    Invoke-Checked 'dotnet' @('build', $appProject, '-c', 'Release', '-p:Platform=x64', '-o', $stageDir)
 
     foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
         'Controls\SettingsWindow.xbf', 'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {

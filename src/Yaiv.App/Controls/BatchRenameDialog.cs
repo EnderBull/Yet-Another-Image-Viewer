@@ -364,6 +364,16 @@ internal static class BatchRenameDialog
 
         var summary = new TextBlock { Opacity = 0.85, TextWrapping = TextWrapping.Wrap, Text = "正在读取拍摄信息…" };
         root.Children.Add(summary);
+        var recovery = new TextBox
+        {
+            IsReadOnly = true,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            MaxHeight = 160,
+            Visibility = Visibility.Collapsed,
+        };
+        ScrollViewer.SetVerticalScrollBarVisibility(recovery, ScrollBarVisibility.Auto);
+        root.Children.Add(recovery);
 
         var preview = new ListView
         {
@@ -464,7 +474,7 @@ internal static class BatchRenameDialog
 
         void Replan()
         {
-            if (session is null)
+            if (session is null || recovery.Visibility == Visibility.Visible)
             {
                 return;
             }
@@ -502,7 +512,7 @@ internal static class BatchRenameDialog
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             editor.CommitInlineEdit();
-            if (session is null)
+            if (session is null || recovery.Visibility == Visibility.Visible)
             {
                 args.Cancel = true;
                 return;
@@ -524,11 +534,19 @@ internal static class BatchRenameDialog
                     return;
                 }
                 args.Cancel = true;
+                string mapping = status == NativeStatus.Failed ? s.GetRecoveryMapping() : string.Empty;
+                if (mapping.Length != 0)
+                {
+                    summary.Text = "部分文件未能恢复原名。请按下列路径手动恢复（当前路径 → 原路径）。";
+                    recovery.Text = mapping;
+                    recovery.Visibility = Visibility.Visible;
+                    return;
+                }
                 executeError = status switch
                 {
                     NativeStatus.FileExists => "文件夹内容已变化，出现了同名文件，未做任何修改。",
                     NativeStatus.IoError => "重命名中途失败（文件可能正被占用），已全部恢复原名。",
-                    _ => "重命名失败，且部分文件未能恢复原名，请在资源管理器中检查。",
+                    _ => "重命名失败，请检查文件夹后重试。",
                 };
                 summary.Text = executeError;
                 Replan();

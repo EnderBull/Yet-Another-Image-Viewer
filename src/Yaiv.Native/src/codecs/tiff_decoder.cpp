@@ -135,6 +135,65 @@ private:
     TIFFOpenOptions* options_ = nullptr;
 };
 
+// Only tags replaced by the encoder may be discarded. Read the raw IFD so
+// unknown/private tags and metadata ignored by libtiff also protect the file.
+bool HasOnlyReproducibleTags(TiffStream& stream, TIFF* tif) {
+    if (TIFFIsBigTIFF(tif) != 0) {
+        return false;
+    }
+    const bool bigEndian = TIFFIsBigEndian(tif) != 0;
+    const auto readTag = [bigEndian](const unsigned char* p) {
+        return bigEndian ? (p[0] << 8) | p[1] : (p[1] << 8) | p[0];
+    };
+    if (SeekProc(&stream, TIFFCurrentDirOffset(tif), SEEK_SET) == static_cast<toff_t>(-1)) {
+        return false;
+    }
+    unsigned char count[2]{};
+    if (ReadProc(&stream, count, sizeof(count)) != sizeof(count)) {
+        return false;
+    }
+    const int entries = readTag(count);
+    for (int i = 0; i < entries; ++i) {
+        unsigned char entry[12]{};
+        if (ReadProc(&stream, entry, sizeof(entry)) != sizeof(entry)) {
+            return false;
+        }
+        switch (readTag(entry)) {
+            case TIFFTAG_IMAGEWIDTH:
+            case TIFFTAG_IMAGELENGTH:
+            case TIFFTAG_BITSPERSAMPLE:
+            case TIFFTAG_COMPRESSION:
+            case TIFFTAG_PHOTOMETRIC:
+            case TIFFTAG_FILLORDER:
+            case TIFFTAG_STRIPOFFSETS:
+            case TIFFTAG_ORIENTATION:
+            case TIFFTAG_SAMPLESPERPIXEL:
+            case TIFFTAG_ROWSPERSTRIP:
+            case TIFFTAG_STRIPBYTECOUNTS:
+            case TIFFTAG_PLANARCONFIG:
+            case TIFFTAG_PREDICTOR:
+            case TIFFTAG_TILEWIDTH:
+            case TIFFTAG_TILELENGTH:
+            case TIFFTAG_TILEOFFSETS:
+            case TIFFTAG_TILEBYTECOUNTS:
+            case TIFFTAG_EXTRASAMPLES:
+            case TIFFTAG_SAMPLEFORMAT:
+                break;
+            case TIFFTAG_SOFTWARE: {
+                char* software = nullptr;
+                if (TIFFGetField(tif, TIFFTAG_SOFTWARE, &software) != 1 || software == nullptr ||
+                    std::string_view(software) != "Yet Another Image Viewer") {
+                    return false;
+                }
+                break;
+            }
+            default:
+                return false;
+        }
+    }
+    return true;
+}
+
 struct Layout {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
@@ -257,6 +316,30 @@ bool ReadLayout(TIFF* tif, Layout& l) {
 }
 
 }  // namespace
+
+bool CanOverwriteTiff(std::string_view utf8Path) {
+    TiffStream stream;
+    std::error_code ec;
+    const auto path = core::PathFromUtf8(utf8Path);
+    stream.size = std::filesystem::file_size(path, ec);
+    if (ec) {
+        return false;
+    }
+    stream.file.open(path, std::ios::binary);
+    std::string message;
+    TiffHandle tiff;
+    if (!stream.file || !tiff.Open(stream, message)) {
+        return false;
+    }
+    TIFF* tif = tiff.Get();
+    // Checking the next-IFD link also protects truncated or corrupt later pages.
+    if (TIFFLastDirectory(tif) == 0) {
+        return false;
+    }
+    Layout layout;
+    return ReadLayout(tif, layout) && layout.bits <= 8 && layout.sampleFormat == SAMPLEFORMAT_UINT &&
+           HasOnlyReproducibleTags(stream, tif);
+}
 
 DecodeResult TiffDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
     if (request.cancel.IsCancelled()) {

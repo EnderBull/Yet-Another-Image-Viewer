@@ -110,7 +110,6 @@ private:
     bool indexed_ = false;
     std::unordered_map<std::uint64_t, Entry> entries_;
     std::uint64_t totalBytes_ = 0;
-    std::uint64_t tmpCounter_ = 0;
 };
 
 }  // namespace yaiv::core

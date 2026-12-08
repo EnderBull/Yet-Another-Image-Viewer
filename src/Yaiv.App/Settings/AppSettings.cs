@@ -2,6 +2,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Yaiv.App.Interop;
 
@@ -35,6 +36,25 @@ internal sealed class AppSettings
     private static readonly string SaveMutexName = "Yaiv.Settings." +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FilePath.ToUpperInvariant())).AsSpan(0, 8));
 
+    private JsonObject? _savedSnapshot;
+
+    private JsonObject Snapshot() => JsonSerializer.SerializeToNode(this, SettingsJsonContext.Default.AppSettings)!.AsObject();
+
+    private static void MergeChanges(JsonObject baseline, JsonObject changed, JsonObject latest)
+    {
+        foreach ((string key, JsonNode? value) in changed)
+        {
+            if (value is JsonObject section && baseline[key] is JsonObject before && latest[key] is JsonObject onDisk)
+            {
+                MergeChanges(before, section, onDisk);
+            }
+            else if (!JsonNode.DeepEquals(value, baseline[key]))
+            {
+                latest[key] = value?.DeepClone();
+            }
+        }
+    }
+
     private static string GetDataDirectory()
     {
         string? localData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
@@ -46,6 +66,24 @@ internal sealed class AppSettings
     }
 
     public static AppSettings Load()
+    {
+        AppSettings settings = ReadSettings();
+        settings._savedSnapshot = settings.Snapshot();
+        return settings;
+    }
+
+    public bool RefreshWindowMode()
+    {
+        bool mode = ReadSettings().Browse.SingleInstance;
+        Browse.SingleInstance = mode;
+        if (_savedSnapshot?[nameof(Browse)] is JsonObject snapshot)
+        {
+            snapshot[nameof(BrowseSettings.SingleInstance)] = mode;
+        }
+        return mode;
+    }
+
+    private static AppSettings ReadSettings()
     {
         try
         {
@@ -77,7 +115,7 @@ internal sealed class AppSettings
     }
 
     /// <summary>Writes atomically (temp file + replace). Returns false with a message on failure.</summary>
-    public bool TrySave(out string? error, bool updateWindowMode = false)
+    public bool TrySave(out string? error)
     {
         error = null;
         try
@@ -107,16 +145,14 @@ internal sealed class AppSettings
 
             try
             {
-                // Other windows can still be open after enabling reuse. An unrelated save
-                // from an older window must not overwrite the persisted window mode.
-                if (!updateWindowMode)
-                {
-                    Browse.SingleInstance = Load().Browse.SingleInstance;
-                }
+                JsonObject current = Snapshot();
+                JsonObject latest = ReadSettings().Snapshot();
+                MergeChanges(_savedSnapshot ?? new AppSettings().Snapshot(), current, latest);
                 Directory.CreateDirectory(DataDirectory);
                 string temp = FilePath + ".tmp";
-                File.WriteAllText(temp, JsonSerializer.Serialize(this, SettingsJsonContext.Default.AppSettings));
+                File.WriteAllText(temp, latest.ToJsonString(SettingsJsonContext.Default.Options));
                 File.Move(temp, FilePath, overwrite: true);
+                _savedSnapshot = current;
                 return true;
             }
             finally

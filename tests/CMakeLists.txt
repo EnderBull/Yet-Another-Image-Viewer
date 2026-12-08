@@ -96,6 +96,16 @@ target_include_directories(yaiv_native_abi_tests PRIVATE
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src
 )
 target_link_libraries(yaiv_native_abi_tests PRIVATE Yaiv::Core)
+find_package(TIFF QUIET)
+if(TARGET TIFF::TIFF)
+    target_sources(yaiv_native_abi_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/codecs/tiff_decoder.cpp
+        ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/codecs/codec_common.cpp
+        ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/color/icc_transform.cpp
+    )
+    target_compile_definitions(yaiv_native_abi_tests PRIVATE YAIV_HAVE_LIBTIFF=1)
+    target_link_libraries(yaiv_native_abi_tests PRIVATE TIFF::TIFF)
+endif()
 if(WIN32)
     target_link_libraries(yaiv_native_abi_tests PRIVATE d2d1 dwrite windowscodecs ole32 shell32 uuid)
 endif()

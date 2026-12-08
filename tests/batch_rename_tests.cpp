@@ -327,4 +327,29 @@ TEST_CASE("execute: failures roll every completed step back") {
     CHECK(!ExecuteRenamePlan(empty, PortableMoveNoReplace).ok);
 }
 
+TEST_CASE("Windows reserves COM and LPT with superscript digits") {
+    CHECK_EQ(SanitizeFileStem("COM\xC2\xB9"), std::string("COM\xC2\xB9_"));
+    CHECK_EQ(SanitizeFileStem("lpt\xC2\xB2.backup"), std::string("lpt\xC2\xB2_.backup"));
+}
+
+TEST_CASE("execute: reports files left at temporary and final names after rollback failures") {
+    const std::vector<RenameItem> items = {Item("/d/a.jpg"), Item("/d/b.jpg"), Item("/d/c.jpg")};
+    const RenamePlan plan = PlanBatchRename(items, Tpl("n{seq}"), {"/d/a.jpg", "/d/b.jpg", "/d/c.jpg"});
+    REQUIRE(plan.Executable());
+    const auto& first = plan.phase1;
+    const auto& second = plan.phase2;
+    const auto run = ExecuteRenamePlan(plan, [&](const std::string& from, const std::string& to) {
+        return !(from == first[2].to && to == second[2].to) &&
+               !(from == second[0].to && to == first[0].to) &&
+               !(from == first[1].to && to == first[1].from);
+    });
+    CHECK(!run.ok);
+    CHECK(!run.rolledBack);
+    REQUIRE(run.unrecovered.size() == 2);
+    CHECK_EQ(run.unrecovered[0].currentPath, second[0].to);
+    CHECK_EQ(run.unrecovered[0].originalPath, first[0].from);
+    CHECK_EQ(run.unrecovered[1].currentPath, first[1].to);
+    CHECK_EQ(run.unrecovered[1].originalPath, first[1].from);
+}
+
 YAIV_TEST_MAIN()

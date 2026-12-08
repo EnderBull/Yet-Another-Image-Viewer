@@ -1032,7 +1032,15 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
+    private bool _resizePending;
+
     private void ResizeRenderer()
+    {
+        TryResizeRenderer();
+        RequestRender();
+    }
+
+    private void TryResizeRenderer()
     {
         if (_renderer is null)
         {
@@ -1042,8 +1050,7 @@ public sealed partial class ImageViewer : UserControl
         _compositionScaleY = RenderPanel.CompositionScaleY > 0 ? RenderPanel.CompositionScaleY : 1f;
         uint width = (uint)Math.Max(1, Math.Round(RenderPanel.ActualWidth * _compositionScaleX));
         uint height = (uint)Math.Max(1, Math.Round(RenderPanel.ActualHeight * _compositionScaleY));
-        _renderer.Resize(width, height, _compositionScaleX, _compositionScaleY);
-        RequestRender();
+        _resizePending = _renderer.Resize(width, height, _compositionScaleX, _compositionScaleY) != NativeStatus.Ok;
     }
 
     private void StartDisplayPolling()
@@ -1064,6 +1071,10 @@ public sealed partial class ImageViewer : UserControl
         if (_renderer is null)
         {
             return;
+        }
+        if (_resizePending)
+        {
+            RequestRender();
         }
         bool changed = _renderer.UpdateDisplay(WindowHandle, out NativeDisplayInfo info);
         _display = info;
@@ -1154,6 +1165,10 @@ public sealed partial class ImageViewer : UserControl
         if (_renderer is null || _useFallback)
         {
             return;
+        }
+        if (_resizePending)
+        {
+            TryResizeRenderer();
         }
         // Viewport math is in XAML physical pixels; the swap chain uses the panel's composition scale.
         double r = RasterScale;

@@ -266,20 +266,19 @@ public:
 
     yaiv_status Resize(std::uint32_t width, std::uint32_t height, float scaleX, float scaleY,
                        std::string& error) override {
-        const bool sizeChanged = width != width_ || height != height_;
-        width_ = width;
-        height_ = height;
+        requestedWidth_ = std::max(width, 1u);
+        requestedHeight_ = std::max(height, 1u);
         scaleX_ = scaleX;
         scaleY_ = scaleY;
         if (!swapChain_) {
-            return YAIV_OK;  // created on attach with this size
+            return !panelNative_ || Recover(error) ? YAIV_OK : YAIV_E_DEVICE_LOST;
         }
-        if (sizeChanged) {
+        if (requestedWidth_ != width_ || requestedHeight_ != height_ || !rtv_) {
             ReleaseBlurPyramid();
             rtv_.Reset();
             context_->OMSetRenderTargets(0, nullptr, nullptr);
             context_->Flush();
-            const HRESULT hr = swapChain_->ResizeBuffers(0, width_, height_, DXGI_FORMAT_UNKNOWN, 0);
+            const HRESULT hr = swapChain_->ResizeBuffers(0, requestedWidth_, requestedHeight_, DXGI_FORMAT_UNKNOWN, 0);
             if (IsDeviceLost(hr)) {
                 return Recover(error) ? YAIV_OK : YAIV_E_DEVICE_LOST;
             }
@@ -290,6 +289,8 @@ public:
             if (!CreateRenderTarget(error)) {
                 return YAIV_E_FAILED;
             }
+            width_ = requestedWidth_;
+            height_ = requestedHeight_;
             ApplyColorSpace();
         }
         ApplyMatrix();
@@ -326,7 +327,13 @@ public:
                        std::string& error) override {
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (!swapChain_ || !rtv_) {
-                return YAIV_OK;  // not attached / sized yet: nothing to present
+                if (!panelNative_) {
+                    return YAIV_OK;  // not attached yet
+                }
+                const yaiv_status rebuilt = Resize(requestedWidth_, requestedHeight_, scaleX_, scaleY_, error);
+                if (rebuilt != YAIV_OK) {
+                    return rebuilt;
+                }
             }
             ID3D11ShaderResourceView* views[2] = {Prepare(layer0, error), Prepare(layer1, error)};
             const std::uint64_t layer0Id =
@@ -335,6 +342,11 @@ public:
                 (layer1 && layer1->gpu) ? static_cast<const D3D11Texture*>(layer1->gpu.get())->textureId : 0;
 
             core::RenderConstants gpuConstants = constants;
+            // The render call can rebuild the swap chain after constants were prepared.
+            gpuConstants.target[0] = static_cast<float>(width_);
+            gpuConstants.target[1] = static_cast<float>(height_);
+            gpuConstants.target[2] = 1.0f / gpuConstants.target[0];
+            gpuConstants.target[3] = 1.0f / gpuConstants.target[1];
             // Signal swap-chain output mode to PSMain:
             //   z = premultiplied alpha output (for DXGI_ALPHA_MODE_PREMULTIPLIED over Mica)
             //   w = linear-to-sRGB encoding (for SDR G22 swap chains)
@@ -687,8 +699,8 @@ private:
         const std::size_t formatCount = wantHdr ? std::size(hdrFormats) : std::size(sdrFormats);
 
         DXGI_SWAP_CHAIN_DESC1 desc{};
-        desc.Width = std::max<std::uint32_t>(width_, 1u);
-        desc.Height = std::max<std::uint32_t>(height_, 1u);
+        desc.Width = requestedWidth_;
+        desc.Height = requestedHeight_;
         desc.Stereo = FALSE;
         desc.SampleDesc.Count = 1;
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
@@ -723,8 +735,6 @@ private:
             error = HrMessage(wantHdr ? "CreateSwapChainForComposition(HDR FP16)" : "CreateSwapChainForComposition(SDR G22)", hr);
             return false;
         }
-        width_ = desc.Width;
-        height_ = desc.Height;
         alphaIgnored_ = alphaIgnored;
         hdrSwapChain_ = wantHdr;
         swapChain_ = swapChain;
@@ -733,6 +743,8 @@ private:
             swapChain_.Reset();
             return false;
         }
+        width_ = desc.Width;
+        height_ = desc.Height;
         ApplyMatrix();
         return true;
     }
@@ -1043,6 +1055,8 @@ private:
             const HRESULT hr = panelNative_->SetSwapChain(swapChain_.Get());
             if (FAILED(hr)) {
                 error = HrMessage("ISwapChainPanelNative::SetSwapChain (after device reset)", hr);
+                rtv_.Reset();
+                swapChain_.Reset();
                 return false;
             }
         }
@@ -1117,6 +1131,8 @@ private:
     ComPtr<ISwapChainPanelNativeWinUI3> panelNative_;
     ComPtr<IDXGISwapChain1> swapChain_;
     ComPtr<ID3D11RenderTargetView> rtv_;
+    std::uint32_t requestedWidth_ = 1;
+    std::uint32_t requestedHeight_ = 1;
     std::uint32_t width_ = 1;
     std::uint32_t height_ = 1;
     float scaleX_ = 1.0f;

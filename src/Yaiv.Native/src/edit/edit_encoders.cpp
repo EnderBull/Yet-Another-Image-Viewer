@@ -8,6 +8,7 @@
 
 #include "yaiv/core/bmp_encoder.h"
 #include "yaiv/core/color_transfer.h"
+#include "yaiv/core/exif_preserve.h"
 #include "yaiv/core/gainmap_encode.h"
 
 #if defined(YAIV_HAVE_TURBOJPEG)
@@ -421,13 +422,14 @@ toff_t TiffSize(thandle_t h) { return static_cast<MemTiff*>(h)->data.size(); }
 int TiffMap(thandle_t, void**, toff_t*) { return 0; }
 void TiffUnmap(thandle_t, void*, toff_t) {}
 
-EncodeOutcome EncodeTiff(const FloatImage& sdr, bool alpha) {
+EncodeOutcome EncodeTiff(const FloatImage& sdr, bool alpha, const Bytes& exif) {
     Bytes px = core::PackSrgb8(sdr, alpha);
     if (px.empty()) {
         return Fail(EncodeStatus::OutOfMemory, "out of memory");
     }
     MemTiff mem;
-    TIFF* tif = TIFFClientOpen("yaiv-export.tif", "w", &mem, TiffRead, TiffWrite, TiffSeek, TiffClose, TiffSize,
+    const char* mode = !exif.empty() && exif.front() == 'M' ? "wb" : "wl";
+    TIFF* tif = TIFFClientOpen("yaiv-export.tif", mode, &mem, TiffRead, TiffWrite, TiffSeek, TiffClose, TiffSize,
                                TiffMap, TiffUnmap);
     if (tif == nullptr) {
         return Fail(EncodeStatus::Failed, "TIFFClientOpen failed");
@@ -451,8 +453,9 @@ EncodeOutcome EncodeTiff(const FloatImage& sdr, bool alpha) {
     for (std::uint32_t y = 0; ok && y < sdr.height; ++y) {
         ok = TIFFWriteScanline(tif, px.data() + static_cast<std::size_t>(y) * rowBytes, y, 0) == 1;
     }
+    ok = ok && TIFFWriteDirectory(tif) == 1;
     TIFFClose(tif);
-    if (!ok) {
+    if (!ok || !core::AttachExifToTiff(mem.data, exif)) {
         return Fail(EncodeStatus::Failed, "TIFF encoding failed");
     }
     return Done(std::move(mem.data));
@@ -666,7 +669,7 @@ EncodeOutcome EncodeExport(const ExportJob& job) {
 #endif
 #if defined(YAIV_HAVE_LIBTIFF)
             case ExportFormat::Tiff:
-                return EncodeTiff(sdr, alpha);
+                return EncodeTiff(sdr, alpha, job.exif);
 #endif
 #if defined(YAIV_HAVE_LIBJXL)
             case ExportFormat::Jxl: {

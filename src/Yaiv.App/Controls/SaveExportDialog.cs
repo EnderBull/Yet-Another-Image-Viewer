@@ -52,7 +52,7 @@ internal static class SaveExportDialog
                                                          bool allowOverwriteOption = true, string? title = null)
     {
         ExportFormat? keep = sourceAnimated ? null : NativeEdit.OverwriteFormat(sourcePath);
-        bool overwritable = keep is not null && NativeEdit.IsOverwritable(sourcePath);
+        bool overwritable = allowOverwriteOption && keep is not null && NativeEdit.IsOverwritable(sourcePath);
 
         var panel = new StackPanel { Spacing = 14, MinWidth = 400 };
         RadioButtons? range = null;
@@ -96,7 +96,7 @@ internal static class SaveExportDialog
             Title = title ?? "保存编辑结果",
             Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             PrimaryButtonText = "另存为…",
-            SecondaryButtonText = allowOverwriteOption ? "覆盖原图" : string.Empty,
+            SecondaryButtonText = overwritable ? "覆盖原图" : string.Empty,
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
         };
@@ -125,7 +125,9 @@ internal static class SaveExportDialog
             {
                 note.Text = sourceAnimated
                     ? "动图仅导出当前帧，原文件受保护，请使用“另存为…”导出。"
-                    : "专业原片格式受保护，请使用“另存为…”导出（不会改动原文件）。";
+                    : keep == ExportFormat.Tiff
+                        ? "此 TIFF 的页面、位深或元数据需要保留，请另存为新文件。"
+                        : "原文件受保护，请使用“另存为…”导出。";
                 note.Foreground = Resource("SystemFillColorCautionBrush") as Brush ?? note.Foreground;
             }
             else if (!canOverwrite)

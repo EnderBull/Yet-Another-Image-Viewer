@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -15,6 +16,27 @@
 namespace yaiv::core {
 
 namespace {
+
+template <typename Work>
+void RunRowBands(std::uint32_t height, unsigned count, const Work& run) {
+    const auto boundary = [&](unsigned i) {
+        return static_cast<std::uint32_t>(static_cast<std::uint64_t>(height) * i / count);
+    };
+    std::array<std::jthread, 7> workers;
+    unsigned next = 1;
+    try {
+        for (; next < count; ++next) {
+            workers[next - 1] = std::jthread(run, boundary(next), boundary(next + 1));
+        }
+    } catch (const std::system_error&) {
+        // Complete unstarted bands on this thread.
+    } catch (const std::bad_alloc&) {
+    }
+    run(0, boundary(1));
+    if (next < count) {
+        run(boundary(next), height);
+    }
+}
 
 constexpr float kInv255 = 1.0f / 255.0f;
 constexpr float kInv65535 = 1.0f / 65535.0f;
@@ -358,21 +380,7 @@ PackResult PackToBgra8(const PixelView& v, const PackOptions& o) {
                 transparent.store(true, std::memory_order_relaxed);
             }
         };
-        if (threads <= 1) {
-            runFast(0, v.height);
-        } else {
-            std::vector<std::thread> workers;
-            workers.reserve(threads - 1);
-            for (unsigned t = 1; t < threads; ++t) {
-                const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
-                const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
-                workers.emplace_back(runFast, b, e);
-            }
-            runFast(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
-            for (auto& w : workers) {
-                w.join();
-            }
-        }
+        RunRowBands(v.height, threads, runFast);
     } else {
         const LinearRowReader dec(v, o);
         const std::size_t pxBytes = v.Channels() * SampleBytes(v.type);
@@ -404,21 +412,7 @@ PackResult PackToBgra8(const PixelView& v, const PackOptions& o) {
                 transparent.store(true, std::memory_order_relaxed);
             }
         };
-        if (threads <= 1) {
-            runSlow(0, v.height);
-        } else {
-            std::vector<std::thread> workers;
-            workers.reserve(threads - 1);
-            for (unsigned th = 1; th < threads; ++th) {
-                const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * th) / threads);
-                const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (th + 1)) / threads);
-                workers.emplace_back(runSlow, b, e);
-            }
-            runSlow(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
-            for (auto& w : workers) {
-                w.join();
-            }
-        }
+        RunRowBands(v.height, threads, runSlow);
     }
     result.frame = std::move(frame);
     result.hasTransparency = transparent.load(std::memory_order_relaxed);
@@ -467,21 +461,7 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
     const std::uint64_t totalPx = static_cast<std::uint64_t>(v.width) * v.height;
     const unsigned hw = std::thread::hardware_concurrency();
     const unsigned threads = (totalPx >= 1'000'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
-    if (threads <= 1) {
-        runBand(0, v.height);
-    } else {
-        std::vector<std::thread> workers;
-        workers.reserve(threads - 1);
-        for (unsigned t = 1; t < threads; ++t) {
-            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
-            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
-            workers.emplace_back(runBand, b, e);
-        }
-        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
-        for (auto& w : workers) {
-            w.join();
-        }
-    }
+    RunRowBands(v.height, threads, runBand);
     result.contentPeakNits = MeasureContentPeakNits(frame);
     result.frame = std::move(frame);
     result.hasTransparency = transparent.load(std::memory_order_relaxed);
@@ -588,21 +568,7 @@ FrameBuffer ResampleArea(const FrameBuffer& source, std::uint32_t width, std::ui
     const std::uint64_t srcPx = static_cast<std::uint64_t>(source.Width()) * source.Height();
     const unsigned hw = std::thread::hardware_concurrency();
     const unsigned threads = (srcPx >= 1'000'000 && height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
-    if (threads <= 1) {
-        runBand(0, height);
-    } else {
-        std::vector<std::thread> workers;
-        workers.reserve(threads - 1);
-        for (unsigned t = 1; t < threads; ++t) {
-            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(height) * t) / threads);
-            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(height) * (t + 1)) / threads);
-            workers.emplace_back(runBand, b, e);
-        }
-        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(height) / threads));
-        for (auto& w : workers) {
-            w.join();
-        }
-    }
+    RunRowBands(height, threads, runBand);
     return out;
 }
 

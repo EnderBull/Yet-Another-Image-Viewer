@@ -44,4 +44,7 @@ bool DropExifThumbnail(std::vector<std::uint8_t>& tiff) noexcept;
 std::vector<std::uint8_t> PrepareExifForExport(const std::uint8_t* data, std::size_t size, std::uint32_t width,
                                                std::uint32_t height, std::size_t maxBytes = 65527);
 
+// Merges prepared EXIF into a freshly encoded single-page classic TIFF of the same byte order.
+bool AttachExifToTiff(std::vector<std::uint8_t>& encoded, std::vector<std::uint8_t> exif);
+
 }  // namespace yaiv::core
