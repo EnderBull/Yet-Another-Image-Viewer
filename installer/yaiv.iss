@@ -70,9 +70,9 @@ Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities"; ValueType: str
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "YetAnotherImageViewer"; ValueData: "Software\YetAnotherImageViewer\Capabilities"; Tasks: assoc; Flags: uninsdeletevalue
 
 ; Keep this list in sync with src/Yaiv.Core/src/extension_filter.cpp.
-#dim Extensions[36] { \
-  ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".webp", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".ico", ".jxr", ".wdp", ".hdp", \
-  ".dng", ".arw", ".nef", ".cr2", ".cr3", ".orf", ".rw2", ".raf", ".pef", ".srw", ".svg", ".jxl", ".avif", ".heic", ".heif", ".hif", \
+#dim Extensions[39] { \
+  ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".webp", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".ico", ".jxr", ".wdp", ".hdp", \
+  ".dng", ".arw", ".nef", ".cr2", ".cr3", ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".iiq", ".svg", ".jxl", ".avif", ".heic", ".heif", ".hif", \
   ".fit", ".fits", ".fts", ".psd", ".psb" }
 #define Index
 #sub RegisterExt

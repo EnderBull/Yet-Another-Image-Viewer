@@ -445,7 +445,11 @@ TEST_CASE("PSD: rejects malformed, unsupported and oversized documents") {
     Bytes zip = ok;
     zip[38 + 1] = 2;  // compression field
 
+#if defined(YAIV_HAVE_PSD_ZLIB)
+    CHECK(DecodePsd(zip).status == PsdStatus::Corrupt);
+#else
     CHECK(DecodePsd(zip).status == PsdStatus::Unsupported);
+#endif
 
     PsdSpec multi = s;
     multi.mode = 7;

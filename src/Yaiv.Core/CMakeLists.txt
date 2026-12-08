@@ -1,4 +1,4 @@
-# Yaiv.Core — pure, cross-platform C++20 core (no Win32 / no external deps).
+# Yaiv.Core — cross-platform C++20 core with optional PSD ZIP support.
 # SPDX-License-Identifier: GPL-3.0-or-later
 
 add_library(Yaiv.Core STATIC
@@ -62,6 +62,11 @@ target_include_directories(Yaiv.Core PUBLIC
 
 find_package(Threads REQUIRED)
 target_link_libraries(Yaiv.Core PUBLIC Threads::Threads)
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+    target_link_libraries(Yaiv.Core PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(Yaiv.Core PUBLIC YAIV_HAVE_PSD_ZLIB=1)
+endif()
 
 target_compile_features(Yaiv.Core PUBLIC cxx_std_20)
 set_target_properties(Yaiv.Core PROPERTIES OUTPUT_NAME yaiv_core)

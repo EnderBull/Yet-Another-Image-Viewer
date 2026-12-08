@@ -314,7 +314,7 @@
                                            HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
                                            Style="{StaticResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                                           Text="支持 RAW · HDR · PSD / PSB · FITS 等 36 种格式   ·   Ctrl+O 打开   ·   Ctrl+B 目录树   ·   Ctrl+, 设置" />
+                                           Text="支持 RAW · HDR · PSD / PSB · FITS   ·   Ctrl+O 打开   ·   Ctrl+B 目录树   ·   Ctrl+, 设置" />
                             </Grid>
                         </ScrollViewer>
                     </Grid>

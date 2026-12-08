@@ -30,7 +30,7 @@ ExtensionFilter::ExtensionFilter(std::initializer_list<std::string_view> extensi
 ExtensionFilter ExtensionFilter::Phase1Defaults() {
     return ExtensionFilter{
         "jpg", "jpeg", "jpe", "jfif",  // JPEG
-        "png",                         // PNG
+        "png", "apng",                 // PNG and animated PNG
         "webp",                        // WebP (Windows WebP codec)
         "bmp", "dib",                  // BMP
         "gif",                         // GIF (first frame in Phase 1)
@@ -52,6 +52,8 @@ ExtensionFilter ExtensionFilter::RawDefaults() {
         "raf",  // Fujifilm
         "pef",  // Pentax
         "srw",  // Samsung
+        "3fr",  // Hasselblad
+        "iiq",  // Phase One
     };
 }
 

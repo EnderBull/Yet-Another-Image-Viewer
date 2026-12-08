@@ -77,10 +77,14 @@ bool CanReplaceFile(const char* path) {
     if (!file) {
         return false;
     }
-    std::uint8_t header[4]{};
+    std::uint8_t header[8]{};
     file.read(reinterpret_cast<char*>(header), sizeof(header));
-    const bool tiff = core::SniffImageContainer(header, static_cast<std::size_t>(file.gcount())) ==
-                      core::ImageContainer::Tiff;
+    const auto container = core::SniffImageContainer(header, static_cast<std::size_t>(file.gcount()));
+    if (container == core::ImageContainer::Png) {
+        const auto png = core::ProbePngFile(path);
+        return *format == core::ExportFormat::Png && png && png->animationFrames == 0;
+    }
+    const bool tiff = container == core::ImageContainer::Tiff;
     if (!tiff) {
         return *format != core::ExportFormat::Tiff && !file.bad();
     }

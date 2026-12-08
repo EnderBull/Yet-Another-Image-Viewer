@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Phase 3B: zero-dependency Photoshop PSD (version 1) / PSB (version 2, large
+// Photoshop PSD (version 1) / PSB (version 2, large
 // document) reader for the final composite ("merged") image — decision Q9.
 //
 //   Section 1  File header           (version, channels, size, depth, colour mode)
@@ -9,8 +9,7 @@
 //   Section 4  Layer & mask info     skipped; only the layer count sign is read
 //                                     (negative -> first extra channel is the merged
 //                                     transparency), including Lr16 / Lr32 blocks
-//   Section 5  Image data            compression 0 (raw) or 1 (PackBits RLE with 16-bit
-//                                     PSD / 32-bit PSB row byte counts)
+//   Section 5  Image data            raw, PackBits RLE, or optional ZIP with or without prediction
 //
 // Colour modes: Bitmap, Grayscale, Duotone (as grey), Indexed, RGB, CMYK, Lab
 // (converted to linear sRGB floats). Depths 1 / 8 / 16 / 32 (float, linear).
@@ -45,7 +44,7 @@ enum class PsdColorMode : std::uint16_t {
 enum class PsdStatus : std::int32_t {
     Ok = 0,
     NotPsd = 1,        // no "8BPS" signature / unknown version
-    Unsupported = 2,   // valid file using a feature this reader does not decode (ZIP image data, ...)
+    Unsupported = 2,   // valid file using a feature this build does not decode
     Corrupt = 3,
     TooLarge = 4,      // exceeds PsdDecodeOptions::maxOutputBytes
     Cancelled = 5,

@@ -371,6 +371,31 @@ DecodeResult TiffDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
         return Fail(DecodeStatus::Unsupported, "libtiff: " + message);
     }
     TIFF* tif = tiff.Get();
+    // A leading thumbnail or transparency mask is an auxiliary image. For
+    // ordinary multi-page files, the first full image remains the default.
+    auto auxiliary = [&] {
+        std::uint32_t subfileType = 0;
+        TIFFGetFieldDefaulted(tif, TIFFTAG_SUBFILETYPE, &subfileType);
+        return (subfileType & (FILETYPE_REDUCEDIMAGE | FILETYPE_MASK)) != 0;
+    };
+    if (auxiliary()) {
+        bool selected = false;
+        while (!TIFFLastDirectory(tif)) {
+            if (request.cancel.IsCancelled()) {
+                return Fail(DecodeStatus::Cancelled, "cancelled");
+            }
+            if (TIFFReadDirectory(tif) == 0) {
+                break;
+            }
+            if (!auxiliary()) {
+                selected = true;
+                break;
+            }
+        }
+        if (!selected && TIFFSetDirectory(tif, 0) == 0) {
+            return Fail(DecodeStatus::Unsupported, "libtiff: cannot select an image directory");
+        }
+    }
     Layout l;
     if (!ReadLayout(tif, l)) {
         return Fail(DecodeStatus::Unsupported, "libtiff: missing image size");

@@ -13,9 +13,10 @@ namespace yaiv::native::codecs {
 class PngDecoder final : public core::IImageDecoder {
 public:
     std::string_view Name() const noexcept override { return "libpng"; }
-    std::vector<std::string> Extensions() const override { return {"png"}; }
+    std::vector<std::string> Extensions() const override { return {"png", "apng"}; }
     int Priority() const noexcept override { return 20; }
     core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
+    core::AnimationDecodeResult DecodeAnimation(std::string_view utf8Path, const core::AnimationRequest& request) override;
 };
 
 }  // namespace yaiv::native::codecs

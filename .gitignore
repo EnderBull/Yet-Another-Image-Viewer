@@ -15,6 +15,7 @@ desktop.ini
 # Project local caches & worktrees
 .cache/
 .worktrees/
+/RAW TEST/
 
 # .NET / C# / WinUI 3
 bin/

@@ -11,6 +11,10 @@
 #include <system_error>
 #include <thread>
 
+#if defined(YAIV_HAVE_PSD_ZLIB)
+#include <zlib.h>
+#endif
+
 #if defined(_MSC_VER) && defined(_WIN32)
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -461,6 +465,134 @@ bool MulOk(std::uint64_t a, std::uint64_t b, std::uint64_t& out) noexcept {
     return true;
 }
 
+#if defined(YAIV_HAVE_PSD_ZLIB)
+class PsdZipStream {
+public:
+    PsdZipStream(IByteSource& source, std::uint64_t offset)
+        : source_(source), offset_(offset), initStatus_(inflateInit(&stream_)) {}
+    ~PsdZipStream() {
+        if (initStatus_ == Z_OK) {
+            inflateEnd(&stream_);
+        }
+    }
+    PsdZipStream(const PsdZipStream&) = delete;
+    PsdZipStream& operator=(const PsdZipStream&) = delete;
+
+    int InitStatus() const noexcept { return initStatus_; }
+
+    bool Read(std::span<std::uint8_t> output) {
+        if (ended_ || output.size() > std::numeric_limits<uInt>::max()) {
+            return false;
+        }
+        stream_.next_out = output.data();
+        stream_.avail_out = static_cast<uInt>(output.size());
+        while (stream_.avail_out != 0) {
+            if (stream_.avail_in == 0 && offset_ < source_.Size()) {
+                const auto count = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(input_.size(), source_.Size() - offset_));
+                if (!source_.Read(offset_, input_.data(), count)) {
+                    return false;
+                }
+                offset_ += count;
+                stream_.next_in = input_.data();
+                stream_.avail_in = static_cast<uInt>(count);
+            }
+            const int status = inflate(&stream_, Z_NO_FLUSH);
+            if (status == Z_STREAM_END) {
+                ended_ = true;
+                break;
+            }
+            if (status != Z_OK) {
+                return false;
+            }
+        }
+        return stream_.avail_out == 0;
+    }
+
+    bool Finished() {
+        std::uint8_t extra = 0;
+        return ended_ || (!Read({&extra, 1}) && ended_);
+    }
+
+private:
+    IByteSource& source_;
+    std::uint64_t offset_;
+    std::array<std::uint8_t, 64u << 10> input_{};
+    z_stream stream_{};
+    int initStatus_;
+    bool ended_ = false;
+};
+
+void UndoZipPrediction(std::span<std::uint8_t> row, std::span<std::uint8_t> unshuffled, std::uint16_t depth) {
+    if (depth == 16) {
+        std::uint16_t value = 0;
+        for (std::size_t x = 0; x < row.size(); x += 2) {
+            value = static_cast<std::uint16_t>(value + ReadBe16(row.data() + x));
+            row[x] = static_cast<std::uint8_t>(value >> 8u);
+            row[x + 1] = static_cast<std::uint8_t>(value);
+        }
+        return;
+    }
+    for (std::size_t x = 1; x < row.size(); ++x) {
+        row[x] = static_cast<std::uint8_t>(row[x] + row[x - 1]);
+    }
+    if (depth == 32) {
+        const std::size_t width = row.size() / 4;
+        for (std::size_t x = 0; x < width; ++x) {
+            for (std::size_t byte = 0; byte < 4; ++byte) {
+                unshuffled[4 * x + byte] = row[byte * width + x];
+            }
+        }
+    }
+}
+
+PsdStatus ReadZipComposite(IByteSource& source, std::uint64_t offset, PsdImage& img, std::uint64_t rowBytes,
+                           std::uint32_t channels, std::uint32_t decimation, CancellationToken cancel) {
+    const PsdInfo& info = img.info;
+    const bool predicted = info.compression == 3;
+    if (predicted && info.depth == 1) {
+        return PsdStatus::Unsupported;
+    }
+    // A ZIP stream must visit even downsampled-away rows and unused channels.
+    constexpr std::uint64_t maxInflatedBytes = 16ull << 30;
+    if (rowBytes > maxInflatedBytes / info.channels / info.height) {
+        return PsdStatus::TooLarge;
+    }
+    const std::size_t bytesPerSample = info.depth == 32 ? 4u : info.depth == 16 ? 2u : 1u;
+    const std::size_t bytesPerPixel = channels * bytesPerSample;
+    PsdZipStream input(source, offset);
+    if (input.InitStatus() != Z_OK) {
+        return input.InitStatus() == Z_MEM_ERROR ? PsdStatus::OutOfMemory : PsdStatus::Corrupt;
+    }
+    try {
+        std::vector<std::uint8_t> row(static_cast<std::size_t>(rowBytes));
+        std::vector<std::uint8_t> unshuffled(predicted && info.depth == 32 ? row.size() : 0);
+        for (std::uint32_t channel = 0; channel < info.channels; ++channel) {
+            for (std::uint32_t y = 0; y < info.height; ++y) {
+                if (cancel.IsCancelled()) {
+                    return PsdStatus::Cancelled;
+                }
+                if (!input.Read(row)) {
+                    return PsdStatus::Corrupt;
+                }
+                if (channel >= channels || y % decimation != 0) {
+                    continue;
+                }
+                if (predicted) {
+                    UndoZipPrediction(row, unshuffled, info.depth);
+                }
+                const auto* pixels = unshuffled.empty() ? row.data() : unshuffled.data();
+                auto* dst = img.pixels.data() + (y / decimation) * img.stride + channel * bytesPerSample;
+                ScatterChannelRow(pixels, dst, img.width, decimation, info.depth, bytesPerPixel);
+            }
+        }
+        return input.Finished() ? PsdStatus::Ok : PsdStatus::Corrupt;
+    } catch (const std::bad_alloc&) {
+        return PsdStatus::OutOfMemory;
+    }
+}
+#endif
+
 float LabFinv(float t) noexcept {
     constexpr float d = 6.0f / 29.0f;
     return t > d ? t * t * t : 3.0f * d * d * (t - 4.0f / 29.0f);
@@ -542,9 +674,14 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
         return img;
     }
     const PsdInfo& info = img.info;
-    if (info.compression != 0 && info.compression != 1) {
-        return Fail(std::move(img), PsdStatus::Unsupported, "PSD: ZIP-compressed composite image is not supported");
+    if (info.compression > 3) {
+        return Fail(std::move(img), PsdStatus::Unsupported, "PSD: unknown composite compression");
     }
+#if !defined(YAIV_HAVE_PSD_ZLIB)
+    if (info.compression >= 2) {
+        return Fail(std::move(img), PsdStatus::Unsupported, "PSD: ZIP support is unavailable in this build");
+    }
+#endif
     const std::uint32_t colorChannels = ColorChannelsOf(info.colorMode);
     if (colorChannels == 0) {
         return Fail(std::move(img), PsdStatus::Unsupported, "PSD: multichannel documents are not supported");
@@ -598,279 +735,293 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
     const std::uint64_t fileSize = source.Size();
     const std::uint64_t dataStart = imageData + 2;
     const std::uint64_t remaining = fileSize > dataStart ? fileSize - dataStart : 0;
-
-    // Row sources: per channel, per row (file offset, byte length).
-    std::vector<std::uint64_t> rowOffset;
-    std::vector<std::uint32_t> rowLength;
+    const std::size_t pxBytes = static_cast<std::size_t>(readChannels) * sampleBytes;
+    img.width = outW;
+    img.height = outH;
+    img.stride = static_cast<std::size_t>(nativeStride);
     try {
-        const std::uint64_t rows = static_cast<std::uint64_t>(readChannels) * info.height;
-        rowOffset.resize(static_cast<std::size_t>(rows));
-        rowLength.resize(static_cast<std::size_t>(rows));
         img.pixels.resize(static_cast<std::size_t>(nativeBytes));
     } catch (const std::bad_alloc&) {
         return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
     }
 
-    std::uint64_t minOff = fileSize;
-    std::uint64_t maxEnd = 0;
-    if (info.compression == 0) {
-        std::uint64_t planeBytes = 0;
-        std::uint64_t allBytes = 0;
-        if (!MulOk(rowBytes, info.height, planeBytes) || !MulOk(planeBytes, readChannels, allBytes) ||
-            allBytes > remaining) {
-            return Fail(std::move(img), PsdStatus::Corrupt, "PSD: truncated raw image data");
+#if defined(YAIV_HAVE_PSD_ZLIB)
+    if (info.compression >= 2) {
+        const PsdStatus status = ReadZipComposite(source, dataStart, img, rowBytes, readChannels, k, options.cancel);
+        if (status != PsdStatus::Ok) {
+            return Fail(std::move(img), status, "PSD: unable to read ZIP composite");
         }
-        minOff = dataStart;
-        maxEnd = dataStart + allBytes;
-        for (std::uint32_t c = 0; c < readChannels; ++c) {
-            for (std::uint32_t y = 0; y < info.height; ++y) {
-                const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
-                rowOffset[i] = dataStart + c * planeBytes + y * rowBytes;
-                rowLength[i] = static_cast<std::uint32_t>(std::min<std::uint64_t>(rowBytes, 0xFFFFFFFFu));
-            }
-        }
-    } else {
-        const bool wide = info.version == 2;
-        const std::uint64_t countBytes = wide ? 4 : 2;
-        std::uint64_t tableEntries = 0;
-        std::uint64_t tableBytes = 0;
-        if (!MulOk(info.channels, info.height, tableEntries) || !MulOk(tableEntries, countBytes, tableBytes) ||
-            tableBytes > remaining || tableBytes > std::numeric_limits<std::size_t>::max()) {
-            return Fail(std::move(img), PsdStatus::Corrupt, "PSD: truncated RLE byte counts");
-        }
-        std::vector<std::uint8_t> tableBuf;
+    } else
+#endif
+    {
+        // Row sources: per channel, per row (file offset, byte length).
+        std::vector<std::uint64_t> rowOffset;
+        std::vector<std::uint32_t> rowLength;
         try {
-            tableBuf.resize(static_cast<std::size_t>(tableBytes));
+            const std::uint64_t rows = static_cast<std::uint64_t>(readChannels) * info.height;
+            rowOffset.resize(static_cast<std::size_t>(rows));
+            rowLength.resize(static_cast<std::size_t>(rows));
         } catch (const std::bad_alloc&) {
             return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
         }
-        bool cancelled = false;
-        if (!ReadRangeChunked(source, dataStart, tableBuf.data(), tableBuf.size(), options.cancel, cancelled)) {
-            return Fail(std::move(img), cancelled ? PsdStatus::Cancelled : PsdStatus::Corrupt,
-                        cancelled ? "cancelled" : "PSD: truncated RLE byte counts");
-        }
-        std::uint64_t cursor = dataStart + tableBytes;
-        const std::uint64_t worst = rowBytes + (rowBytes + 127) / 128 + 16;  // PackBits worst case + slack
-        for (std::uint64_t i = 0; i < tableEntries; ++i) {
-            const std::uint8_t* p = tableBuf.data() + static_cast<std::size_t>(i * countBytes);
-            const std::uint64_t len = wide ? ReadBe32(p) : ReadBe16(p);
-            if (len > fileSize - cursor || len > std::max<std::uint64_t>(worst, 2 * rowBytes + 64)) {
-                return Fail(std::move(img), PsdStatus::Corrupt, "PSD: RLE row exceeds the file / row size");
+
+        std::uint64_t minOff = fileSize;
+        std::uint64_t maxEnd = 0;
+        if (info.compression == 0) {
+            std::uint64_t planeBytes = 0;
+            std::uint64_t allBytes = 0;
+            if (!MulOk(rowBytes, info.height, planeBytes) || !MulOk(planeBytes, readChannels, allBytes) ||
+                allBytes > remaining) {
+                return Fail(std::move(img), PsdStatus::Corrupt, "PSD: truncated raw image data");
             }
-            // Rows of channels we do not read are validated too (they must fit in the file).
-            if (i < rowOffset.size()) {
-                rowOffset[static_cast<std::size_t>(i)] = cursor;
-                rowLength[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(len);
-                if (len > 0) {
-                    minOff = std::min(minOff, cursor);
-                    maxEnd = std::max(maxEnd, cursor + len);
+            minOff = dataStart;
+            maxEnd = dataStart + allBytes;
+            for (std::uint32_t c = 0; c < readChannels; ++c) {
+                for (std::uint32_t y = 0; y < info.height; ++y) {
+                    const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
+                    rowOffset[i] = dataStart + c * planeBytes + y * rowBytes;
+                    rowLength[i] = static_cast<std::uint32_t>(std::min<std::uint64_t>(rowBytes, 0xFFFFFFFFu));
                 }
             }
-            cursor += len;
-        }
-    }
-
-    const std::uint64_t neededSpan = maxEnd > minOff ? maxEnd - minOff : 0;
-    std::uint64_t sampledBytes = 0;
-    for (std::uint32_t c = 0; c < readChannels; ++c) {
-        for (std::uint32_t oy = 0; oy < outH; ++oy) {
-            sampledBytes += rowLength[static_cast<std::size_t>(c) * info.height + static_cast<std::size_t>(oy) * k];
-        }
-    }
-
-    const std::size_t pxBytes = static_cast<std::size_t>(readChannels) * sampleBytes;
-    const std::span<const std::uint8_t> mapped = source.MappedData();
-    const bool hasMapped = !mapped.empty() && mapped.size() >= fileSize;
-    const bool useSparseRead = !hasMapped && k >= 2 && neededSpan > kSparseReadSpanThreshold && sampledBytes * 2 < neededSpan;
-
-    if (useSparseRead) {
-        // Huge decimated preview without mmap: seek and read only the sampled
-        // rows, channel by channel so disk offsets advance strictly forward.
-        std::vector<std::uint8_t> row;
-        std::vector<std::uint8_t> packed;
-        try {
-            row.resize(static_cast<std::size_t>(rowBytes));
-        } catch (const std::bad_alloc&) {
-            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
-        }
-        for (std::uint32_t c = 0; c < readChannels; ++c) {
-            for (std::uint32_t oy = 0; oy < outH; ++oy) {
-                if ((oy & 31u) == 0 && options.cancel.IsCancelled()) {
-                    return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
-                }
-                const std::uint32_t y = oy * k;
-                const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
-                const std::uint32_t len = rowLength[i];
-                if (info.compression == 0) {
-                    if (!source.Read(rowOffset[i], row.data(), row.size())) {
-                        return Fail(std::move(img), PsdStatus::Corrupt, "PSD: read error in raw composite");
-                    }
-                } else {
-                    if (packed.size() < len) {
-                        try {
-                            packed.resize(len);
-                        } catch (const std::bad_alloc&) {
-                            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
-                        }
-                    }
-                    if (len > 0 && !source.Read(rowOffset[i], packed.data(), len)) {
-                        return Fail(std::move(img), PsdStatus::Corrupt, "PSD: read error in RLE composite");
-                    }
-                    const std::size_t got = UnpackBits({packed.data(), len}, row);
-                    if (got < row.size()) {
-                        std::memset(row.data() + got, 0, row.size() - got);
-                    }
-                }
-                std::uint8_t* dst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride + c * sampleBytes;
-                ScatterChannelRow(row.data(), dst, outW, k, info.depth, pxBytes);
+        } else {
+            const bool wide = info.version == 2;
+            const std::uint64_t countBytes = wide ? 4 : 2;
+            std::uint64_t tableEntries = 0;
+            std::uint64_t tableBytes = 0;
+            if (!MulOk(info.channels, info.height, tableEntries) || !MulOk(tableEntries, countBytes, tableBytes) ||
+                tableBytes > remaining || tableBytes > std::numeric_limits<std::size_t>::max()) {
+                return Fail(std::move(img), PsdStatus::Corrupt, "PSD: truncated RLE byte counts");
             }
-        }
-    } else {
-        // Either zero-copy direct read from OS memory-mapped file (touching only
-        // the sampled rows in Section 5 — zero compData allocation, zero layer
-        // pages faulted) or a single sequential chunked read of Section 5.
-        std::vector<std::uint8_t> compData;
-        const std::uint8_t* dataBase = nullptr;
-        std::uint64_t dataBaseOffset = 0;
-        if (hasMapped) {
-            dataBase = mapped.data();
-            dataBaseOffset = 0;
-        } else if (neededSpan > 0) {
-            if (neededSpan > std::numeric_limits<std::size_t>::max()) {
-                return Fail(std::move(img), PsdStatus::TooLarge, "PSD: composite image too large");
-            }
+            std::vector<std::uint8_t> tableBuf;
             try {
-                compData.resize(static_cast<std::size_t>(neededSpan));
+                tableBuf.resize(static_cast<std::size_t>(tableBytes));
             } catch (const std::bad_alloc&) {
                 return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
             }
             bool cancelled = false;
-            if (!ReadRangeChunked(source, minOff, compData.data(), compData.size(), options.cancel, cancelled)) {
+            if (!ReadRangeChunked(source, dataStart, tableBuf.data(), tableBuf.size(), options.cancel, cancelled)) {
                 return Fail(std::move(img), cancelled ? PsdStatus::Cancelled : PsdStatus::Corrupt,
-                            cancelled ? "cancelled" : "PSD: truncated composite image data");
+                            cancelled ? "cancelled" : "PSD: truncated RLE byte counts");
             }
-            dataBase = compData.data();
-            dataBaseOffset = minOff;
+            std::uint64_t cursor = dataStart + tableBytes;
+            const std::uint64_t worst = rowBytes + (rowBytes + 127) / 128 + 16;  // PackBits worst case + slack
+            for (std::uint64_t i = 0; i < tableEntries; ++i) {
+                const std::uint8_t* p = tableBuf.data() + static_cast<std::size_t>(i * countBytes);
+                const std::uint64_t len = wide ? ReadBe32(p) : ReadBe16(p);
+                if (len > fileSize - cursor || len > std::max<std::uint64_t>(worst, 2 * rowBytes + 64)) {
+                    return Fail(std::move(img), PsdStatus::Corrupt, "PSD: RLE row exceeds the file / row size");
+                }
+                // Rows of channels we do not read are validated too (they must fit in the file).
+                if (i < rowOffset.size()) {
+                    rowOffset[static_cast<std::size_t>(i)] = cursor;
+                    rowLength[static_cast<std::size_t>(i)] = static_cast<std::uint32_t>(len);
+                    if (len > 0) {
+                        minOff = std::min(minOff, cursor);
+                        maxEnd = std::max(maxEnd, cursor + len);
+                    }
+                }
+                cursor += len;
+            }
         }
 
-        std::atomic<bool> cancelled{false};
-        std::atomic<bool> oom{false};
-        std::atomic<bool> ioFailed{false};
-        const bool fastRawRgb16 = info.compression == 0 && readChannels == 3 && info.depth == 16;
-        const bool fastRawRgb8 = info.compression == 0 && readChannels == 3 && info.depth == 8;
-        auto decodeBand = [&](std::uint32_t oyBegin, std::uint32_t oyEnd) {
+        const std::uint64_t neededSpan = maxEnd > minOff ? maxEnd - minOff : 0;
+        std::uint64_t sampledBytes = 0;
+        for (std::uint32_t c = 0; c < readChannels; ++c) {
+            for (std::uint32_t oy = 0; oy < outH; ++oy) {
+                sampledBytes += rowLength[static_cast<std::size_t>(c) * info.height + static_cast<std::size_t>(oy) * k];
+            }
+        }
+
+        const std::span<const std::uint8_t> mapped = source.MappedData();
+        const bool hasMapped = !mapped.empty() && mapped.size() >= fileSize;
+        const bool useSparseRead = !hasMapped && k >= 2 && neededSpan > kSparseReadSpanThreshold && sampledBytes * 2 < neededSpan;
+
+        if (useSparseRead) {
+            // Huge decimated preview without mmap: seek and read only the sampled
+            // rows, channel by channel so disk offsets advance strictly forward.
+            std::vector<std::uint8_t> row;
+            std::vector<std::uint8_t> packed;
             try {
-                std::vector<std::uint8_t> row;
-                if (info.compression != 0) {
-                    row.resize(static_cast<std::size_t>(rowBytes));
+                row.resize(static_cast<std::size_t>(rowBytes));
+            } catch (const std::bad_alloc&) {
+                return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+            }
+            for (std::uint32_t c = 0; c < readChannels; ++c) {
+                for (std::uint32_t oy = 0; oy < outH; ++oy) {
+                    if ((oy & 31u) == 0 && options.cancel.IsCancelled()) {
+                        return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
+                    }
+                    const std::uint32_t y = oy * k;
+                    const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
+                    const std::uint32_t len = rowLength[i];
+                    if (info.compression == 0) {
+                        if (!source.Read(rowOffset[i], row.data(), row.size())) {
+                            return Fail(std::move(img), PsdStatus::Corrupt, "PSD: read error in raw composite");
+                        }
+                    } else {
+                        if (packed.size() < len) {
+                            try {
+                                packed.resize(len);
+                            } catch (const std::bad_alloc&) {
+                                return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+                            }
+                        }
+                        if (len > 0 && !source.Read(rowOffset[i], packed.data(), len)) {
+                            return Fail(std::move(img), PsdStatus::Corrupt, "PSD: read error in RLE composite");
+                        }
+                        const std::size_t got = UnpackBits({packed.data(), len}, row);
+                        if (got < row.size()) {
+                            std::memset(row.data() + got, 0, row.size() - got);
+                        }
+                    }
+                    std::uint8_t* dst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride + c * sampleBytes;
+                    ScatterChannelRow(row.data(), dst, outW, k, info.depth, pxBytes);
                 }
-                const auto read = [&] {
-                    for (std::uint32_t oy = oyBegin; oy < oyEnd; ++oy) {
-                        if ((oy & 63u) == 0 && options.cancel.IsCancelled()) {
-                            cancelled.store(true, std::memory_order_relaxed);
-                            return;
-                        }
-                        if ((oy & 63u) == 0 && ioFailed.load(std::memory_order_relaxed)) {
-                            return;
-                        }
-                        const std::uint32_t y = oy * k;
-                        std::uint8_t* rowDst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride;
-                        if (fastRawRgb16) {
-                            const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
-                            const std::uint8_t* pG =
-                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
-                            const std::uint8_t* pB =
-                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
-                            auto* d16 = reinterpret_cast<std::uint16_t*>(rowDst);
-                            const std::size_t step = static_cast<std::size_t>(k) * 2;
-                            for (std::uint32_t x = 0; x < outW; ++x, pR += step, pG += step, pB += step, d16 += 3) {
-                                d16[0] = ReadBe16(pR);
-                                d16[1] = ReadBe16(pG);
-                                d16[2] = ReadBe16(pB);
+            }
+        } else {
+            // Either zero-copy direct read from OS memory-mapped file (touching only
+            // the sampled rows in Section 5 — zero compData allocation, zero layer
+            // pages faulted) or a single sequential chunked read of Section 5.
+            std::vector<std::uint8_t> compData;
+            const std::uint8_t* dataBase = nullptr;
+            std::uint64_t dataBaseOffset = 0;
+            if (hasMapped) {
+                dataBase = mapped.data();
+                dataBaseOffset = 0;
+            } else if (neededSpan > 0) {
+                if (neededSpan > std::numeric_limits<std::size_t>::max()) {
+                    return Fail(std::move(img), PsdStatus::TooLarge, "PSD: composite image too large");
+                }
+                try {
+                    compData.resize(static_cast<std::size_t>(neededSpan));
+                } catch (const std::bad_alloc&) {
+                    return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+                }
+                bool cancelled = false;
+                if (!ReadRangeChunked(source, minOff, compData.data(), compData.size(), options.cancel, cancelled)) {
+                    return Fail(std::move(img), cancelled ? PsdStatus::Cancelled : PsdStatus::Corrupt,
+                                cancelled ? "cancelled" : "PSD: truncated composite image data");
+                }
+                dataBase = compData.data();
+                dataBaseOffset = minOff;
+            }
+
+            std::atomic<bool> cancelled{false};
+            std::atomic<bool> oom{false};
+            std::atomic<bool> ioFailed{false};
+            const bool fastRawRgb16 = info.compression == 0 && readChannels == 3 && info.depth == 16;
+            const bool fastRawRgb8 = info.compression == 0 && readChannels == 3 && info.depth == 8;
+            auto decodeBand = [&](std::uint32_t oyBegin, std::uint32_t oyEnd) {
+                try {
+                    std::vector<std::uint8_t> row;
+                    if (info.compression != 0) {
+                        row.resize(static_cast<std::size_t>(rowBytes));
+                    }
+                    const auto read = [&] {
+                        for (std::uint32_t oy = oyBegin; oy < oyEnd; ++oy) {
+                            if ((oy & 63u) == 0 && options.cancel.IsCancelled()) {
+                                cancelled.store(true, std::memory_order_relaxed);
+                                return;
                             }
-                            continue;
-                        }
-                        if (fastRawRgb8) {
-                            const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
-                            const std::uint8_t* pG =
-                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
-                            const std::uint8_t* pB =
-                                dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
-                            std::uint8_t* d8 = rowDst;
-                            for (std::uint32_t x = 0; x < outW; ++x, pR += k, pG += k, pB += k, d8 += 3) {
-                                d8[0] = *pR;
-                                d8[1] = *pG;
-                                d8[2] = *pB;
+                            if ((oy & 63u) == 0 && ioFailed.load(std::memory_order_relaxed)) {
+                                return;
                             }
-                            continue;
-                        }
-                        for (std::uint32_t c = 0; c < readChannels; ++c) {
-                            const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
-                            const std::uint32_t len = rowLength[i];
-                            const std::uint8_t* src = len > 0 ? dataBase + static_cast<std::size_t>(rowOffset[i] - dataBaseOffset) : nullptr;
-                            if (info.compression == 0) {
-                                ScatterChannelRow(src, rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
-                            } else {
-                                const std::size_t got = len > 0 ? UnpackBits({src, len}, row) : 0u;
-                                if (got < row.size()) {
-                                    std::memset(row.data() + got, 0, row.size() - got);  // tolerate short rows
+                            const std::uint32_t y = oy * k;
+                            std::uint8_t* rowDst = img.pixels.data() + static_cast<std::size_t>(oy) * nativeStride;
+                            if (fastRawRgb16) {
+                                const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
+                                const std::uint8_t* pG =
+                                    dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
+                                const std::uint8_t* pB =
+                                    dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
+                                auto* d16 = reinterpret_cast<std::uint16_t*>(rowDst);
+                                const std::size_t step = static_cast<std::size_t>(k) * 2;
+                                for (std::uint32_t x = 0; x < outW; ++x, pR += step, pG += step, pB += step, d16 += 3) {
+                                    d16[0] = ReadBe16(pR);
+                                    d16[1] = ReadBe16(pG);
+                                    d16[2] = ReadBe16(pB);
                                 }
-                                ScatterChannelRow(row.data(), rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                                continue;
+                            }
+                            if (fastRawRgb8) {
+                                const std::uint8_t* pR = dataBase + static_cast<std::size_t>(rowOffset[y] - dataBaseOffset);
+                                const std::uint8_t* pG =
+                                    dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) + y] - dataBaseOffset);
+                                const std::uint8_t* pB =
+                                    dataBase + static_cast<std::size_t>(rowOffset[static_cast<std::size_t>(info.height) * 2 + y] - dataBaseOffset);
+                                std::uint8_t* d8 = rowDst;
+                                for (std::uint32_t x = 0; x < outW; ++x, pR += k, pG += k, pB += k, d8 += 3) {
+                                    d8[0] = *pR;
+                                    d8[1] = *pG;
+                                    d8[2] = *pB;
+                                }
+                                continue;
+                            }
+                            for (std::uint32_t c = 0; c < readChannels; ++c) {
+                                const std::size_t i = static_cast<std::size_t>(c) * info.height + y;
+                                const std::uint32_t len = rowLength[i];
+                                const std::uint8_t* src = len > 0 ? dataBase + static_cast<std::size_t>(rowOffset[i] - dataBaseOffset) : nullptr;
+                                if (info.compression == 0) {
+                                    ScatterChannelRow(src, rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                                } else {
+                                    const std::size_t got = len > 0 ? UnpackBits({src, len}, row) : 0u;
+                                    if (got < row.size()) {
+                                        std::memset(row.data() + got, 0, row.size() - got);  // tolerate short rows
+                                    }
+                                    ScatterChannelRow(row.data(), rowDst + c * sampleBytes, outW, k, info.depth, pxBytes);
+                                }
                             }
                         }
+                    };
+                    if (hasMapped) {
+                        if (!ReadMappedBand(read)) {
+                            ioFailed.store(true, std::memory_order_relaxed);
+                        }
+                    } else {
+                        read();
                     }
-                };
-                if (hasMapped) {
-                    if (!ReadMappedBand(read)) {
-                        ioFailed.store(true, std::memory_order_relaxed);
-                    }
-                } else {
-                    read();
+                } catch (const std::bad_alloc&) {
+                    oom.store(true, std::memory_order_relaxed);
                 }
-            } catch (const std::bad_alloc&) {
-                oom.store(true, std::memory_order_relaxed);
-            }
-        };
-
-        const std::uint64_t totalOutPixels = static_cast<std::uint64_t>(outW) * outH;
-        const unsigned hw = std::thread::hardware_concurrency();
-        const unsigned threads = (totalOutPixels >= 500'000 && outH >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
-        {
-            const auto boundary = [&](unsigned i) {
-                return static_cast<std::uint32_t>(static_cast<std::uint64_t>(outH) * i / threads);
             };
-            std::array<std::jthread, 7> workers;
-            unsigned next = 1;
-            try {
-                for (; next < threads; ++next) {
-                    workers[next - 1] = std::jthread(decodeBand, boundary(next), boundary(next + 1));
-                }
-            } catch (const std::system_error&) {
-                // Complete unstarted bands on this thread.
-            } catch (const std::bad_alloc&) {
-            }
-            decodeBand(0, boundary(1));
-            if (next < threads) {
-                decodeBand(boundary(next), outH);
-            }
-        }
-        if (ioFailed.load(std::memory_order_relaxed)) {
-            return Fail(std::move(img), PsdStatus::Corrupt, "PSD: I/O error reading mapped file");
-        }
-        if (oom.load(std::memory_order_relaxed)) {
-            return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
-        }
-        if (cancelled.load(std::memory_order_relaxed)) {
-            return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
-        }
-    }
 
-    img.width = outW;
-    img.height = outH;
+            const std::uint64_t totalOutPixels = static_cast<std::uint64_t>(outW) * outH;
+            const unsigned hw = std::thread::hardware_concurrency();
+            const unsigned threads = (totalOutPixels >= 500'000 && outH >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
+            {
+                const auto boundary = [&](unsigned i) {
+                    return static_cast<std::uint32_t>(static_cast<std::uint64_t>(outH) * i / threads);
+                };
+                std::array<std::jthread, 7> workers;
+                unsigned next = 1;
+                try {
+                    for (; next < threads; ++next) {
+                        workers[next - 1] = std::jthread(decodeBand, boundary(next), boundary(next + 1));
+                    }
+                } catch (const std::system_error&) {
+                    // Complete unstarted bands on this thread.
+                } catch (const std::bad_alloc&) {
+                }
+                decodeBand(0, boundary(1));
+                if (next < threads) {
+                    decodeBand(boundary(next), outH);
+                }
+            }
+            if (ioFailed.load(std::memory_order_relaxed)) {
+                return Fail(std::move(img), PsdStatus::Corrupt, "PSD: I/O error reading mapped file");
+            }
+            if (oom.load(std::memory_order_relaxed)) {
+                return Fail(std::move(img), PsdStatus::OutOfMemory, "PSD: out of memory");
+            }
+            if (cancelled.load(std::memory_order_relaxed)) {
+                return Fail(std::move(img), PsdStatus::Cancelled, "cancelled");
+            }
+        }
+
+    }
     img.hasAlpha = alpha;
     img.type = info.depth == 16 ? SampleType::U16 : info.depth == 32 ? SampleType::F32 : SampleType::U8;
     img.transfer = info.depth == 32 ? TransferFunction::Linear : TransferFunction::Srgb;
-    img.stride = static_cast<std::size_t>(nativeStride);
 
     switch (info.colorMode) {
         case PsdColorMode::Rgb: img.model = ColorModel::Rgb; break;

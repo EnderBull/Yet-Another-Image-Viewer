@@ -64,6 +64,7 @@ struct PngInfo {
     std::uint32_t height = 0;
     std::uint8_t bitDepth = 0;
     std::uint8_t colorType = 0;
+    std::uint32_t animationFrames = 0;
     std::optional<CicpInfo> cicp;
 };
 

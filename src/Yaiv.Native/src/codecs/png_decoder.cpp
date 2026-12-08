@@ -4,7 +4,9 @@
 #if defined(YAIV_HAVE_LIBPNG)
 
 #include <png.h>
+#include <zlib.h>
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstring>
@@ -147,23 +149,13 @@ private:
     PngJob& job_;
 };
 
-}  // namespace
-
-DecodeResult PngDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
+DecodeResult DecodePng(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request) {
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return Fail(file.status == DecodeStatus::NotFound ? DecodeStatus::NotFound : DecodeStatus::Unsupported,
-                    "PNG: cannot read file");
-    }
-    if (core::SniffImageContainer(file.bytes.data(), file.bytes.size()) != core::ImageContainer::Png) {
-        return Fail(DecodeStatus::Unsupported, "not a PNG stream");
-    }
     PngJob job;
-    job.data = file.bytes.data();
-    job.size = file.bytes.size();
+    job.data = bytes.data();
+    job.size = bytes.size();
     PngGuard guard(job);
     job.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, &job, ErrorFn, WarnFn);
     if (job.png == nullptr) {
@@ -235,6 +227,220 @@ DecodeResult PngDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     r.status = DecodeStatus::Ok;
     r.image = std::move(image);
     return r;
+}
+
+using PngBytes = std::vector<std::uint8_t>;
+using ByteSpan = std::span<const std::uint8_t>;
+
+void AppendChunk(PngBytes& png, std::string_view type, ByteSpan body) {
+    const std::size_t start = png.size();
+    png.resize(start + 4);
+    png_save_uint_32(png.data() + start, static_cast<png_uint_32>(body.size()));
+    png.insert(png.end(), type.begin(), type.end());
+    if (!body.empty()) {
+        png.insert(png.end(), body.begin(), body.end());
+    }
+    const auto checksum = crc32_z(0, png.data() + start + 4, type.size() + body.size());
+    const std::size_t end = png.size();
+    png.resize(end + 4);
+    png_save_uint_32(png.data() + end, static_cast<png_uint_32>(checksum));
+}
+
+struct ApngFrame {
+    std::uint32_t width = 0;
+    std::uint32_t height = 0;
+    core::AnimationFrame output;
+    PngBytes png;
+    bool usesIdat = false;
+    bool hasPixels = false;
+};
+
+bool ReadFrameControl(ByteSpan control, const core::PngInfo& header, ApngFrame& frame) {
+    if (control.size() != 26) {
+        return false;
+    }
+    frame.width = png_get_uint_32(control.data() + 4);
+    frame.height = png_get_uint_32(control.data() + 8);
+    const auto x = png_get_uint_32(control.data() + 12);
+    const auto y = png_get_uint_32(control.data() + 16);
+    if (frame.width == 0 || frame.height == 0 || frame.width > header.width || frame.height > header.height ||
+        x > header.width - frame.width || y > header.height - frame.height || control[24] > 2 || control[25] > 1) {
+        return false;
+    }
+    frame.output.left = static_cast<int>(x);
+    frame.output.top = static_cast<int>(y);
+    const unsigned numerator = png_get_uint_16(control.data() + 20);
+    const unsigned denominator = png_get_uint_16(control.data() + 22);
+    const unsigned divisor = denominator == 0 ? 100u : denominator;
+    frame.output.delayMs = (numerator * 1000u + divisor / 2u) / divisor;
+    constexpr std::array disposal{core::DisposalMethod::None, core::DisposalMethod::RestoreBackground,
+                                  core::DisposalMethod::RestorePrevious};
+    frame.output.disposal = disposal[control[24]];
+    frame.output.blend = control[25] == 0 ? core::BlendMode::Replace : core::BlendMode::AlphaOver;
+    return true;
+}
+
+}  // namespace
+
+DecodeResult PngDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
+    if (request.cancel.IsCancelled()) {
+        return Fail(DecodeStatus::Cancelled, "cancelled");
+    }
+    FileBytes file = ReadAll(utf8Path);
+    if (file.status != DecodeStatus::Ok) {
+        return Fail(file.status, "PNG: cannot read file");
+    }
+    const auto header = core::ParsePngHeader(file.bytes.data(), file.bytes.size());
+    if (!header) {
+        return Fail(DecodeStatus::Unsupported, "not a PNG stream");
+    }
+    DecodeResult result = DecodePng(file.bytes, request);
+    if (result.status == DecodeStatus::Ok && header->animationFrames > 0) {
+        result.image.formatName = "APNG";
+        result.image.frameCount = header->animationFrames;
+        result.image.flags |= core::kImageFlagAnimated;
+    }
+    return result;
+}
+
+core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Path,
+                                                       const core::AnimationRequest& request) {
+    if (request.cancel.IsCancelled()) {
+        return {DecodeStatus::Cancelled, {}, {}};
+    }
+    FileBytes file = ReadAll(utf8Path);
+    if (file.status != DecodeStatus::Ok) {
+        return {file.status, {}, "PNG: cannot read file"};
+    }
+    const auto header = core::ParsePngHeader(file.bytes.data(), file.bytes.size());
+    if (!header || header->animationFrames < 2 || (header->cicp && core::IsHdrCicp(*header->cicp))) {
+        return {DecodeStatus::Unsupported, {}, {}};
+    }
+    if (header->width > PNG_UINT_31_MAX || header->height > PNG_UINT_31_MAX ||
+        header->width > request.maxRawBytes / 4u / header->height) {
+        return {DecodeStatus::OutOfMemory, {}, "APNG: canvas exceeds the memory limit"};
+    }
+
+    const ByteSpan bytes(file.bytes);
+    constexpr std::size_t signatureSize = 8;
+    constexpr std::size_t headerEnd = signatureSize + 12 + 13;
+    if (bytes.size() < headerEnd) {
+        return {DecodeStatus::Corrupt, {}, "APNG: incomplete header"};
+    }
+    std::array<std::uint8_t, 13> ihdr{};
+    std::memcpy(ihdr.data(), bytes.data() + signatureSize + 8, ihdr.size());
+    PngBytes globalChunks;
+    bool seenControl = false;
+    bool seenIdat = false;
+    std::uint64_t sequence = 0;
+    std::uint64_t remaining = request.maxRawBytes;
+    core::AnimationData animation;
+    animation.canvasWidth = header->width;
+    animation.canvasHeight = header->height;
+    animation.formatName = "APNG";
+    ApngFrame frame;
+    core::DecodeRequest frameRequest;
+    frameRequest.allowHdrPromotion = false;
+    frameRequest.cancel = request.cancel;
+
+    auto finishFrame = [&]() -> DecodeStatus {
+        if (frame.png.empty()) {
+            return DecodeStatus::Ok;
+        }
+        if (!frame.hasPixels || animation.frames.size() >= header->animationFrames) {
+            return DecodeStatus::Corrupt;
+        }
+        AppendChunk(frame.png, "IEND", {});
+        DecodeResult decoded = DecodePng(frame.png, frameRequest);
+        if (decoded.status != DecodeStatus::Ok) {
+            return decoded.status;
+        }
+        frame.output.pixels = std::move(decoded.image.frame);
+        animation.frames.push_back(std::move(frame.output));
+        return DecodeStatus::Ok;
+    };
+
+    // libpng decodes each frame as a standalone PNG built with the original
+    // palette/colour chunks and the frame's dimensions and compressed data.
+    for (std::size_t pos = headerEnd; bytes.size() - pos >= 12;) {
+        if (request.cancel.IsCancelled()) {
+            return {DecodeStatus::Cancelled, {}, {}};
+        }
+        const std::uint32_t length = png_get_uint_32(bytes.data() + pos);
+        if (length > bytes.size() - pos - 12) {
+            break;
+        }
+        const auto* typeData = bytes.data() + pos + 4;
+        const std::string_view type(reinterpret_cast<const char*>(typeData), 4);
+        const ByteSpan body = bytes.subspan(pos + 8, length);
+        const ByteSpan chunk = bytes.subspan(pos, static_cast<std::size_t>(length) + 12);
+        pos += chunk.size();
+
+        if (type == "acTL" || type == "fcTL" || type == "fdAT") {
+            if (crc32_z(0, typeData, body.size() + 4) != png_get_uint_32(body.data() + body.size())) {
+                break;
+            }
+            if (type != "acTL" && (body.size() < 4 || png_get_uint_32(body.data()) != sequence++)) {
+                break;
+            }
+        }
+        if (type == "acTL") {
+            if (seenControl || seenIdat || body.size() != 8 || png_get_uint_32(body.data()) != header->animationFrames) {
+                break;
+            }
+            seenControl = true;
+            animation.totalPlays = png_get_uint_32(body.data() + 4);
+        } else if (type == "fcTL" || type == "IEND") {
+            const DecodeStatus status = finishFrame();
+            if (status != DecodeStatus::Ok) {
+                return {status, {}, "APNG: cannot decode frame"};
+            }
+            if (type == "IEND") {
+                if (seenIdat && body.empty() && animation.frames.size() == header->animationFrames) {
+                    return {DecodeStatus::Ok, std::move(animation), {}};
+                }
+                break;
+            }
+            frame = {};
+            if (!seenControl || !ReadFrameControl(body, *header, frame)) {
+                break;
+            }
+            frame.usesIdat = !seenIdat;
+            if (frame.usesIdat && (frame.width != header->width || frame.height != header->height)) {
+                break;
+            }
+            if (frame.width > remaining / 4u / frame.height) {
+                return {DecodeStatus::OutOfMemory, {}, "APNG: animation exceeds the frame memory limit"};
+            }
+            remaining -= 4ull * frame.width * frame.height;
+            frame.png.assign(bytes.begin(), bytes.begin() + signatureSize);
+            png_save_uint_32(ihdr.data(), frame.width);
+            png_save_uint_32(ihdr.data() + 4, frame.height);
+            AppendChunk(frame.png, "IHDR", ihdr);
+            frame.png.insert(frame.png.end(), globalChunks.begin(), globalChunks.end());
+        } else if (type == "IDAT") {
+            seenIdat = true;
+            if (frame.usesIdat) {
+                frame.png.insert(frame.png.end(), chunk.begin(), chunk.end());
+                frame.hasPixels = true;
+            } else if (!frame.png.empty()) {
+                break;
+            }
+        } else if (type == "fdAT") {
+            if (!seenIdat || frame.png.empty() || frame.usesIdat) {
+                break;
+            }
+            AppendChunk(frame.png, "IDAT", body.subspan(4));
+            frame.hasPixels = true;
+        } else if (!seenIdat) {
+            if (!frame.png.empty()) {
+                // Shared palette and colour information can follow the first fcTL.
+                frame.png.insert(frame.png.end(), chunk.begin(), chunk.end());
+            }
+            globalChunks.insert(globalChunks.end(), chunk.begin(), chunk.end());
+        }
+    }
+    return {DecodeStatus::Corrupt, {}, "APNG: invalid frame sequence"};
 }
 
 }  // namespace yaiv::native::codecs

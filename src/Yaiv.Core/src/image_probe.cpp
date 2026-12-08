@@ -222,6 +222,8 @@ std::optional<PngInfo> ParsePngHeader(const std::uint8_t* data, std::size_t size
             haveHeader = true;
         } else if (IsType(type, "cICP")) {
             ParseCicp(data + body, length, info);
+        } else if (IsType(type, "acTL") && length == 8) {
+            info.animationFrames = ReadBe32(data + body);
         } else if (IsType(type, "IDAT") || IsType(type, "IEND")) {
             break;
         }
@@ -270,7 +272,12 @@ std::optional<PngInfo> ProbePngFile(std::string_view utf8Path) {
             if (file.gcount() == static_cast<std::streamsize>(sizeof(body))) {
                 ParseCicp(body, 4, *info);
             }
-            break;  // cICP is unique
+        } else if (IsType(header + 4, "acTL") && length == 8) {
+            std::uint8_t body[8];
+            file.read(reinterpret_cast<char*>(body), sizeof(body));
+            if (file.gcount() == static_cast<std::streamsize>(sizeof(body))) {
+                info->animationFrames = ReadBe32(body);
+            }
         }
         pos += 8ull + length + 4ull;
     }

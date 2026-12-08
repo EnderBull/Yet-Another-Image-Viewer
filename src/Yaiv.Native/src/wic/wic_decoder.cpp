@@ -759,13 +759,17 @@ DecodeResult DecodeFile(std::string_view utf8Path, const core::DecodeRequest& re
     }
     GUID container{};
     decoder->GetContainerFormat(&container);
-    std::optional<core::CicpInfo> cicp;
+    std::optional<core::PngInfo> png;
     if (container == GUID_ContainerFormatPng) {
-        if (std::optional<core::PngInfo> png = core::ProbePngFile(utf8Path)) {
-            cicp = png->cicp;
-        }
+        png = core::ProbePngFile(utf8Path);
     }
-    DecodeResult result = DecodeWithDecoder(factory.Get(), decoder.Get(), request, 0, cicp ? &*cicp : nullptr);
+    DecodeResult result = DecodeWithDecoder(factory.Get(), decoder.Get(), request, 0,
+                                            png && png->cicp ? &*png->cicp : nullptr);
+    if (result.status == DecodeStatus::Ok && png && png->animationFrames > 0) {
+        result.image.formatName = "APNG";
+        result.image.frameCount = png->animationFrames;
+        result.image.flags |= core::kImageFlagAnimated;
+    }
     if (container == GUID_ContainerFormatWebp) {
         const bool animated = WebPFileIsAnimated(utf8Path);
         if (result.status == DecodeStatus::Ok && animated) {
