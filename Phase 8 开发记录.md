@@ -53,3 +53,4 @@
 - J: U 盘为 exFAT，Windows 报告固定盘，但设备连接方式为 USB。缩略图缓存现在检查存储连接方式，USB 和卡类可移动存储只走内存。实际接口验证 J: 作为缓存地址被拒绝，D: 作为对照接受，U 盘未写入。设置页调用已验证的同一个盘符判定；Windows 界面工具未能绑定测试窗口，选盘弹窗提示未直接观察。
 - Windows 11 Build 26300 Release x64 启用全部 10 组编解码库，CTest 26/26 通过。WinUI 与 Inno Setup 构建成功；NuGet 漏洞数据源不可达，产生 NU1900 构建警告。正式安装包版本 1.1.0，包含经过签名核对的微软 .NET 10.0.15 x64 运行时。核对安装脚本 39 个后缀与原生应用一致并包含卸载清理项，本轮未执行安装或卸载体验测试。
 - 正式安装包 `.cache/dist/Yaiv-Setup-1.1.0-x64.exe`，75,158,786 字节，SHA-256 `2cb6926b48fdcc476833423a1523236e5fe409b470efbbeb7410067bdbf9fb67`。
+- `main` 与 `v1.1.0` 源码标签已推送，发布提交为 `4385c2b`。[v1.1.0 正式 Release](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.1.0) 已于 2026-12-08 公开，并标为最新版。GitHub 安装包与 `.sha256` 文件的字节数和摘要均与本机一致。
