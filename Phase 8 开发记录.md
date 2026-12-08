@@ -54,3 +54,8 @@
 - Windows 11 Build 26300 Release x64 启用全部 10 组编解码库，CTest 26/26 通过。WinUI 与 Inno Setup 构建成功；NuGet 漏洞数据源不可达，产生 NU1900 构建警告。正式安装包版本 1.1.0，包含经过签名核对的微软 .NET 10.0.15 x64 运行时。核对安装脚本 39 个后缀与原生应用一致并包含卸载清理项，本轮未执行安装或卸载体验测试。
 - 正式安装包 `.cache/dist/Yaiv-Setup-1.1.0-x64.exe`，75,158,786 字节，SHA-256 `2cb6926b48fdcc476833423a1523236e5fe409b470efbbeb7410067bdbf9fb67`。
 - `main` 与 `v1.1.0` 源码标签已推送，发布提交为 `4385c2b`。[v1.1.0 正式 Release](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.1.0) 已于 2026-12-08 公开，并标为最新版。GitHub 安装包与 `.sha256` 文件的字节数和摘要均与本机一致。
+
+### GitHub README 与实机截图
+
+- 用户提供本机截图素材并指定单图和编辑样张。从本地 `main` 的 `d1fdd00` 开始对照发布版更新 GitHub README。计划截取单图浏览、缩略图图库和编辑界面，原始照片保留在本机。
+- 对照 1.1.0 修订 README 的多屏校色、触摸板、RAW 与 TIFF 说明、快捷键和 Windows 支持范围。实际窗口截取指定首图的直方图与胶片条、14 个文件的图库多选，以及指定 ARW 的 16:9 裁剪。截图使用同一版本源码的独立取景进程，首图工作副本去除 GPS 并核对解码像素保持一致；用户的原图与 RAW 未保存编辑。公开附件为 `docs/screenshots/` 的三张截图。
