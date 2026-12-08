@@ -140,61 +140,27 @@
                                       VerticalScrollBarVisibility="Auto"
                                       HorizontalContentAlignment="Stretch"
                                       SizeChanged="WelcomePanel_SizeChanged">
-                            <!-- Rows: top air (48*) / hero (Auto) / bottom air (52*) / footer (Auto).
-                                 The uneven star split lifts the hero ~2–3 % above centre (optical centre);
-                                 the MinHeights keep a safe gap above the footer even at 920 × 600. -->
+                            <!-- Rows: top air (30*) / brand block (Auto) / flexible breathing gap (16*, 56–104 DIP)
+                                 / action & quick-start block (Auto) / bottom air (38*) / footer (Auto). -->
                             <Grid x:Name="WelcomeScrollContent">
                                 <Grid.RowDefinitions>
-                                    <RowDefinition Height="48*" MinHeight="24" />
+                                    <RowDefinition Height="30*" MinHeight="22" />
                                     <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="52*" MinHeight="28" />
+                                    <RowDefinition Height="16*" MinHeight="56" MaxHeight="104" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="38*" MinHeight="28" />
                                     <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
 
+                                <!-- Brand stage: lifted slightly above optical centre -->
                                 <StackPanel x:Name="WelcomeHero" Grid.Row="1" Padding="24,0" HorizontalAlignment="Center">
-                                    <!-- Icon stage: 132 × 132 icon over a 320 × 320 feathered halo. The halo sits
-                                         in a Canvas (no layout size, no clipping), so it can spill softly past
-                                         the stage without square edges. -->
+                                    <!-- Icon stage: 132 × 132 icon over a 360 × 360 TPDF-dithered Gaussian halo
+                                         (zero 8-bit banding, sits in a Canvas so it never clips or inflates layout). -->
                                     <Grid Width="132" Height="132" HorizontalAlignment="Center">
                                         <Canvas IsHitTestVisible="False">
-                                            <Grid x:Name="WelcomeHalo" Width="320" Height="320"
-                                                  Canvas.Left="-94" Canvas.Top="-94" IsHitTestVisible="False">
-                                                <!-- Clear cyan-azure, upper-left -->
-                                                <Rectangle>
-                                                    <Rectangle.Fill>
-                                                        <RadialGradientBrush Center="0.41,0.40" GradientOrigin="0.41,0.40"
-                                                                             RadiusX="0.39" RadiusY="0.39">
-                                                            <GradientStop Color="#4214BAFA" Offset="0" />
-                                                            <GradientStop Color="#2414BAFA" Offset="0.42" />
-                                                            <GradientStop Color="#0A14BAFA" Offset="0.74" />
-                                                            <GradientStop Color="#0014BAFA" Offset="1" />
-                                                        </RadialGradientBrush>
-                                                    </Rectangle.Fill>
-                                                </Rectangle>
-                                                <!-- Bright violet, lower-right -->
-                                                <Rectangle>
-                                                    <Rectangle.Fill>
-                                                        <RadialGradientBrush Center="0.59,0.60" GradientOrigin="0.59,0.60"
-                                                                             RadiusX="0.39" RadiusY="0.39">
-                                                            <GradientStop Color="#428B46FF" Offset="0" />
-                                                            <GradientStop Color="#248B46FF" Offset="0.42" />
-                                                            <GradientStop Color="#0A8B46FF" Offset="0.74" />
-                                                            <GradientStop Color="#008B46FF" Offset="1" />
-                                                        </RadialGradientBrush>
-                                                    </Rectangle.Fill>
-                                                </Rectangle>
-                                                <!-- Royal-blue core that ties the two together -->
-                                                <Rectangle>
-                                                    <Rectangle.Fill>
-                                                        <RadialGradientBrush Center="0.5,0.5" GradientOrigin="0.5,0.5"
-                                                                             RadiusX="0.3" RadiusY="0.3">
-                                                            <GradientStop Color="#2E2B6BFF" Offset="0" />
-                                                            <GradientStop Color="#122B6BFF" Offset="0.55" />
-                                                            <GradientStop Color="#002B6BFF" Offset="1" />
-                                                        </RadialGradientBrush>
-                                                    </Rectangle.Fill>
-                                                </Rectangle>
-                                            </Grid>
+                                            <Image x:Name="WelcomeHalo" Width="360" Height="360"
+                                                   Canvas.Left="-114" Canvas.Top="-114"
+                                                   Stretch="Fill" IsHitTestVisible="False" />
                                         </Canvas>
                                         <!-- Soft drop shadow following the icon's alpha (composition, set up in code) -->
                                         <Grid x:Name="WelcomeIconShadowHost" IsHitTestVisible="False" />
@@ -212,9 +178,12 @@
                                                FontSize="13.5" CharacterSpacing="40"
                                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
                                                Text="极速 · 全格式 · 真 HDR 看图" />
+                                </StackPanel>
 
+                                <!-- Actions & Quick Start: separated below the brand stage for clear hierarchy -->
+                                <StackPanel Grid.Row="3" Padding="24,0" HorizontalAlignment="Center">
                                     <!-- Two buttons straight on the canvas: no card, no drop strip, no magnet -->
-                                    <StackPanel Margin="0,36,0,0" HorizontalAlignment="Center"
+                                    <StackPanel HorizontalAlignment="Center"
                                                 Orientation="Horizontal" Spacing="14">
                                         <Button x:Name="WelcomeOpenImageButton" Click="OpenFile_Click"
                                                 Style="{StaticResource AccentButtonStyle}"
@@ -271,7 +240,7 @@
                                                Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
 
                                     <!-- Quick start: centred minimal pills (icon + folder name; full path in the tooltip) -->
-                                    <StackPanel x:Name="WelcomeQuickStart" Margin="0,48,0,0" MaxWidth="640"
+                                    <StackPanel x:Name="WelcomeQuickStart" Margin="0,44,0,0" MaxWidth="640"
                                                 Spacing="12" Visibility="Collapsed">
                                         <TextBlock HorizontalAlignment="Center" FontSize="11.5"
                                                    Foreground="{ThemeResource TextFillColorTertiaryBrush}"
@@ -341,7 +310,7 @@
                                 </StackPanel>
 
                                 <!-- Footer pinned to the bottom edge of the welcome page -->
-                                <TextBlock Grid.Row="3" Margin="24,0,24,22" VerticalAlignment="Bottom"
+                                <TextBlock Grid.Row="5" Margin="24,0,24,22" VerticalAlignment="Bottom"
                                            HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
                                            Style="{StaticResource CaptionTextBlockStyle}"
                                            Foreground="{ThemeResource TextFillColorTertiaryBrush}"

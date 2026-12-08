@@ -186,6 +186,7 @@ public sealed partial class MainWindow : Window
         InitializeDockedTreeLayout();
         WelcomeIcon.ImageOpened += (_, _) => RefreshWelcomeIconShadowMask();
         WelcomeIcon.Source = SettingsDialog.LoadAppIcon();
+        WelcomeHalo.Source = CreateDitheredHaloBitmap(360);
         WelcomeIconFallback.Visibility = WelcomeIcon.Source is null ? Visibility.Visible : Visibility.Collapsed;
         if (string.IsNullOrWhiteSpace(initialPath))
         {
@@ -506,6 +507,84 @@ public sealed partial class MainWindow : Window
         {
             _welcomeIconShadow.Mask = WelcomeIcon.GetAlphaMask();  // the decoded pixels are now in
         }
+    }
+
+    /// <summary>
+    /// Pre-renders a 3-lobe smooth Gaussian cyan-sapphire-violet ambient halo into a premultiplied
+    /// BGRA8 bitmap with triangular-PDF (TPDF) dithering so dark/HDR displays show zero 8-bit banding.
+    /// </summary>
+    private static Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap CreateDitheredHaloBitmap(int size)
+    {
+        var bmp = new Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap(size, size);
+        byte[] pixels = new byte[size * size * 4];
+
+        // Lobe centres in normalized [0..1] coordinates matching the 5C-1 icon gradient direction.
+        const double inv2SigmaSide = 1.0 / (2.0 * 0.148 * 0.148);
+        const double inv2SigmaCore = 1.0 / (2.0 * 0.115 * 0.115);
+        double invSize = 1.0 / (size - 1);
+        uint rng = 0x9E3779B9u;
+
+        static double NextUnit(ref uint state)
+        {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            return (state & 0x00FFFFFFu) * (1.0 / 16777216.0);
+        }
+
+        int offset = 0;
+        for (int y = 0; y < size; y++)
+        {
+            double ny = y * invSize;
+            double dyTL = ny - 0.42;
+            double dyBR = ny - 0.58;
+            double dyC = ny - 0.50;
+            for (int x = 0; x < size; x++)
+            {
+                double nx = x * invSize;
+                double dxTL = nx - 0.42;
+                double dxBR = nx - 0.58;
+                double dxC = nx - 0.50;
+
+                // Soft circular vignette reaching 0 cleanly before the square boundary.
+                double r2 = dxC * dxC + dyC * dyC;
+                double edgeFade = r2 >= 0.24 ? 0.0 : 1.0 - (r2 / 0.24) * (r2 / 0.24);
+
+                double gTL = Math.Exp(-(dxTL * dxTL + dyTL * dyTL) * inv2SigmaSide) * 0.25 * edgeFade;
+                double gBR = Math.Exp(-(dxBR * dxBR + dyBR * dyBR) * inv2SigmaSide) * 0.25 * edgeFade;
+                double gC = Math.Exp(-r2 * inv2SigmaCore) * 0.16 * edgeFade;
+
+                // Screen-like additive premultiplied blend of the 3 soft Gaussian lobes:
+                // TL cyan-azure (#14BAFA), BR royal-violet (#8B46FF), center sapphire (#2B6BFF).
+                double a = 1.0 - (1.0 - gTL) * (1.0 - gBR) * (1.0 - gC);
+                if (a <= 1e-5)
+                {
+                    offset += 4;
+                    continue;
+                }
+
+                double pr = gTL * (20.0 / 255.0) + gBR * (139.0 / 255.0) + gC * (43.0 / 255.0);
+                double pg = gTL * (186.0 / 255.0) + gBR * (70.0 / 255.0) + gC * (107.0 / 255.0);
+                double pb = gTL * (250.0 / 255.0) + gBR * (255.0 / 255.0) + gC * (255.0 / 255.0);
+
+                // Clamp premultiplied channels to alpha and apply ±1 LSB TPDF dithering.
+                double tpdf = (NextUnit(ref rng) + NextUnit(ref rng) - 1.0) / 255.0;
+                byte ba = (byte)Math.Clamp((int)Math.Floor((a + tpdf) * 255.0 + 0.5), 0, 255);
+                byte bb = (byte)Math.Clamp((int)Math.Floor((Math.Min(pb, a) + tpdf) * 255.0 + 0.5), 0, ba);
+                byte bg = (byte)Math.Clamp((int)Math.Floor((Math.Min(pg, a) + tpdf) * 255.0 + 0.5), 0, ba);
+                byte br = (byte)Math.Clamp((int)Math.Floor((Math.Min(pr, a) + tpdf) * 255.0 + 0.5), 0, ba);
+
+                pixels[offset++] = bb;
+                pixels[offset++] = bg;
+                pixels[offset++] = br;
+                pixels[offset++] = ba;
+            }
+        }
+
+        using Stream stream = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(bmp.PixelBuffer);
+        stream.Write(pixels, 0, pixels.Length);
+        bmp.Invalidate();
+        return bmp;
     }
 
     private void UpdateTitleBarInsets()

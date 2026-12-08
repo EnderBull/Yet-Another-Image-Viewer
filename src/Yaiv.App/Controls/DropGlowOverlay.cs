@@ -38,14 +38,20 @@ public sealed partial class DropGlowOverlay : Canvas
     private const double FadeInSeconds = 0.20;
     private const double FadeOutSeconds = 0.22;
     private const double GeometryIntervalSeconds = 1.0 / 30.0;
-    private const double SampleSpacing = 38.0;  // DIPs between contour samples
+    private const double SampleSpacing = 44.0;  // DIPs between contour samples
     private const int MinSamples = 48;
-    private const int MaxSamples = 280;
+    private const int MaxSamples = 200;
 
-    // Depth of each ring as a fraction of the band thickness (edge rim → deepest haze) and its
-    // opacity. Overlapping rings add up to a bright rim with an exponential-looking falloff.
-    private static readonly double[] LayerDepth = [1.00, 0.80, 0.62, 0.46, 0.32, 0.20, 0.09];
-    private static readonly double[] LayerAlpha = [0.050, 0.065, 0.085, 0.110, 0.140, 0.190, 0.300];
+    // 14 finely stepped rings with restrained, smooth exponential falloff: eliminates visible
+    // contour stair-steps while keeping the inner edge glow subtle and refined.
+    private static readonly double[] LayerDepth =
+    [
+        1.00, 0.90, 0.80, 0.71, 0.62, 0.54, 0.46, 0.38, 0.31, 0.24, 0.18, 0.125, 0.08, 0.04,
+    ];
+    private static readonly double[] LayerAlpha =
+    [
+        0.014, 0.017, 0.021, 0.025, 0.030, 0.036, 0.042, 0.050, 0.058, 0.068, 0.080, 0.095, 0.115, 0.145,
+    ];
 
     private static readonly Color Cyan = Color.FromArgb(0xFF, 0x14, 0xBA, 0xFA);
     private static readonly Color Royal = Color.FromArgb(0xFF, 0x2B, 0x6B, 0xFF);
@@ -265,7 +271,7 @@ public sealed partial class DropGlowOverlay : Canvas
         _brush.EndPoint = new Point(0.5 + dx, 0.5 + dy);
         _middleStop.Offset = 0.5 + 0.08 * Math.Sin(0.6 * t + 0.8);
 
-        double thickness = Math.Clamp(Math.Min(width, height) * 0.055, 24.0, 64.0);
+        double thickness = Math.Clamp(Math.Min(width, height) * 0.022, 14.0, 24.0);
         double windowPerimeter = 2.0 * (width + height);
         int samples = Math.Clamp((int)Math.Round(windowPerimeter / SampleSpacing), MinSamples, MaxSamples);
         if (_samples.Length != samples)
@@ -275,15 +281,15 @@ public sealed partial class DropGlowOverlay : Canvas
 
         // Whole numbers of periods around the perimeter keep the closed contour seamless; each
         // wave keeps at least 5–6 samples per period so it never aliases on huge windows.
-        int k1 = Math.Max(2, (int)Math.Round(windowPerimeter / 560.0));
-        int k2 = Math.Clamp((int)Math.Round(windowPerimeter / 240.0), 3, samples / 6);
-        int k3 = Math.Clamp((int)Math.Round(windowPerimeter / 115.0), 5, samples / 5);
-        double breath = 1.0 + 0.07 * Math.Sin(1.15 * t);
+        int k1 = Math.Max(2, (int)Math.Round(windowPerimeter / 620.0));
+        int k2 = Math.Clamp((int)Math.Round(windowPerimeter / 280.0), 3, samples / 6);
+        int k3 = Math.Clamp((int)Math.Round(windowPerimeter / 140.0), 5, samples / 5);
+        double breath = 1.0 + 0.045 * Math.Sin(1.0 * t);
 
         for (int i = 0; i < _layers.Length; i++)
         {
             double depth = thickness * LayerDepth[i] * breath;
-            double phase = i * 0.55;
+            double phase = i * 0.22;
             _layers[i].Data = BuildRing(width, height, depth, phase, t, k1, k2, k3);
         }
     }
@@ -308,10 +314,10 @@ public sealed partial class DropGlowOverlay : Canvas
             double s = (double)j / n;
             (Point p, double nx, double ny) = PointOnRoundedRect(s * perimeter, x0, y0, straightW, straightH, radius, arc);
             double angle = 2.0 * Math.PI * s;
-            double wave = 0.55 * Math.Sin(k1 * angle + 0.50 * t + phase)
-                        + 0.30 * Math.Sin(k2 * angle - 0.80 * t + 1.7 * phase + 1.1)
-                        + 0.15 * Math.Sin(k3 * angle + 1.30 * t + 2.3 * phase + 2.3);
-            double offset = depth * 0.30 * wave;  // + deeper into the window, - towards the edge
+            double wave = 0.55 * Math.Sin(k1 * angle + 0.40 * t + phase)
+                        + 0.30 * Math.Sin(k2 * angle - 0.65 * t + 1.5 * phase + 1.1)
+                        + 0.15 * Math.Sin(k3 * angle + 1.00 * t + 2.1 * phase + 2.3);
+            double offset = depth * 0.20 * wave;  // gentle organic ripple without exaggeration
             _samples[j] = new Point(p.X + nx * offset, p.Y + ny * offset);
         }
 
