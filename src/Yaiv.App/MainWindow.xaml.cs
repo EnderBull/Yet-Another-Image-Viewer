@@ -29,10 +29,12 @@ using SortKey = Yaiv.App.Interop.SortKey;
 
 namespace Yaiv.App;
 
-internal sealed record WelcomeFolderShortcut(string FullPath, bool IsPinned)
+/// <summary>
+/// One quick-start pill on the welcome page: a short, friendly folder name on the pill, the full
+/// path only in its tooltip.
+/// </summary>
+internal sealed record WelcomeFolderShortcut(string FullPath, bool IsPinned, string DisplayName)
 {
-    public string Name => Path.GetFileName(FullPath) is { Length: > 0 } name ? name : FullPath;
-    public string ParentPath => Path.GetDirectoryName(FullPath) ?? FullPath;
     public Visibility FolderIconVisibility => IsPinned ? Visibility.Collapsed : Visibility.Visible;
     public Visibility PinnedIconVisibility => IsPinned ? Visibility.Visible : Visibility.Collapsed;
 }
@@ -83,6 +85,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _holdTimer;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private int _welcomeShortcutsGeneration;
+    private Microsoft.UI.Composition.DropShadow? _welcomeIconShadow;
 
     // Phase 2 prefetch cache + frame stepper state (UI thread only).
     private AppSettings AppConfig { get; }
@@ -181,6 +184,7 @@ public sealed partial class MainWindow : Window
         SetupWindowChrome();
         ApplyAppearance();
         InitializeDockedTreeLayout();
+        WelcomeIcon.ImageOpened += (_, _) => RefreshWelcomeIconShadowMask();
         WelcomeIcon.Source = SettingsDialog.LoadAppIcon();
         WelcomeIconFallback.Visibility = WelcomeIcon.Source is null ? Visibility.Visible : Visibility.Collapsed;
         if (string.IsNullOrWhiteSpace(initialPath))
@@ -189,6 +193,7 @@ public sealed partial class MainWindow : Window
         }
         RootGrid.Loaded += (_, _) =>
         {
+            AttachWelcomeIconShadow();
             if (IsWelcomeMode)
             {
                 WelcomeOpenImageButton.Focus(FocusState.Programmatic);
@@ -273,6 +278,7 @@ public sealed partial class MainWindow : Window
             _hintTimer.Stop();
             _holdTimer.Stop();
             _welcomeShortcutsGeneration++;
+            DropGlow.Stop();
             StopDockedTreeAnimation();
             _filmstripHideTimer.Stop();
             _undoTimer.Stop();
@@ -446,6 +452,60 @@ public sealed partial class MainWindow : Window
         bool dark = RootGrid.ActualTheme == ElementTheme.Dark;
         WindowChrome.ApplyCaptionButtonColors(AppWindow.TitleBar, dark);
         WindowChrome.SetImmersiveDarkMode(WindowNative.GetWindowHandle(this), dark);
+        ApplyWelcomeTheme(dark);
+    }
+
+    /// <summary>
+    /// Welcome icon halo and shadow: dreamy but never glaring in dark mode, much fainter in light
+    /// mode so the cyan / violet feathering never looks muddy on the bright Mica.
+    /// </summary>
+    private void ApplyWelcomeTheme(bool dark)
+    {
+        WelcomeHalo.Opacity = dark ? 1.0 : 0.42;
+        if (_welcomeIconShadow is not null)
+        {
+            _welcomeIconShadow.Opacity = dark ? 0.50f : 0.20f;
+        }
+    }
+
+    /// <summary>
+    /// Restrained floating depth for the welcome icon: a soft composition drop shadow that follows
+    /// the icon's own alpha (rounded corners included), hosted on a sibling just behind it.
+    /// </summary>
+    private void AttachWelcomeIconShadow()
+    {
+        if (_welcomeIconShadow is not null || WelcomeIcon.Source is null)
+        {
+            return;
+        }
+        try
+        {
+            Microsoft.UI.Composition.Compositor compositor =
+                Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(WelcomeIconShadowHost).Compositor;
+            Microsoft.UI.Composition.DropShadow shadow = compositor.CreateDropShadow();
+            shadow.Mask = WelcomeIcon.GetAlphaMask();
+            shadow.BlurRadius = 32f;
+            shadow.Offset = new System.Numerics.Vector3(0f, 12f, 0f);
+            shadow.Color = Color.FromArgb(0xFF, 0x0A, 0x0E, 0x30);
+            Microsoft.UI.Composition.SpriteVisual visual = compositor.CreateSpriteVisual();
+            visual.Size = new System.Numerics.Vector2((float)WelcomeIcon.Width, (float)WelcomeIcon.Height);
+            visual.Shadow = shadow;
+            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetElementChildVisual(WelcomeIconShadowHost, visual);
+            _welcomeIconShadow = shadow;
+            ApplyWelcomeTheme(RootGrid.ActualTheme != ElementTheme.Light);
+        }
+        catch (Exception)
+        {
+            _welcomeIconShadow = null;  // purely decorative: the icon still shows without it
+        }
+    }
+
+    private void RefreshWelcomeIconShadowMask()
+    {
+        if (_welcomeIconShadow is not null)
+        {
+            _welcomeIconShadow.Mask = WelcomeIcon.GetAlphaMask();  // the decoded pixels are now in
+        }
     }
 
     private void UpdateTitleBarInsets()
@@ -673,6 +733,10 @@ public sealed partial class MainWindow : Window
         List<WelcomeFolderShortcut> shortcuts = await Task.Run(() =>
         {
             const int limit = 4;
+            string desktop = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(
+                Environment.SpecialFolder.DesktopDirectory, Environment.SpecialFolderOption.DoNotVerify));
+            string pictures = Path.TrimEndingDirectorySeparator(Environment.GetFolderPath(
+                Environment.SpecialFolder.MyPictures, Environment.SpecialFolderOption.DoNotVerify));
             var result = new List<WelcomeFolderShortcut>(limit);
             var checkedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (string candidate in candidates)
@@ -685,13 +749,11 @@ public sealed partial class MainWindow : Window
             }
             if (result.Count < 2 && checkedPaths.Count < limit)
             {
-                AddIfAvailable(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures,
-                    Environment.SpecialFolderOption.DoNotVerify));
+                AddIfAvailable(pictures);
             }
             if (result.Count < 2 && checkedPaths.Count < limit)
             {
-                AddIfAvailable(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory,
-                    Environment.SpecialFolderOption.DoNotVerify));
+                AddIfAvailable(desktop);
             }
             return result;
 
@@ -700,8 +762,22 @@ public sealed partial class MainWindow : Window
                 string path = Path.TrimEndingDirectorySeparator(candidate);
                 if (path.Length > 0 && checkedPaths.Add(path) && Directory.Exists(path))
                 {
-                    result.Add(new WelcomeFolderShortcut(path, pinned.Contains(path)));
+                    result.Add(new WelcomeFolderShortcut(path, pinned.Contains(path), DisplayNameOf(path)));
                 }
+            }
+
+            string DisplayNameOf(string path)
+            {
+                // Friendly names for the two system folders (their folder names are often English).
+                if (desktop.Length > 0 && string.Equals(path, desktop, StringComparison.OrdinalIgnoreCase))
+                {
+                    return "桌面";
+                }
+                if (pictures.Length > 0 && string.Equals(path, pictures, StringComparison.OrdinalIgnoreCase))
+                {
+                    return "图片";
+                }
+                return Path.GetFileName(path) is { Length: > 0 } name ? name : path;  // a drive root keeps its full path
             }
         });
         if (IsWelcomeMode && generation == _welcomeShortcutsGeneration)
@@ -2556,7 +2632,10 @@ public sealed partial class MainWindow : Window
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        if (GalleryDragContext.Matches(e.DataView) || !e.DataView.Contains(StandardDataFormats.StorageItems))
+        // Only files / folders from outside the app light the glow. The gallery's own photo drags
+        // (to the docked folder tree) and drags while editing (the drop is ignored) are refused.
+        if (_editing || _editorStarting || GalleryDragContext.Matches(e.DataView) ||
+            !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             SetDropFeedback(false);
             e.AcceptedOperation = DataPackageOperation.None;  // Phase 6: our own drag (only the tree accepts it)
@@ -2568,13 +2647,21 @@ public sealed partial class MainWindow : Window
         SetDropFeedback(true);
     }
 
+    /// <summary>
+    /// Phase 7C: one window-wide drop hint for every page (welcome, gallery, viewer) — the organic
+    /// blue-violet inner glow of <see cref="DropGlowOverlay"/> fades in on DragOver and out on
+    /// DragLeave / Drop; while idle it is collapsed with no per-frame work.
+    /// </summary>
     private void SetDropFeedback(bool active)
     {
-        bool welcomeDrag = active && IsWelcomeMode;
-        WelcomeDropOutline.Opacity = welcomeDrag ? 1 : 0;
-        WelcomeDropHint.Visibility = welcomeDrag ? Visibility.Collapsed : Visibility.Visible;
-        WelcomeDropActiveHint.Visibility = welcomeDrag ? Visibility.Visible : Visibility.Collapsed;
-        DropOverlay.Opacity = active && !welcomeDrag ? 1 : 0;
+        if (active)
+        {
+            DropGlow.Show();
+        }
+        else
+        {
+            DropGlow.Hide();
+        }
     }
 
     private async void OnDrop(object sender, DragEventArgs e)
