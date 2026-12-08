@@ -1,23 +1,119 @@
-# 盯帧 | Yet Another Image Viewer
+<p align="center">
+  <img src="src/Yaiv.App/Assets/app-icon-512.png" width="128" height="128" alt="盯帧 应用图标" />
+</p>
 
-一款专为 **Windows 11** 打造的极速、全格式、真 HDR 看图软件。
+<h1 align="center">盯帧 · Yet Another Image Viewer</h1>
+
+<p align="center">
+  专为 <strong>Windows 11</strong> 打造的极速、全格式、真 HDR 看图与轻量化照片整理工具
+</p>
+
+<p align="center">
+  <a href="https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest">
+    <img src="https://img.shields.io/github/v/release/EnderBull/Yet-Another-Image-Viewer?style=flat-square&color=2B6BFF&label=Release" alt="Latest Release" />
+  </a>
+  <img src="https://img.shields.io/badge/Windows-11%20x64-14BAFA?style=flat-square" alt="Windows 11 x64" />
+  <img src="https://img.shields.io/badge/WinUI%203%20%2B%20C%2B%2B20-Direct3D%2011%20FP16-8B46FF?style=flat-square" alt="WinUI 3 + C++20" />
+  <a href="LICENSE">
+    <img src="https://img.shields.io/badge/License-GPL--3.0-4E5BFF?style=flat-square" alt="GPL-3.0 License" />
+  </a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest"><strong>下载 Windows 11 安装包 (setup.exe)</strong></a>
+  &nbsp;·&nbsp;
+  <a href="#核心特性">核心特性</a>
+  &nbsp;·&nbsp;
+  <a href="#支持格式36-种">支持格式</a>
+  &nbsp;·&nbsp;
+  <a href="#常用快捷键">快捷键</a>
+  &nbsp;·&nbsp;
+  <a href="#从源码构建">从源码构建</a>
+</p>
+
+---
 
 ## 核心特性
 
-- **极致 Win11 原生简洁美学**：基于 WinUI 3 + Mica 融合标题栏，全部辅助控件按需浮现，最大化看图画布占比。
-- **全格式原生支持**：内置开源解码器，开箱即用支持 JPG、PNG、WebP、TIFF、PSD、PSB、SVG、AVIF、HEIC、JXL、JXR、各类相机 RAW、GIF、ICO、FITS（含天文自动拉伸与去拜耳）、BMP 等。
-- **全链路 HDR 与色彩管理**：基于 C++20 + Direct3D 11 / Direct2D FP16 引擎，完整支持 Ultra HDR、Gainmap、HDR JXL/AVIF/HEIC/PNG/JXR，具备全链路 ICC 色彩管理与 SDR 自适应映射。
-- **延时摄影级流畅连切**：RAW 两阶段渐进解码（内嵌预览秒切 + 停留/放大无缝精解），配合常规 1~2GB / 连播按本机物理内存自适应（不设 16GB 死上限、128GB 机器默认可用 64GB、设置可自由调节）与停止连播即时内存释放，按住方向键丝滑回放延时序列。
-- **按需目录树与底部缩略图栏**：目录树默认不加载不影响启动速度；底部悬浮控制栏内置当前目录虚拟化缩略图胶片条。
-- **轻巧二级编辑面板**：裁剪、旋转/翻转/拉直、批注（画笔/箭头/形状/文字/马赛克）、亮度/对比度/饱和度调节，全链路保留 HDR 能力并保护专业原片安全。
+- **Windows 11 原生云母美学**：基于 WinUI 3 + Mica 融合标题栏打造；空启动页与图库共享双栏云母画布，全窗口支持柔和蓝紫起伏内发光拖放提示，独立云母设置窗提供 5 分类卡片与深浅色主题实时切换。
+- **全链路真 HDR 与色彩管理**：底层由 **C++20 + Direct3D 11 / Direct2D FP16 scRGB** 渲染管线驱动，支持 HDR 显示器原生高亮输出、SDR 屏幕自动 Tone Mapping、一键 HDR/SDR 对比预览，以及基于 `lcms2` 与多线程 RGB 矩阵-曲线快速路径的全链路 ICC 色彩管理。
+- **极速预读与物理页即时归还**：内置多线程定向预读引擎与逐帧节奏步进，按住方向键可丝滑回放高像素连拍/延时序列不跳帧；常规浏览低内存驻留，连播突发预算默认按本机物理内存 50% 自适应，松手 0.5 秒后通过 Windows 物理页即时归还机制自动释放内存。
+- **RAW / 超大 PSB / 天文 FITS 专项优化**：
+  - 相机 RAW 采用两阶段渐进解码（内嵌预览毫秒级秒开连切 + 停留/放大后台 `LibRaw` 精解，配合预览引导平滑影调对齐）；
+  - Photoshop `PSD / PSB` 零拷贝内存映射跳过图层区直读合成图，数 GB 级大工程亦可瞬时打开；
+  - 天文 `FITS` 原生支持 Auto-STF 自动拉伸、拜耳去马赛克与原亮度一键切换。
+- **缩略图图库、极速拷卡与批量重命名**：完整原比例不裁切缩略图网格、按格式可折叠分组、RAW+JPG 合并开关、双向非线性的图库↔大图缩放过渡、常驻可折叠目录树与顶部常用目录、后台多任务拷卡进度条、以及变量胶囊两阶段安全批量重命名。
+- **轻巧二级编辑与原片安全保护**：支持裁剪（含横竖构图一键翻转）、旋转/翻转/拉直、画笔/箭头/形状/文字（描边与底色精细调节）/马赛克/模糊、亮度/对比度/饱和度调整、批量调整图像大小与全链路 HDR 保存；RAW、PSD/PSB、FITS、多页/高位深 TIFF 等专业原片严格受保护，绝不静默覆盖。
+- **多窗口 / 单窗口自由切换**：支持默认独立多窗口或即时切换单窗口复用，且全面注册全部 36 种图片后缀至右键「打开方式」与 Windows「默认应用」。
 
-## 文档索引
+---
+
+## 支持格式（36 种）
+
+内置全部静态编译开源解码库（`libjpeg-turbo`、`LibRaw`、`libjxl`、`libavif`、`libheif`、`cfitsio`、`libtiff`、`libpng`、`libwebp`、`lcms2` + WIC / Direct2D），零额外插件开箱即用：
+
+| 类别 | 支持扩展名 |
+| :--- | :--- |
+| **常规与高动态范围图像（15 种）** | `.jpg` `.jpeg` `.jpe` `.jfif` `.png` `.webp` `.bmp` `.dib` `.gif` `.tif` `.tiff` `.ico` `.jxr` `.wdp` `.hdp`（含 Ultra HDR / Gainmap JPEG、动图逐帧播放） |
+| **相机 RAW（10 种）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.raf` `.pef` `.srw` |
+| **矢量与现代编码（6 种）** | `.svg` `.jxl` `.avif` `.heic` `.heif` `.hif` |
+| **天文与设计原稿（5 种）** | `.fit` `.fits` `.fts` `.psd` `.psb` |
+
+---
+
+## 下载与安装
+
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载 `Yaiv-Setup-1.0.0-x64.exe` 直接运行安装：
+
+- 仅支持 **Windows 11 (x64)**（Windows 11 21H2 / Build 22000 及以上）。
+- 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。
+- 安装过程中可自由选择单用户（免管理员）或所有用户安装，并一键注册全部 36 种图片格式的文件关联候选。
+
+---
+
+## 常用快捷键
+
+| 场景 | 快捷键 | 功能 |
+| :--- | :--- | :--- |
+| **看图与浏览** | `←` / `→` | 上一张 / 下一张（长按丝滑连播） |
+| | 滚轮 / 双击 | 以指针为中心缩放 / 适应窗口与 `1:1` 切换 |
+| | `Space` / `,` / `.` | 动图播放暂停 / 上一帧 / 下一帧 |
+| | `Ctrl+B` / `I` / `Ctrl+,` | 展开或收起目录树 / 信息与直方图抽屉 / 设置窗口 |
+| | `Ctrl+O` / `Ctrl+S` | 打开图片 / 另存为 |
+| | `E` | 进入或退出二级编辑面板 |
+| **文件管理与图库** | `Esc` / `Backspace` | 从单图返回缩略图图库 |
+| | `F2` / `Delete` / `Ctrl+Z` | 批量重命名 / 移入回收站（快按两次直删）/ 撤回删除 |
+| | `Ctrl+Shift+C` | 复制当前图片完整路径 |
+| | `Ctrl+滚轮` | 缩略图图库下缩放网格卡片尺寸 |
+
+---
+
+## 从源码构建
+
+### 环境要求
+- Windows 11 (x64)
+- Visual Studio 2022 Build Tools（MSVC 19.44+、CMake、Ninja、Windows 11 SDK `10.0.26100.0`）
+- .NET 10 SDK (`10.0.200+`)
+- Inno Setup 6（仅构建安装包时需要）
+
+### 一键编译与打包
+```powershell
+# 全量编译 C++20 原生引擎、运行全部 26 组 CTest 单元测试并构建 WinUI 3 Release 应用
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Configuration Release
+
+# 构建含 .NET 10 前提包的 Windows 安装器（输出至 .cache\dist\）
+powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
+```
+
+---
+
+## 项目文档
 
 - [项目开发总档.md](项目开发总档.md)
+- [决策文档.md](决策文档.md)
 - [AGENTS.md](AGENTS.md)
 - [CLAUDE.md](CLAUDE.md)
-- [决策文档](决策文档.md)
 
 ## 开源协议
 
-本项目采用 [GNU General Public License v3.0](LICENSE) 开源协议。
+本项目采用 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源协议。
