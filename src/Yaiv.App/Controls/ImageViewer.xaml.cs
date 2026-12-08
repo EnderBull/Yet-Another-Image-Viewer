@@ -116,6 +116,8 @@ public sealed partial class ImageViewer : UserControl
 
     private bool _panning;
     private Point _lastPanPoint;
+    private Point? _lastCanvasPointer;
+    private TouchpadGestureInput? _touchpad;
 
     public ImageViewer()
     {
@@ -123,6 +125,7 @@ public sealed partial class ImageViewer : UserControl
 
         Host.SizeChanged += OnHostSizeChanged;
         Host.PointerWheelChanged += OnPointerWheelChanged;
+        Host.PointerEntered += (_, e) => _lastCanvasPointer = e.GetCurrentPoint(Host).Position;
         Host.PointerPressed += OnPointerPressed;
         Host.PointerMoved += OnPointerMoved;
         Host.PointerReleased += OnPointerReleased;
@@ -138,11 +141,15 @@ public sealed partial class ImageViewer : UserControl
             {
                 XamlRoot.Changed += OnXamlRootChanged;
             }
+            _touchpad ??= TouchpadGestureInput.TryCreate(Host, ApplyTouchpadDelta);
             EnsureRenderer();  // warm up D3D11 + shaders off the UI thread
         };
         Unloaded += (_, _) =>
         {
             _unloaded = true;
+            _touchpad?.Dispose();
+            _touchpad = null;
+            _lastCanvasPointer = null;
             StopAnimation();
             if (XamlRoot is not null)
             {
@@ -715,6 +722,34 @@ public sealed partial class ImageViewer : UserControl
         double r = RasterScale;
         NativeMethods.ViewportPan(ref _viewport, dx * r, dy * r);
         ApplyView();
+    }
+
+    private void ApplyTouchpadDelta(double scaleFactor, double dx, double dy)
+    {
+        if (!_hasImage || _unloaded)
+        {
+            return;
+        }
+
+        StopAnimation();
+        double r = RasterScale;
+        NativeViewport next = _viewport;
+        if (scaleFactor != 1)
+        {
+            double x = Math.Clamp(_lastCanvasPointer?.X ?? Host.ActualWidth / 2, 0, Host.ActualWidth);
+            double y = Math.Clamp(_lastCanvasPointer?.Y ?? Host.ActualHeight / 2, 0, Host.ActualHeight);
+            NativeMethods.ViewportZoomTo(ref next, next.Scale * scaleFactor, x * r, y * r);
+        }
+        if (dx != 0 || dy != 0)
+        {
+            NativeMethods.ViewportPan(ref next, dx * r, dy * r);
+        }
+        _targetScale = next.Scale;
+        if (next.Scale != _viewport.Scale || next.OffsetX != _viewport.OffsetX || next.OffsetY != _viewport.OffsetY)
+        {
+            _viewport = next;
+            ApplyView();
+        }
     }
 
     private void BeginTransitionTo(NativeViewport target)
@@ -1384,11 +1419,12 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
+        Point position = e.GetCurrentPoint(Host).Position;
+        _lastCanvasPointer = position;
         if (!_panning)
         {
             return;
         }
-        Point position = e.GetCurrentPoint(Host).Position;
         double r = RasterScale;
         NativeMethods.ViewportPan(ref _viewport, (position.X - _lastPanPoint.X) * r, (position.Y - _lastPanPoint.Y) * r);
         _lastPanPoint = position;
