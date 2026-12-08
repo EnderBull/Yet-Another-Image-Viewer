@@ -176,8 +176,22 @@ bool IsKnownResourceSig(const std::uint8_t* sig) noexcept {
            std::memcmp(sig, "PHUT", 4) == 0 || std::memcmp(sig, "DCSR", 4) == 0;
 }
 
-void ApplyResource(std::uint16_t id, const std::uint8_t* body, std::uint32_t size, PsdInfo& info) {
-    if (id == 0x040F && size > 0 && info.icc.empty()) {
+constexpr std::uint16_t kRgbThumbnail = 1036;
+constexpr std::uint16_t kBgrThumbnail = 1033;
+constexpr std::uint32_t kThumbnailHeaderSize = 28;
+
+bool IsThumbnail(std::uint16_t id) noexcept {
+    return id == kRgbThumbnail || id == kBgrThumbnail;
+}
+
+void ApplyResource(std::uint16_t id, const std::uint8_t* body, std::uint32_t size,
+                   std::uint64_t offset, PsdInfo& info) {
+    if (IsThumbnail(id) && size > kThumbnailHeaderSize && ReadBe32(body) == 1) {
+        const auto jpegBytes = ReadBe32(body + 20);
+        if (jpegBytes > 0 && jpegBytes <= size - kThumbnailHeaderSize) {
+            info.thumbnails[id == kRgbThumbnail ? 0 : 1] = {offset + kThumbnailHeaderSize, jpegBytes};
+        }
+    } else if (id == 0x040F && size > 0 && info.icc.empty()) {
         info.icc.assign(body, body + size);
     } else if (id == 0x0422 && size >= 8 && info.orientation == 0) {
         info.orientation = ParseTiffOrientation(body, size);
@@ -188,7 +202,7 @@ void ApplyResource(std::uint16_t id, const std::uint8_t* body, std::uint32_t siz
     }
 }
 
-void ParseResourcesBuffer(std::span<const std::uint8_t> buf, PsdInfo& info) {
+void ParseResourcesBuffer(std::span<const std::uint8_t> buf, std::uint64_t offset, PsdInfo& info) {
     std::size_t pos = 0;
     const std::size_t end = buf.size();
     for (int guard = 0; guard < 65536 && pos + 12 <= end; ++guard) {
@@ -209,7 +223,7 @@ void ParseResourcesBuffer(std::span<const std::uint8_t> buf, PsdInfo& info) {
         if (size > end - pos) {
             break;
         }
-        ApplyResource(id, buf.data() + pos, size, info);
+        ApplyResource(id, buf.data() + pos, size, offset + pos, info);
         const std::size_t padded = static_cast<std::size_t>(size) + (size & 1u);
         pos += std::min(padded, end - pos);
     }
@@ -231,15 +245,18 @@ void ParseResourcesStream(StreamReader& r, std::uint64_t resEnd, PsdInfo& info) 
         }
         const bool wanted = (id == 0x040F && size > 0 && info.icc.empty()) ||
                             (id == 0x0422 && size >= 8 && info.orientation == 0) ||
-                            (id == 0x0417 && size >= 2) || (id == 0x0421 && size >= 5);
+                            (id == 0x0417 && size >= 2) || (id == 0x0421 && size >= 5) ||
+                            (IsThumbnail(id) && size > kThumbnailHeaderSize);
         const std::uint64_t padded = static_cast<std::uint64_t>(size) + (size & 1u);
         const std::uint64_t nextPos = r.Pos() + std::min<std::uint64_t>(padded, resEnd - r.Pos());
-        if (wanted && size <= (16u << 20)) {
-            scratch.resize(size);
-            if (!r.ReadBytes(scratch.data(), size)) {
+        const auto readSize = IsThumbnail(id) ? kThumbnailHeaderSize : size;
+        if (wanted && readSize <= (16u << 20)) {
+            const auto offset = r.Pos();
+            scratch.resize(readSize);
+            if (!r.ReadBytes(scratch.data(), readSize)) {
                 break;
             }
-            ApplyResource(id, scratch.data(), size, info);
+            ApplyResource(id, scratch.data(), size, offset, info);
         }
         if (!r.Seek(nextPos)) {
             break;
@@ -306,7 +323,7 @@ PsdStatus ParseSections(IByteSource& src, PsdInfo& info, std::uint64_t& imageDat
                 message = "PSD: truncated image resources";
                 return PsdStatus::Corrupt;
             }
-            ParseResourcesBuffer(resBuf, info);
+            ParseResourcesBuffer(resBuf, resEnd - resLen, info);
         } else {
             ParseResourcesStream(r, resEnd, info);
         }
@@ -368,6 +385,10 @@ PsdStatus ParseSections(IByteSource& src, PsdInfo& info, std::uint64_t& imageDat
     }
     r.Seek(layerMaskEnd);
     imageData = r.Pos();
+    if (!info.hasRealMergedData || info.colorMode == PsdColorMode::Multichannel || r.Remaining() == 0) {
+        message = "PSD: no displayable composite";
+        return PsdStatus::NoComposite;
+    }
     if (r.Remaining() < 2) {
         message = "PSD: missing image data";
         return PsdStatus::Corrupt;
@@ -649,7 +670,8 @@ std::optional<PsdInfo> ParsePsdInfo(IByteSource& source) {
     PsdInfo info;
     std::uint64_t imageData = 0;
     std::string message;
-    if (ParseSections(source, info, imageData, message) != PsdStatus::Ok) {
+    const auto status = ParseSections(source, info, imageData, message);
+    if (status != PsdStatus::Ok && status != PsdStatus::NoComposite) {
         return std::nullopt;
     }
     return info;
@@ -1108,9 +1130,6 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
         default: img.model = ColorModel::Gray; break;
     }
     img.status = PsdStatus::Ok;
-    if (!info.hasRealMergedData) {
-        img.message = "PSD: saved without \"Maximize compatibility\" (composite may be blank)";
-    }
     return img;
 }
 

@@ -82,6 +82,7 @@ enum class DecodeStatus : std::int32_t {
     Cancelled = 4,
     OutOfMemory = 5,
     Failed = 6,
+    NoComposite = 7,  // Photoshop document without a usable composite or preview
 };
 
 enum ImageFlags : std::uint32_t {
@@ -101,6 +102,7 @@ enum ImageFlags : std::uint32_t {
     kImageFlagFits = 1u << 8,          // astronomical FITS (Auto-STF / linear toggle: DecodeRequest::fitsLinear)
     // Phase 6
     kImageFlagThumbCache = 1u << 9,    // thumbnail served by the on-disk thumbnail cache
+    kImageFlagDocumentPreview = 1u << 10,  // Photoshop document's saved preview only
 };
 
 struct DecodedImage {

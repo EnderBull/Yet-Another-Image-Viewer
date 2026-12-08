@@ -17,10 +17,12 @@
 #endif
 
 #include "codecs/codec_common.h"
+#include "codecs/jpeg_decoder.h"
 #include "color/icc_transform.h"
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/frame_buffer.h"
 #include "yaiv/core/image_probe.h"
+#include "yaiv/core/jpeg_metadata.h"
 #include "yaiv/core/psd_decoder.h"
 #include "yaiv/core/utf8.h"
 
@@ -113,16 +115,73 @@ private:
 
 #endif  // _WIN32
 
-}  // namespace
-
-std::vector<std::string> PsdNativeDecoder::Extensions() const {
-    return core::ExtensionFilter::PhotoshopDefaults().Extensions();
+DecodeResult DecodeStoredPreview(core::IByteSource& source, const core::PsdInfo& info,
+                                 const core::DecodeRequest& request) {
+#if defined(YAIV_HAVE_TURBOJPEG)
+    constexpr std::uint32_t maxJpegBytes = 16u << 20;
+    constexpr std::uint32_t maxEdge = 4096;
+    for (std::size_t i = 0; i < info.thumbnails.size(); ++i) {
+        if (request.cancel.IsCancelled()) {
+            return Fail(DecodeStatus::Cancelled, "cancelled");
+        }
+        const auto& thumbnail = info.thumbnails[i];
+        if (thumbnail.length == 0 || thumbnail.length > maxJpegBytes) {
+            continue;
+        }
+        std::vector<std::uint8_t> jpeg(thumbnail.length);
+        if (!source.Read(thumbnail.offset, jpeg.data(), jpeg.size())) {
+            continue;
+        }
+        const auto metadata = core::ParseJpegMetadata(jpeg.data(), jpeg.size());
+        if (!metadata.valid || metadata.width > maxEdge || metadata.height > maxEdge) {
+            continue;
+        }
+        auto previewRequest = request;
+        previewRequest.format = core::PixelFormat::Bgra8Premultiplied;
+        previewRequest.allowHdrPromotion = false;
+        auto result = DecodeJpegMemory(jpeg.data(), jpeg.size(), previewRequest, 1);
+        if (result.status == DecodeStatus::Cancelled || result.status == DecodeStatus::OutOfMemory) {
+            return result;
+        }
+        if (result.status != DecodeStatus::Ok) {
+            continue;
+        }
+        auto& image = result.image;
+        if (i == 1) {
+            // Photoshop 4.0 wrote legacy thumbnails with red and blue exchanged.
+            auto* pixels = image.frame.Data();
+            for (std::size_t offset = 0; offset < image.frame.SizeBytes(); offset += 4) {
+                std::swap(pixels[offset], pixels[offset + 2]);
+            }
+        }
+        image.formatName = info.version == 2 ? "PSB" : "PSD";
+        image.flags |= core::kImageFlagDocumentPreview;
+        if (!ApplyFormatPolicy(image, request)) {
+            return Fail(DecodeStatus::OutOfMemory, "PSD: cannot convert stored preview");
+        }
+        return result;
+    }
+#else
+    (void)source;
+    (void)info;
+    (void)request;
+#endif
+    return Fail(DecodeStatus::NoComposite, "PSD: no usable composite or embedded preview");
 }
 
-DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
-    if (request.cancel.IsCancelled()) {
-        return Fail(DecodeStatus::Cancelled, "cancelled");
+DecodeResult DecodeDocument(core::IByteSource& source, const core::DecodeRequest& request) {
+    std::uint8_t magic[6];
+    if (source.Size() < sizeof(magic)) {
+        return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
     }
+    if (!source.Read(0, magic, sizeof(magic))) {
+        return Fail(DecodeStatus::Failed, "PSD: I/O error reading file");
+    }
+    const auto container = core::SniffImageContainer(magic, sizeof(magic));
+    if (container != core::ImageContainer::Psd && container != core::ImageContainer::Psb) {
+        return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
+    }
+
     core::PsdDecodeOptions options;
     options.cancel = request.cancel;
     options.applyExifOrientation = request.applyExifOrientation;
@@ -132,45 +191,13 @@ DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::Dec
         options.targetBoxHeight = request.maxHeight;
     }
 
-    core::PsdImage psd;
-    bool decodedFromMap = false;
-#if defined(_WIN32) && defined(_MSC_VER)
-    {
-        MappedFileByteSource mapped(utf8Path);
-        if (mapped.NotFound()) {
-            return Fail(DecodeStatus::NotFound, "PSD: cannot read file");
+    auto psd = core::DecodePsd(source, options);
+    if (psd.status == core::PsdStatus::NoComposite || psd.status == core::PsdStatus::Unsupported ||
+        psd.status == core::PsdStatus::Corrupt) {
+        auto preview = DecodeStoredPreview(source, psd.info, request);
+        if (preview.status != DecodeStatus::NoComposite || psd.status != core::PsdStatus::Corrupt) {
+            return preview;
         }
-        if (mapped.IsMapped()) {
-            std::uint8_t magic[6];
-            if (mapped.Size() < sizeof(magic)) {
-                return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
-            }
-            if (!mapped.Read(0, magic, sizeof(magic))) {
-                return Fail(DecodeStatus::Failed, "PSD: I/O error reading mapped file");
-            }
-            const core::ImageContainer container = core::SniffImageContainer(magic, sizeof(magic));
-            if (container != core::ImageContainer::Psd && container != core::ImageContainer::Psb) {
-                return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
-            }
-            psd = core::DecodePsd(mapped, options);
-            decodedFromMap = true;
-        }
-    }
-#endif
-    if (!decodedFromMap) {
-        core::FileByteSource source(utf8Path);
-        if (!source.IsOpen()) {
-            return Fail(source.Exists() ? DecodeStatus::Failed : DecodeStatus::NotFound, "PSD: cannot read file");
-        }
-        std::uint8_t magic[6];
-        if (source.Size() < sizeof(magic) || !source.Read(0, magic, sizeof(magic))) {
-            return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
-        }
-        const core::ImageContainer container = core::SniffImageContainer(magic, sizeof(magic));
-        if (container != core::ImageContainer::Psd && container != core::ImageContainer::Psb) {
-            return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
-        }
-        psd = core::DecodePsd(source, options);
     }
     switch (psd.status) {
         case core::PsdStatus::Ok: break;
@@ -215,6 +242,32 @@ DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::Dec
     r.image = std::move(image);
     r.message = psd.message;
     return r;
+}
+
+}  // namespace
+
+std::vector<std::string> PsdNativeDecoder::Extensions() const {
+    return core::ExtensionFilter::PhotoshopDefaults().Extensions();
+}
+
+DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
+    if (request.cancel.IsCancelled()) {
+        return Fail(DecodeStatus::Cancelled, "cancelled");
+    }
+#if defined(_WIN32) && defined(_MSC_VER)
+    MappedFileByteSource mapped(utf8Path);
+    if (mapped.NotFound()) {
+        return Fail(DecodeStatus::NotFound, "PSD: cannot read file");
+    }
+    if (mapped.IsMapped()) {
+        return DecodeDocument(mapped, request);
+    }
+#endif
+    core::FileByteSource source(utf8Path);
+    if (!source.IsOpen()) {
+        return Fail(source.Exists() ? DecodeStatus::Failed : DecodeStatus::NotFound, "PSD: cannot read file");
+    }
+    return DecodeDocument(source, request);
 }
 
 }  // namespace yaiv::native::codecs

@@ -147,9 +147,7 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
     if (Parse(*decoder, file) != AVIF_RESULT_OK || decoder->imageCount < 2) {
         return {DecodeStatus::Unsupported, {}, {}};
     }
-    // Retain true HDR still rendering until the animation compositor supports FP16.
     core::DecodeRequest frameRequest;
-    frameRequest.allowHdrPromotion = false;
     frameRequest.cancel = request.cancel;
     core::AnimationData animation;
     animation.formatName = "AVIF";
@@ -164,10 +162,15 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
             return {DecodeStatus::Corrupt, {}, "AVIF: missing animation frame"};
         }
         const avifImage* img = decoder->image;
-        if (IsHdrTransfer(core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics)))) {
-            return {DecodeStatus::Unsupported, {}, "AVIF: HDR animation requires an HDR compositor"};
+        const bool hdr = IsHdrTransfer(core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics)));
+        if (i == 0) {
+            animation.hdr = hdr;
+            frameRequest.allowHdrPromotion = hdr;
+        } else if (animation.hdr != hdr) {
+            return {DecodeStatus::Unsupported, {}, "AVIF: animation changes dynamic range between frames"};
         }
-        if (img->height == 0 || img->width > remaining / 4u / img->height) {
+        const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
+        if (img->height == 0 || img->width > remaining / core::BytesPerPixel(format) / img->height) {
             return {DecodeStatus::OutOfMemory, {}, "AVIF: animation exceeds the frame memory limit"};
         }
         DecodeResult decoded = DecodeFrame(img, frameRequest);
@@ -175,6 +178,9 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
             return {decoded.status, {}, std::move(decoded.message)};
         }
         core::FrameBuffer& pixels = decoded.image.frame;
+        if (pixels.Format() != format || pixels.SizeBytes() > remaining) {
+            return {DecodeStatus::Corrupt, {}, "AVIF: unexpected animation frame format"};
+        }
         if (i == 0) {
             animation.canvasWidth = pixels.Width();
             animation.canvasHeight = pixels.Height();
@@ -183,6 +189,7 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
             return {DecodeStatus::Corrupt, {}, "AVIF: animation frame dimensions changed"};
         }
         animation.hasAlpha |= (decoded.image.flags & core::kImageFlagHasAlpha) != 0;
+        animation.contentPeakNits = std::max(animation.contentPeakNits, decoded.image.contentPeakNits);
         remaining -= pixels.SizeBytes();
         const double seconds = decoder->imageTiming.duration;
         const auto delay = std::isfinite(seconds) && seconds > 0

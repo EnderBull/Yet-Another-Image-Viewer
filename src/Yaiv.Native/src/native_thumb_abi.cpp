@@ -6,14 +6,17 @@
 #include "yaiv_native.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 #include "abi_types.h"
@@ -26,6 +29,7 @@
 
 #if defined(_WIN32)
 #  include <windows.h>
+#  include <winioctl.h>
 #endif
 
 #if defined(YAIV_HAVE_TURBOJPEG)
@@ -74,6 +78,30 @@ std::string DefaultCacheDirectory() {
 #endif
 }
 
+#if defined(_WIN32)
+bool IsExternalVolume(const std::wstring& volume) noexcept {
+    // Zero desired access: query the device without opening its files or requesting writes.
+    const HANDLE handle = ::CreateFileW(volume.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                        nullptr, OPEN_EXISTING, 0, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) {
+        return true;
+    }
+    STORAGE_PROPERTY_QUERY query{StorageDeviceProperty, PropertyStandardQuery, {0}};
+    alignas(STORAGE_DEVICE_DESCRIPTOR) std::array<std::byte, 4096> buffer{};
+    DWORD written = 0;
+    const BOOL ok = ::DeviceIoControl(handle, IOCTL_STORAGE_QUERY_PROPERTY, &query, sizeof(query),
+                                      buffer.data(), static_cast<DWORD>(buffer.size()), &written, nullptr);
+    ::CloseHandle(handle);
+    if (!ok || written < offsetof(STORAGE_DEVICE_DESCRIPTOR, RawDeviceProperties)) {
+        return true;
+    }
+    STORAGE_DEVICE_DESCRIPTOR descriptor{};
+    std::memcpy(&descriptor, buffer.data(), std::min<std::size_t>(written, sizeof(descriptor)));
+    return descriptor.RemovableMedia || descriptor.BusType == BusTypeUsb || descriptor.BusType == BusTypeSd ||
+           descriptor.BusType == BusTypeMmc || descriptor.BusType == BusTypeUnknown;
+}
+#endif
+
 bool IsRemovable(std::string_view utf8Path) {
 #if defined(_WIN32)
     try {
@@ -82,7 +110,32 @@ bool IsRemovable(std::string_view utf8Path) {
         if (!::GetVolumePathNameW(wide.c_str(), root.data(), static_cast<DWORD>(root.size()))) {
             return true;  // unknown volume: never cache on disk
         }
-        return ::GetDriveTypeW(root.data()) != DRIVE_FIXED;
+        if (::GetDriveTypeW(root.data()) != DRIVE_FIXED) {
+            return true;
+        }
+        wchar_t volumeName[64]{};
+        if (!::GetVolumeNameForVolumeMountPointW(root.data(), volumeName, static_cast<DWORD>(std::size(volumeName)))) {
+            return true;
+        }
+        std::wstring volume(volumeName);
+        volume.pop_back();  // open the volume itself rather than its root directory
+        // Thumbnail workers share a short-lived result per volume. Using the
+        // volume GUID keeps a newly inserted drive from inheriting a drive letter's result.
+        struct VolumeCheck { ULONGLONG expires; bool removable; };
+        static std::mutex mutex;
+        static std::unordered_map<std::wstring, VolumeCheck> checked;
+        const auto now = ::GetTickCount64();
+        std::lock_guard lock(mutex);
+        const auto previous = checked.find(volume);
+        if (previous != checked.end() && now < previous->second.expires) {
+            return previous->second.removable;
+        }
+        const bool removable = IsExternalVolume(volume);
+        if (checked.size() >= 32) {
+            checked.clear();
+        }
+        checked.insert_or_assign(volume, VolumeCheck{now + 2000, removable});
+        return removable;
     } catch (...) {
         return true;
     }
@@ -90,6 +143,11 @@ bool IsRemovable(std::string_view utf8Path) {
     (void)utf8Path;
     return false;
 #endif
+}
+
+bool HasLocalCacheLocation() {
+    const auto path = Cache().Config().cacheDir;
+    return !path.empty() && !IsRemovable(path);
 }
 
 std::shared_ptr<const core::DecodedImage> FromBlob(const std::vector<std::uint8_t>& blob) {
@@ -243,6 +301,7 @@ yaiv_status YAIV_CALL yaiv_thumb_cache_stats(uint64_t* outBytes, uint32_t* outEn
     if (outBytes != nullptr) *outBytes = 0;
     if (outEntries != nullptr) *outEntries = 0;
     try {
+        if (!HasLocalCacheLocation()) return YAIV_OK;
         const core::ThumbCacheStats stats = Cache().QueryStats();
         if (outBytes != nullptr) *outBytes = stats.totalBytes;
         if (outEntries != nullptr) *outEntries = stats.entryCount;
@@ -256,6 +315,7 @@ yaiv_status YAIV_CALL yaiv_thumb_cache_stats(uint64_t* outBytes, uint32_t* outEn
 
 yaiv_status YAIV_CALL yaiv_thumb_cache_clear(void) {
     try {
+        if (!HasLocalCacheLocation()) return YAIV_E_UNSUPPORTED;
         return Cache().ClearAll() ? YAIV_OK : YAIV_E_IO;
     } catch (...) {
         return YAIV_E_FAILED;
@@ -264,6 +324,7 @@ yaiv_status YAIV_CALL yaiv_thumb_cache_clear(void) {
 
 yaiv_status YAIV_CALL yaiv_thumb_cache_prune(void) {
     try {
+        if (!HasLocalCacheLocation()) return YAIV_E_UNSUPPORTED;
         Cache().Prune();
         return YAIV_OK;
     } catch (...) {
@@ -298,7 +359,7 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
         }
 
         const core::ThumbCacheKey key{utf8Path, static_cast<std::uint64_t>(size), core::FileTimeToUnixNs(mtime), edge};
-        const bool disk = useDiskCache != 0 && Cache().Enabled() && !IsRemovable(utf8Path);
+        const bool disk = useDiskCache != 0 && Cache().Enabled() && !IsRemovable(utf8Path) && HasLocalCacheLocation();
         if (disk) {
             if (const auto blob = Cache().Get(key)) {
                 if (auto cached = FromBlob(*blob)) {
@@ -336,7 +397,7 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
             image.flags &= ~static_cast<std::uint32_t>(core::kImageFlagHdr);
             image.contentPeakNits = 0.0f;
         }
-        if (disk && !cancel.IsCancelled()) {
+        if (disk && !cancel.IsCancelled() && HasLocalCacheLocation()) {
             const std::vector<std::uint8_t> blob = ToBlob(image);
             if (!blob.empty()) {
                 Cache().Put(key, blob);  // best effort: a failed write is just a future miss

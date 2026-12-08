@@ -23,6 +23,7 @@ internal static class NativeStatus
     public const int ProtectedSource = 13;
     /// <summary>Phase 5: export destination exists and overwriting was not allowed.</summary>
     public const int FileExists = 14;
+    public const int NoComposite = 15;
 }
 
 internal enum NavCommand : int
@@ -70,6 +71,7 @@ internal enum NativeImageFlags : uint
     Fits = 1u << 8,
     /// <summary>Phase 6: thumbnail served by the on-disk thumbnail cache.</summary>
     ThumbCache = 1u << 9,
+    DocumentPreview = 1u << 10,
 }
 
 [Flags]

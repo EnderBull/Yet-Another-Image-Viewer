@@ -87,7 +87,8 @@ enum {
     YAIV_E_DEVICE_LOST = 12, /* renderer: GPU device lost and could not be recreated */
     /* Phase 5 */
     YAIV_E_PROTECTED_SOURCE = 13, /* export: would overwrite a read-only professional source (RAW, PSD, ...) */
-    YAIV_E_FILE_EXISTS = 14       /* export: destination exists and allow_overwrite is 0 */
+    YAIV_E_FILE_EXISTS = 14,      /* export: destination exists and allow_overwrite is 0 */
+    YAIV_E_NO_COMPOSITE = 15      /* Photoshop document has no displayable composite or preview */
 };
 
 YAIV_API uint32_t YAIV_CALL yaiv_native_abi_version(void);
@@ -214,7 +215,8 @@ enum {
     /* Phase 3B */
     YAIV_IMAGE_FITS = 1u << 8,           /* astronomical FITS: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
     /* Phase 6 */
-    YAIV_IMAGE_THUMB_CACHE = 1u << 9     /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
+    YAIV_IMAGE_THUMB_CACHE = 1u << 9,    /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
+    YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10  /* Photoshop document's saved preview only */
 };
 
 /* yaiv_decode_options.decode_flags (v3) */

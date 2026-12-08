@@ -313,11 +313,14 @@ core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Pat
         return {file.status, {}, "PNG: cannot read file"};
     }
     const auto header = core::ParsePngHeader(file.bytes.data(), file.bytes.size());
-    if (!header || header->animationFrames < 2 || (header->cicp && core::IsHdrCicp(*header->cicp))) {
+    if (!header || header->animationFrames < 2) {
         return {DecodeStatus::Unsupported, {}, {}};
     }
+    const bool hdr = header->cicp && core::IsHdrCicp(*header->cicp);
+    const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
+    const auto bpp = core::BytesPerPixel(format);
     if (header->width > PNG_UINT_31_MAX || header->height > PNG_UINT_31_MAX ||
-        header->width > request.maxRawBytes / 4u / header->height) {
+        header->width > request.maxRawBytes / bpp / header->height) {
         return {DecodeStatus::OutOfMemory, {}, "APNG: canvas exceeds the memory limit"};
     }
 
@@ -338,9 +341,10 @@ core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Pat
     animation.canvasWidth = header->width;
     animation.canvasHeight = header->height;
     animation.formatName = "APNG";
+    animation.hdr = hdr;
     ApngFrame frame;
     core::DecodeRequest frameRequest;
-    frameRequest.allowHdrPromotion = false;
+    frameRequest.allowHdrPromotion = hdr;
     frameRequest.cancel = request.cancel;
 
     auto finishFrame = [&]() -> DecodeStatus {
@@ -355,6 +359,10 @@ core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Pat
         if (decoded.status != DecodeStatus::Ok) {
             return decoded.status;
         }
+        if (decoded.image.frame.Format() != format) {
+            return DecodeStatus::Corrupt;
+        }
+        animation.contentPeakNits = std::max(animation.contentPeakNits, decoded.image.contentPeakNits);
         frame.output.pixels = std::move(decoded.image.frame);
         animation.frames.push_back(std::move(frame.output));
         return DecodeStatus::Ok;
@@ -409,10 +417,10 @@ core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Pat
             if (frame.usesIdat && (frame.width != header->width || frame.height != header->height)) {
                 break;
             }
-            if (frame.width > remaining / 4u / frame.height) {
+            if (frame.width > remaining / bpp / frame.height) {
                 return {DecodeStatus::OutOfMemory, {}, "APNG: animation exceeds the frame memory limit"};
             }
-            remaining -= 4ull * frame.width * frame.height;
+            remaining -= static_cast<std::uint64_t>(bpp) * frame.width * frame.height;
             frame.png.assign(bytes.begin(), bytes.begin() + signatureSize);
             png_save_uint_32(ihdr.data(), frame.width);
             png_save_uint_32(ihdr.data() + 4, frame.height);

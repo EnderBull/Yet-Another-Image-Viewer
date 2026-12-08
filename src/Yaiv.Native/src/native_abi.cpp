@@ -76,6 +76,7 @@ yaiv_status FromDecodeStatus(core::DecodeStatus s) noexcept {
         case core::DecodeStatus::Cancelled: return YAIV_E_CANCELLED;
         case core::DecodeStatus::OutOfMemory: return YAIV_E_OUT_OF_MEMORY;
         case core::DecodeStatus::Failed: return YAIV_E_FAILED;
+        case core::DecodeStatus::NoComposite: return YAIV_E_NO_COMPOSITE;
     }
     return YAIV_E_FAILED;
 }
@@ -205,6 +206,7 @@ const char* YAIV_CALL yaiv_status_message(yaiv_status status) {
         case YAIV_E_DEVICE_LOST: return "graphics device lost";
         case YAIV_E_PROTECTED_SOURCE: return "the original is a protected source format (export only)";
         case YAIV_E_FILE_EXISTS: return "destination already exists";
+        case YAIV_E_NO_COMPOSITE: return "no displayable Photoshop composite or preview";
         default: return "failed";
     }
 }

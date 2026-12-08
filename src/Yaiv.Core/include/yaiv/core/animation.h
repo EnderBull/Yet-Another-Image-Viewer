@@ -31,7 +31,7 @@ enum class BlendMode : std::uint8_t {
 };
 
 struct AnimationFrame {
-    FrameBuffer pixels;  // BGRA8 premultiplied, the frame's own rectangle
+    FrameBuffer pixels;  // premultiplied, the frame's own rectangle
     std::int32_t left = 0;
     std::int32_t top = 0;
     std::uint32_t delayMs = 0;  // as stored in the file (clamped by the player)
@@ -45,6 +45,8 @@ struct AnimationData {
     // Total number of plays: 0 = loop forever, 1 = play once, n = n times.
     std::uint32_t totalPlays = 0;
     bool hasAlpha = true;
+    bool hdr = false;
+    float contentPeakNits = 0.0f;
     std::string formatName;
     std::vector<AnimationFrame> frames;
 
@@ -69,8 +71,8 @@ public:
     bool Valid() const noexcept { return canvas_.Valid(); }
     std::size_t FrameCount() const noexcept { return data_->frames.size(); }
 
-    // Composes frame `index` (0-based) and returns the canvas (BGRA8
-    // premultiplied, canvas size). The pointer stays valid until the next call.
+    // Composes frame `index` (0-based) and returns the premultiplied canvas
+    // in the frames' pixel format. The pointer stays valid until the next call.
     // nullptr when the index is out of range or allocation failed.
     const FrameBuffer* Compose(std::size_t index);
 

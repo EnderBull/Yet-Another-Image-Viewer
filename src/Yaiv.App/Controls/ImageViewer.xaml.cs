@@ -393,11 +393,14 @@ public sealed partial class ImageViewer : UserControl
         }
         _previewPixelWidth = frame.Info.Width;
         _hasAlpha = frame.HasAlpha;
+        _hdrContent = frame.IsHdr;
+        _contentPeakNits = frame.Info.ContentPeakNits;
         if (_detailTexture is not null && !_detailIsVector)
         {
             ClearDetailLayer();  // a static full-resolution frame must not cover the animation
         }
         SetBaseImage(frame);
+        UpdateSource();
         RequestRender();
     }
 

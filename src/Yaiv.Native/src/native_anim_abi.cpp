@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// yaiv_anim_* (ABI v3): animated GIF / WebP playback. Platform neutral — the
+// yaiv_anim_* (ABI v3): animated GIF, WebP, APNG and AVIF playback. The
 // frames come from the registered decoders (WIC on Windows, fakes in tests),
 // compositing and timing are Yaiv.Core (GifCompositor / AnimationPlayer).
 #include <cstddef>
@@ -221,6 +221,10 @@ yaiv_status YAIV_CALL yaiv_anim_render_frame(yaiv_anim* anim, yaiv_image** outIm
         image.sourceHeight = canvas->Height();
         image.frameCount = static_cast<std::uint32_t>(anim->data->frames.size());
         image.flags = yaiv::core::kImageFlagAnimated | (anim->data->hasAlpha ? yaiv::core::kImageFlagHasAlpha : 0u);
+        if (anim->data->hdr) {
+            image.flags |= yaiv::core::kImageFlagHdr | yaiv::core::kImageFlagHighBitDepth;
+            image.contentPeakNits = anim->data->contentPeakNits;
+        }
         image.formatName = anim->data->formatName;
         *outImage = new yaiv_image{std::make_shared<const yaiv::core::DecodedImage>(std::move(image))};
         return YAIV_OK;

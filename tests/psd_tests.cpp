@@ -411,7 +411,7 @@ TEST_CASE("PSD: ICC, EXIF orientation and version info resources") {
     s.resources.push_back({std::uint16_t{0x0421}, Bytes{0, 0, 0, 1, 0, 0, 0}});  // hasRealMergedData = 0
     s.planes = {Fill(4, 1), Fill(4, 2), Fill(4, 3)};
     const PsdImage img = DecodePsd(BuildPsd(s));
-    REQUIRE(img.status == PsdStatus::Ok);
+    REQUIRE(img.status == PsdStatus::NoComposite);
     CHECK(img.info.icc == icc);
     CHECK_EQ(img.info.orientation, 6);
     CHECK(!img.info.hasRealMergedData);
@@ -453,7 +453,7 @@ TEST_CASE("PSD: rejects malformed, unsupported and oversized documents") {
 
     PsdSpec multi = s;
     multi.mode = 7;
-    CHECK(DecodePsd(BuildPsd(multi)).status == PsdStatus::Unsupported);
+    CHECK(DecodePsd(BuildPsd(multi)).status == PsdStatus::NoComposite);
 
     Bytes truncated(ok.begin(), ok.end() - 3);
     CHECK(DecodePsd(truncated).status == PsdStatus::Corrupt);

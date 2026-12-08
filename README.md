@@ -40,7 +40,7 @@
 - **极速预读与物理页即时归还**：内置多线程定向预读引擎与逐帧节奏步进，按住方向键可丝滑回放高像素连拍/延时序列不跳帧；常规浏览低内存驻留，连播突发预算默认按本机物理内存 50% 自适应，松手 0.5 秒后通过 Windows 物理页即时归还机制自动释放内存。
 - **RAW / 超大 PSB / 天文 FITS 专项优化**：
   - 相机 RAW 采用两阶段渐进解码（内嵌预览毫秒级秒开连切 + 停留/放大后台 `LibRaw` 精解，配合预览引导平滑影调对齐）；
-  - Photoshop `PSD / PSB` 直接读取文件中保存的合成图，支持原始像素、PackBits、ZIP 和带预测的 ZIP 压缩；
+  - Photoshop `PSD / PSB` 直接读取文件中保存的合成图，支持原始像素、PackBits、ZIP 和带预测的 ZIP 压缩。缺少可用合成图时可显示文件内嵌的预览图；
   - 天文 `FITS` 原生支持 Auto-STF 自动拉伸、拜耳去马赛克与原亮度一键切换。
 - **缩略图图库、极速拷卡与批量重命名**：完整原比例不裁切缩略图网格、按格式可折叠分组、RAW+JPG 合并开关、双向非线性的图库↔大图缩放过渡、常驻可折叠目录树与顶部常用目录、后台多任务拷卡进度条、以及变量胶囊两阶段安全批量重命名。
 - **轻巧二级编辑与原片安全保护**：支持裁剪（含横竖构图一键翻转）、旋转/翻转/拉直、画笔/箭头/形状/文字（描边与底色精细调节）/马赛克/模糊、亮度/对比度/饱和度调整、批量调整图像大小与全链路 HDR 保存；RAW、PSD/PSB、FITS、多页/高位深 TIFF 等专业原片严格受保护，绝不静默覆盖。
@@ -59,13 +59,13 @@
 | **矢量与现代编码（6 种）** | `.svg` `.jxl` `.avif` `.heic` `.heif` `.hif` |
 | **天文与设计原稿（5 种）** | `.fit` `.fits` `.fts` `.psd` `.psb` |
 
-GIF、WebP、APNG、SDR 动画 AVIF 支持自动播放、暂停和逐帧查看。HDR APNG／AVIF 序列保留静态 HDR 显示。
+GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HDR APNG／AVIF 序列在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度。
 
 ---
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载 `Yaiv-Setup-1.0.0-x64.exe` 直接运行安装：
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.1.0-x64.exe`。
 
 - 仅支持 **Windows 11 (x64)**（Windows 11 21H2 / Build 22000 及以上）。
 - 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。

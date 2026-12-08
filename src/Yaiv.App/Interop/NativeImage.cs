@@ -28,6 +28,8 @@ internal sealed unsafe class NativeImage : SafeHandle
     /// <summary>True when the pixels come from a JPEG preview embedded in a RAW file.</summary>
     public bool IsEmbeddedPreview => (Info.Flags & NativeImageFlags.EmbeddedPreview) != 0;
 
+    public bool IsDocumentPreview => (Info.Flags & NativeImageFlags.DocumentPreview) != 0;
+
     public bool IsHdr => (Info.Flags & NativeImageFlags.Hdr) != 0;
 
     public bool HasAlpha => (Info.Flags & NativeImageFlags.HasAlpha) != 0;

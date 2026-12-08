@@ -146,6 +146,7 @@ public sealed partial class MainWindow : Window
     private int _infoRenderedSequence = -1;
     private int _infoRequest;
     private bool _shownIsEmbeddedPreview;
+    private bool _shownIsDocumentPreview;
 
     private sealed record DeletedRecord(string Path, DateTime DeletedUtc, string Directory);
 
@@ -635,7 +636,7 @@ public sealed partial class MainWindow : Window
         {
             NativeImageInfo info = image.Info;
             string fmt = FormatDisplayLabel(image.FormatName, path);
-            FormatText.Text = image.IsHdr ? fmt + " · HDR" : fmt;
+            FormatText.Text = image.IsDocumentPreview ? fmt + " · 预览图" : image.IsHdr ? fmt + " · HDR" : fmt;
             ResolutionText.Text = $"{info.SourceWidth} × {info.SourceHeight}";
         }
         else
@@ -1078,6 +1079,7 @@ public sealed partial class MainWindow : Window
         NativeStatus.Unsupported => "不支持的图片格式",
         NativeStatus.Corrupt => "图片已损坏或不完整",
         NativeStatus.OutOfMemory => "内存不足",
+        NativeStatus.NoComposite => "找不到可显示的合成图或预览图。请在 Photoshop 中启用「最大兼容性」后另存，或导出为 TIFF。",
         NativeStatus.Empty => "该文件夹中没有可显示的图片",
         NativeStatus.IoError => "无法读取该文件夹",
         ImageLoader.NativeLibraryMissingStatus => "无法加载 Yaiv.Native.dll",
@@ -1578,7 +1580,7 @@ public sealed partial class MainWindow : Window
         {
             return;  // animations already show full-resolution canvas frames
         }
-        if (_shownIsEmbeddedPreview && !AppConfig.Browse.RawAutoRefine)
+        if (_shownIsDocumentPreview || (_shownIsEmbeddedPreview && !AppConfig.Browse.RawAutoRefine))
         {
             return;  // Phase 4 setting: keep the fast embedded RAW preview (no LibRaw stage two)
         }
@@ -1844,6 +1846,7 @@ public sealed partial class MainWindow : Window
         _icoSizes = Array.Empty<NativeSubImage>();
         _imageIsFits = image?.IsFits ?? false;
         _shownIsEmbeddedPreview = image?.IsEmbeddedPreview ?? false;
+        _shownIsDocumentPreview = image?.IsDocumentPreview ?? false;
         _infoRenderedSequence = -1;
         if (!playback)
         {
@@ -2830,6 +2833,11 @@ public sealed partial class MainWindow : Window
         if (path is null || !Viewer.HasImage || _shownSequence != _sequence)
         {
             ShowHint("当前没有可编辑的图片");
+            return;
+        }
+        if (_shownIsDocumentPreview)
+        {
+            ShowHint("当前显示的是内嵌预览图。请在 Photoshop 中启用「最大兼容性」后另存再编辑。");
             return;
         }
         bool animated = _animation is not null;

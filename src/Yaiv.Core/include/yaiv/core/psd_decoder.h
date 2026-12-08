@@ -17,6 +17,7 @@
 // never writes outside its row; output size is capped.
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -49,6 +50,12 @@ enum class PsdStatus : std::int32_t {
     TooLarge = 4,      // exceeds PsdDecodeOptions::maxOutputBytes
     Cancelled = 5,
     OutOfMemory = 6,
+    NoComposite = 7,
+};
+
+struct PsdThumbnail {
+    std::uint64_t offset = 0;
+    std::uint32_t length = 0;
 };
 
 struct PsdInfo {
@@ -64,6 +71,7 @@ struct PsdInfo {
     bool hasRealMergedData = true;    // false: saved without "Maximize compatibility"
     std::vector<std::uint8_t> icc;    // embedded ICC profile (0x040F)
     std::vector<std::uint8_t> palette;  // Indexed: 768 bytes (R[256], G[256], B[256])
+    std::array<PsdThumbnail, 2> thumbnails{};  // modern RGB (1036), legacy BGR (1033)
     int transparentIndex = -1;          // Indexed: 0x0417
 };
 

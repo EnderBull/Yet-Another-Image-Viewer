@@ -8,6 +8,7 @@
 
 #include "test_harness.h"
 #include "yaiv/core/animation.h"
+#include "yaiv/core/color_transfer.h"
 
 using namespace yaiv::core;
 
@@ -98,6 +99,39 @@ TEST_CASE("compositor: disposal 2 restores the rect to transparent background") 
     const FrameBuffer* f2 = c.Compose(2);
     CHECK(At(f2, 0, 0) == kClear);  // green rect disposed
     CHECK(At(f2, 3, 3) == kBlue);
+}
+
+TEST_CASE("compositor: HDR linear alpha retains highlights and restores the previous frame") {
+    AnimationData data = Canvas(2, 1);
+    data.hdr = true;
+    const auto addFrame = [&data](std::int32_t left, float light, float alpha, DisposalMethod disposal) {
+        AnimationFrame frame;
+        frame.pixels = FrameBuffer::Allocate(1, 1, PixelFormat::Rgba16FloatPremultiplied);
+        const std::uint16_t rgba[] = {FloatToHalf(light * alpha), 0, 0, FloatToHalf(alpha)};
+        std::memcpy(frame.pixels.Data(), rgba, sizeof(rgba));
+        frame.left = left;
+        frame.disposal = disposal;
+        data.frames.push_back(std::move(frame));
+    };
+    addFrame(0, 2.0f, 1.0f, DisposalMethod::None);
+    addFrame(0, 8.0f, 0.5f, DisposalMethod::RestorePrevious);
+    addFrame(1, 3.0f, 1.0f, DisposalMethod::RestoreBackground);
+    addFrame(0, 0.0f, 0.0f, DisposalMethod::None);
+    GifCompositor compositor(data);
+    REQUIRE(compositor.Valid());
+    const auto red = [&compositor](std::size_t frame, std::size_t x) {
+        const auto* canvas = compositor.Compose(frame);
+        std::uint16_t channel{};
+        CHECK(canvas != nullptr);
+        if (canvas != nullptr) {
+            std::memcpy(&channel, canvas->Data() + x * 8u, sizeof(channel));
+        }
+        return HalfToFloat(channel);
+    };
+    CHECK_NEAR(red(1, 0), 5.0f, 0.001f);
+    CHECK_NEAR(red(2, 0), 2.0f, 0.001f);
+    CHECK_NEAR(red(3, 1), 0.0f, 0.001f);
+    CHECK_NEAR(red(1, 0), 5.0f, 0.001f);
 }
 
 TEST_CASE("compositor: disposal 3 restores the previous canvas content") {

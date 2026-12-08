@@ -7,6 +7,8 @@
 #include <limits>
 #include <utility>
 
+#include "yaiv/core/color_transfer.h"
+
 namespace yaiv::core {
 
 namespace {
@@ -34,6 +36,25 @@ ClipRect FrameRect(const AnimationFrame& f, std::uint32_t canvasW, std::uint32_t
 
 void CopyCanvas(const FrameBuffer& from, FrameBuffer& to) noexcept {
     std::memcpy(to.Data(), from.Data(), std::min(from.SizeBytes(), to.SizeBytes()));
+}
+
+void BlendScRgb(const std::byte* src, std::byte* dst, std::size_t width) noexcept {
+    for (std::size_t x = 0; x < width; ++x, src += 8, dst += 8) {
+        std::uint16_t foreground[4];
+        std::memcpy(foreground, src, sizeof(foreground));
+        const float alpha = HalfToFloat(foreground[3]);
+        if (alpha >= 1.0f) {
+            std::memcpy(dst, src, sizeof(foreground));
+        } else if (alpha > 0.0f) {
+            std::uint16_t background[4];
+            std::memcpy(background, dst, sizeof(background));
+            for (int channel = 0; channel < 4; ++channel) {
+                background[channel] = FloatToHalf(HalfToFloat(foreground[channel]) +
+                                                    HalfToFloat(background[channel]) * (1.0f - alpha));
+            }
+            std::memcpy(dst, background, sizeof(background));
+        }
+    }
 }
 
 }  // namespace
@@ -66,7 +87,11 @@ GifCompositor::GifCompositor(const AnimationData& data, std::size_t snapshotBudg
     if (data.canvasWidth == 0 || data.canvasHeight == 0 || data.frames.empty()) {
         return;
     }
-    canvas_ = FrameBuffer::Allocate(data.canvasWidth, data.canvasHeight, PixelFormat::Bgra8Premultiplied);
+    const PixelFormat format = data.frames.front().pixels.Format();
+    if (format != PixelFormat::Bgra8Premultiplied && format != PixelFormat::Rgba16FloatPremultiplied) {
+        return;
+    }
+    canvas_ = FrameBuffer::Allocate(data.canvasWidth, data.canvasHeight, format);
     if (!canvas_.Valid()) {
         return;
     }
@@ -74,7 +99,7 @@ GifCompositor::GifCompositor(const AnimationData& data, std::size_t snapshotBudg
         return f.disposal == DisposalMethod::RestorePrevious;
     });
     if (needsPrevious) {
-        previous_ = FrameBuffer::Allocate(data.canvasWidth, data.canvasHeight, PixelFormat::Bgra8Premultiplied);
+        previous_ = FrameBuffer::Allocate(data.canvasWidth, data.canvasHeight, format);
         if (!previous_.Valid()) {
             canvas_ = FrameBuffer();
             return;
@@ -130,7 +155,7 @@ bool GifCompositor::BeginFrame(std::size_t index) {
 void GifCompositor::DrawFrame(std::size_t index) noexcept {
     const AnimationFrame& f = data_->frames[index];
     ++framesDrawn_;
-    if (!f.pixels.Valid() || f.pixels.Format() != PixelFormat::Bgra8Premultiplied) {
+    if (!f.pixels.Valid() || f.pixels.Format() != canvas_.Format()) {
         return;
     }
     const ClipRect r = FrameRect(f, canvas_.Width(), canvas_.Height());
@@ -141,13 +166,20 @@ void GifCompositor::DrawFrame(std::size_t index) noexcept {
     const auto sx0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(r.x0) - f.left);
     const auto sy0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(r.y0) - f.top);
     const std::size_t width = r.x1 - r.x0;
+    const auto bpp = BytesPerPixel(canvas_.Format());
     for (std::uint32_t y = r.y0; y < r.y1; ++y) {
-        const auto* src = reinterpret_cast<const std::uint8_t*>(f.pixels.Row(sy0 + (y - r.y0))) + sx0 * 4u;
-        auto* dst = reinterpret_cast<std::uint8_t*>(canvas_.Row(y)) + static_cast<std::size_t>(r.x0) * 4u;
+        const auto* source = f.pixels.Row(sy0 + y - r.y0) + static_cast<std::size_t>(sx0) * bpp;
+        auto* destination = canvas_.Row(y) + static_cast<std::size_t>(r.x0) * bpp;
         if (f.blend == BlendMode::Replace) {
-            std::memcpy(dst, src, width * 4u);
+            std::memcpy(destination, source, width * bpp);
             continue;
         }
+        if (canvas_.Format() == PixelFormat::Rgba16FloatPremultiplied) {
+            BlendScRgb(source, destination, width);
+            continue;
+        }
+        const auto* src = reinterpret_cast<const std::uint8_t*>(source);
+        auto* dst = reinterpret_cast<std::uint8_t*>(destination);
         for (std::size_t x = 0; x < width; ++x, src += 4, dst += 4) {
             const std::uint32_t sa = src[3];
             if (sa == 255) {
@@ -169,8 +201,9 @@ void GifCompositor::DisposeFrame(std::size_t index) noexcept {
     if (r.Empty()) {
         return;
     }
-    const std::size_t bytes = static_cast<std::size_t>(r.x1 - r.x0) * 4u;
-    const std::size_t offset = static_cast<std::size_t>(r.x0) * 4u;
+    const auto bpp = BytesPerPixel(canvas_.Format());
+    const std::size_t bytes = static_cast<std::size_t>(r.x1 - r.x0) * bpp;
+    const std::size_t offset = static_cast<std::size_t>(r.x0) * bpp;
     if (f.disposal == DisposalMethod::RestoreBackground) {
         for (std::uint32_t y = r.y0; y < r.y1; ++y) {
             std::memset(canvas_.Row(y) + offset, 0, bytes);
