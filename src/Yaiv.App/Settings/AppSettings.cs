@@ -146,12 +146,31 @@ internal sealed class AppSettings
             try
             {
                 JsonObject current = Snapshot();
-                JsonObject latest = ReadSettings().Snapshot();
+                AppSettings onDisk = ReadSettings();
+                JsonObject latest = onDisk.Snapshot();
                 MergeChanges(_savedSnapshot ?? new AppSettings().Snapshot(), current, latest);
+                List<string>? mergedBrowseFolders = null;
+                if (Gallery.PendingBrowseFolders.Count > 0)
+                {
+                    // Replay only this window's opens, in order, onto the newest history under the mutex.
+                    foreach (string folder in Gallery.PendingBrowseFolders.AsEnumerable().Reverse())
+                    {
+                        onDisk.Gallery.RememberBrowseFolder(folder);
+                    }
+                    mergedBrowseFolders = onDisk.Gallery.RecentBrowseFolders;
+                    var recent = new JsonArray(mergedBrowseFolders.Select(folder => (JsonNode?)JsonValue.Create(folder)).ToArray());
+                    latest[nameof(Gallery)]![nameof(GallerySettings.RecentBrowseFolders)] = recent;
+                    current[nameof(Gallery)]![nameof(GallerySettings.RecentBrowseFolders)] = recent.DeepClone();
+                }
                 Directory.CreateDirectory(DataDirectory);
                 string temp = FilePath + ".tmp";
                 File.WriteAllText(temp, latest.ToJsonString(SettingsJsonContext.Default.Options));
                 File.Move(temp, FilePath, overwrite: true);
+                if (mergedBrowseFolders is not null)
+                {
+                    Gallery.RecentBrowseFolders = mergedBrowseFolders;
+                    Gallery.PendingBrowseFolders.Clear();
+                }
                 _savedSnapshot = current;
                 return true;
             }
@@ -417,12 +436,17 @@ internal sealed class GallerySettings
     public const double MinTreeWidth = 170;
     public const double MaxTreeWidth = 420;
     public const int MaxRecentFolders = 5;
+    private const int MaxRecentBrowseFolders = 6;
     public const int MaxPinnedFolders = 64;
 
     public List<string> PinnedFolders { get; set; } = new();
 
     /// <summary>Most recent first, at most <see cref="MaxRecentFolders"/>.</summary>
     public List<string> RecentTransferFolders { get; set; } = new();
+
+    public List<string> RecentBrowseFolders { get; set; } = new();
+
+    internal List<string> PendingBrowseFolders { get; } = new();
 
     public string LastTransferDirectory { get; set; } = string.Empty;
 
@@ -452,10 +476,32 @@ internal sealed class GallerySettings
         LastTransferDirectory = folder;
     }
 
+    public void RememberBrowseFolder(string folder)
+    {
+        folder = Path.TrimEndingDirectorySeparator(folder.Trim());
+        if (folder.Length == 0)
+        {
+            return;
+        }
+        MoveToFront(RecentBrowseFolders);
+        MoveToFront(PendingBrowseFolders);
+
+        void MoveToFront(List<string> folders)
+        {
+            folders.RemoveAll(f => string.Equals(f, folder, StringComparison.OrdinalIgnoreCase));
+            folders.Insert(0, folder);
+            if (folders.Count > MaxRecentBrowseFolders)
+            {
+                folders.RemoveAt(folders.Count - 1);
+            }
+        }
+    }
+
     public void Normalize()
     {
         PinnedFolders = Distinct(PinnedFolders, MaxPinnedFolders);
         RecentTransferFolders = Distinct(RecentTransferFolders, MaxRecentFolders);
+        RecentBrowseFolders = Distinct(RecentBrowseFolders, MaxRecentBrowseFolders);
         CollapsedGroups = Distinct(CollapsedGroups, 64);
         LastTransferDirectory = (LastTransferDirectory ?? string.Empty).Trim();
         LastRenameTemplate ??= string.Empty;
@@ -480,12 +526,13 @@ internal sealed class GallerySettings
         }
         foreach (string item in source)
         {
-            if (string.IsNullOrWhiteSpace(item) ||
-                result.Exists(r => string.Equals(r, item, StringComparison.OrdinalIgnoreCase)))
+            string? trimmed = item?.Trim();
+            if (string.IsNullOrEmpty(trimmed) ||
+                result.Exists(r => string.Equals(r, trimmed, StringComparison.OrdinalIgnoreCase)))
             {
                 continue;
             }
-            result.Add(item.Trim());
+            result.Add(trimmed);
             if (result.Count >= max)
             {
                 break;

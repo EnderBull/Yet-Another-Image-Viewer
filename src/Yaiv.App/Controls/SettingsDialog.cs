@@ -371,7 +371,7 @@ internal static partial class SettingsDialog
         return group;
     }
 
-    private static BitmapImage? LoadAppIcon()
+    internal static BitmapImage? LoadAppIcon()
     {
         string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon-512.png");
         try

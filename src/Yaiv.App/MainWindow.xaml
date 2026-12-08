@@ -5,6 +5,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Yaiv.App.Controls"
+    xmlns:local="using:Yaiv.App"
     Title="盯帧">
 
     <Window.SystemBackdrop>
@@ -50,12 +51,11 @@
                     </StackPanel>
                 </Button>
 
-                <!-- Phase 6 (decision Q18): docked folder tree of the grid, collapse / expand -->
+                <!-- Docked folder tree for the welcome and gallery canvas -->
                 <Button x:Name="DockedTreeToggleButton"
                         Click="DockedTreeToggleButton_Click"
                         Height="26"
                         Padding="8,0"
-                        Visibility="Collapsed"
                         Style="{StaticResource StatusBarButtonStyle}"
                         ToolTipService.ToolTip="显示 / 隐藏目录树 (Ctrl+B)"
                         AutomationProperties.Name="显示或隐藏目录树">
@@ -119,93 +119,165 @@
 
             <controls:ImageViewer x:Name="Viewer" Visibility="Collapsed" />
 
-            <!-- Empty-launch welcome canvas: no disk scan, single magnetic open button. -->
-            <Grid x:Name="WelcomePanel">
-                <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="6">
-                    <FontIcon HorizontalAlignment="Center"
-                              FontSize="52"
-                              Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                              Glyph="&#xEB9F;" />
-                    <TextBlock Margin="0,6,0,0"
-                               HorizontalAlignment="Center"
-                               Style="{StaticResource TitleTextBlockStyle}"
-                               Text="盯帧" />
-                    <TextBlock HorizontalAlignment="Center"
-                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               Text="Yet Another Image Viewer" />
-
-                    <!-- Stationary capture area for zero-blur spring magnetic effect -->
-                    <Grid x:Name="MagnetArea"
-                          Width="340"
-                          Height="128"
-                          Background="Transparent">
-                        <Button x:Name="OpenButton"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Padding="24,12"
-                                CornerRadius="10"
-                                UseLayoutRounding="True"
-                                Style="{StaticResource AccentButtonStyle}"
-                                AutomationProperties.Name="打开图片或文件夹">
-                            <StackPanel Orientation="Horizontal" Spacing="10">
-                                <FontIcon FontSize="16" Glyph="&#xE838;" />
-                                <TextBlock Text="打开图片或文件夹" />
-                            </StackPanel>
-                            <Button.Flyout>
-                                <MenuFlyout Placement="Bottom">
-                                    <MenuFlyoutItem Click="OpenFile_Click" Text="打开图片…">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xEB9F;" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="OpenFolder_Click" Text="打开文件夹…">
-                                        <MenuFlyoutItem.Icon>
-                                            <FontIcon Glyph="&#xE8B7;" />
-                                        </MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                </MenuFlyout>
-                            </Button.Flyout>
-                        </Button>
-                    </Grid>
-
-                    <TextBlock HorizontalAlignment="Center"
-                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                               Style="{StaticResource CaptionTextBlockStyle}"
-                               Text="也可以直接把图片或文件夹拖进窗口" />
-                    <TextBlock x:Name="WelcomeError"
-                               Margin="0,8,0,0"
-                               HorizontalAlignment="Center"
-                               MaxWidth="480"
-                               TextAlignment="Center"
-                               TextWrapping="Wrap"
-                               Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                               Visibility="Collapsed" />
-                </StackPanel>
-            </Grid>
-
-            <!-- Phase 6 (decisions Q17-Q22): thumbnail grid mode. Left: docked, resizable folder tree
-                 (its own column, never covering the grid); right: the grid. Both are created on
-                 first use, so start-up pays nothing. -->
-            <Grid x:Name="GalleryHost" Visibility="Collapsed">
+            <!-- Shared Mica shell. The docked tree and thumbnail gallery are created on first use. -->
+            <Grid x:Name="GalleryHost">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition x:Name="DockedTreeColumn" Width="240" />
+                    <ColumnDefinition x:Name="DockedTreeColumn" Width="0" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
                 <Grid x:Name="DockedTreeHost"
                       Grid.Column="0"
-                      Background="Transparent" />
+                      Background="Transparent"
+                      Visibility="Collapsed" />
                 <Border x:Name="GalleryViewHost"
                         Grid.Column="1"
                         Background="{ThemeResource LayerFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
-                        BorderThickness="1,1,0,0"
-                        CornerRadius="8,0,0,0" />
+                        BorderThickness="0,1,0,0">
+                    <Grid x:Name="GalleryCanvas">
+                        <ScrollViewer x:Name="WelcomePanel"
+                                      HorizontalScrollMode="Disabled"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalContentAlignment="Stretch"
+                                      SizeChanged="WelcomePanel_SizeChanged">
+                            <Grid x:Name="WelcomeScrollContent">
+                                <StackPanel MaxWidth="640" Padding="18,22" Spacing="18" VerticalAlignment="Center">
+                                    <StackPanel Spacing="3">
+                                        <Grid Height="104" Width="176" HorizontalAlignment="Center">
+                                            <Grid.Background>
+                                                <RadialGradientBrush>
+                                                    <GradientStop Color="#266371FF" Offset="0" />
+                                                    <GradientStop Color="#145459F2" Offset="0.57" />
+                                                    <GradientStop Color="#005459F2" Offset="1" />
+                                                </RadialGradientBrush>
+                                            </Grid.Background>
+                                            <FontIcon x:Name="WelcomeIconFallback"
+                                                      VerticalAlignment="Center"
+                                                      FontSize="50"
+                                                      Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                      Glyph="&#xEB9F;" />
+                                            <Image x:Name="WelcomeIcon" Width="88" Height="88" />
+                                        </Grid>
+                                        <TextBlock HorizontalAlignment="Center"
+                                                   FontSize="28" FontWeight="SemiBold" Text="盯帧" />
+                                        <TextBlock HorizontalAlignment="Center"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   FontSize="13" Text="极速 · 全格式 · 真 HDR 看图" />
+                                    </StackPanel>
+
+                                    <StackPanel Spacing="6">
+                                        <Grid MaxWidth="520" MinWidth="380">
+                                            <Border
+                                                    Padding="24,22" CornerRadius="12" BorderThickness="1"
+                                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                                <StackPanel Spacing="14">
+                                                    <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="12">
+                                                        <Button x:Name="WelcomeOpenImageButton" Click="OpenFile_Click"
+                                                                Style="{StaticResource AccentButtonStyle}"
+                                                                CornerRadius="8" Padding="22,10" AutomationProperties.Name="打开图片">
+                                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                <FontIcon FontSize="16" Glyph="&#xEB9F;" />
+                                                                <TextBlock Text="打开图片" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                        <Button Click="OpenFolder_Click" CornerRadius="8" Padding="22,10"
+                                                                AutomationProperties.Name="打开文件夹">
+                                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                                <FontIcon FontSize="16" Glyph="&#xE8B7;" />
+                                                                <TextBlock Text="打开文件夹" />
+                                                            </StackPanel>
+                                                        </Button>
+                                                    </StackPanel>
+                                                    <Border Padding="12,8" CornerRadius="8" BorderThickness="1"
+                                                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+                                                        <Grid>
+                                                            <TextBlock x:Name="WelcomeDropHint" HorizontalAlignment="Center"
+                                                                       FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                                                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                       Text="也可以直接将图片或文件夹拖放到此窗口" />
+                                                            <TextBlock x:Name="WelcomeDropActiveHint" HorizontalAlignment="Center"
+                                                                       FontSize="12" TextAlignment="Center" TextWrapping="Wrap"
+                                                                       Foreground="{ThemeResource TextFillColorPrimaryBrush}"
+                                                                       Text="松开鼠标即可打开" Visibility="Collapsed" />
+                                                        </Grid>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border x:Name="WelcomeDropOutline" BorderThickness="1" CornerRadius="12"
+                                                    Opacity="0" IsHitTestVisible="False">
+                                                <Border.BorderBrush>
+                                                    <SolidColorBrush Color="{ThemeResource SystemAccentColor}" />
+                                                </Border.BorderBrush>
+                                                <Border.OpacityTransition>
+                                                    <ScalarTransition Duration="0:0:0.15" />
+                                                </Border.OpacityTransition>
+                                            </Border>
+                                        </Grid>
+                                        <TextBlock x:Name="WelcomeError" HorizontalAlignment="Center" MaxWidth="480"
+                                                   TextAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"
+                                                   Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+                                    </StackPanel>
+
+                                    <StackPanel x:Name="WelcomeQuickStart" MaxWidth="640" Spacing="8" Visibility="Collapsed">
+                                        <TextBlock Style="{StaticResource CaptionTextBlockStyle}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                   Text="快速开始" />
+                                        <ItemsRepeater x:Name="WelcomeShortcuts">
+                                            <ItemsRepeater.Layout>
+                                                <UniformGridLayout MaximumRowsOrColumns="2" MinItemWidth="170"
+                                                                   MinColumnSpacing="8" MinRowSpacing="8"
+                                                                   ItemsStretch="Fill" />
+                                            </ItemsRepeater.Layout>
+                                            <ItemsRepeater.ItemTemplate>
+                                                <DataTemplate x:DataType="local:WelcomeFolderShortcut">
+                                                    <Button Click="WelcomeShortcut_Click" Tag="{x:Bind FullPath}"
+                                                            HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                                                            CornerRadius="8" Padding="12,10"
+                                                            Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                                            BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                                            ToolTipService.ToolTip="{x:Bind FullPath}" AutomationProperties.Name="{x:Bind Name}">
+                                                        <Grid ColumnSpacing="10">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="Auto" />
+                                                                <ColumnDefinition Width="*" />
+                                                            </Grid.ColumnDefinitions>
+                                                            <FontIcon FontSize="17" VerticalAlignment="Center" Glyph="&#xE8B7;"
+                                                                      Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                      Visibility="{x:Bind FolderIconVisibility}" />
+                                                            <FontIcon FontSize="17" VerticalAlignment="Center" Glyph="&#xE734;"
+                                                                      Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                                      Visibility="{x:Bind PinnedIconVisibility}" />
+                                                            <StackPanel Grid.Column="1" Spacing="2">
+                                                                <TextBlock FontSize="13" FontWeight="SemiBold" Text="{x:Bind Name}"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                                <TextBlock FontSize="11" Text="{x:Bind ParentPath}"
+                                                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                                           TextTrimming="CharacterEllipsis" />
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsRepeater.ItemTemplate>
+                                        </ItemsRepeater>
+                                    </StackPanel>
+
+                                    <TextBlock HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                                               Style="{StaticResource CaptionTextBlockStyle}"
+                                               Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                               Text="支持 RAW · HDR · PSD / PSB · FITS 等 36 种格式   ·   Ctrl+O 打开   ·   Ctrl+B 目录树   ·   Ctrl+, 设置" />
+                                </StackPanel>
+                            </Grid>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
                 <!-- Zero-gap invisible drag handle straddling the 1px sidebar divider -->
                 <controls:ColumnSplitter x:Name="TreeSplitter"
                                          Grid.Column="1"
                                          HorizontalAlignment="Left"
                                          Margin="-4,0,0,0"
+                                         Visibility="Collapsed"
                                          Canvas.ZIndex="20" />
             </Grid>
 
@@ -226,6 +298,7 @@
                                         OuterRevealRadius="220"
                                         FullOpacityRadius="64"
                                         MagneticRadius="58"
+                                        Visibility="Collapsed"
                                         Click="TreeGlassButton_Click"
                                         ToolTipService.ToolTip="目录树 (Ctrl+B)"
                                         AutomationProperties.Name="目录树" />

@@ -45,6 +45,8 @@ public sealed partial class MainWindow
     private ThumbnailGalleryView? _gallery;
     private GalleryThumbnailService? _galleryThumbs;
     private FolderTreePanel? _dockedTree;
+    private bool? _welcomeTreeCollapsed;
+    private string? _emptyGalleryDirectory;
     private FileTransferManager? _transfers;
     private TransferProgressTray? _tray;
     private GalleryTransitionOverlay? _transition;
@@ -62,6 +64,12 @@ public sealed partial class MainWindow
     private int _galleryReloadGeneration;
 
     private bool AnyDialogOpen => _settingsOpen || _deleteDialogOpen || _galleryDialogOpen;
+    private bool IsWelcomeMode => !_viewerMode && !_galleryMode;
+    private bool DockedTreeCollapsed => IsWelcomeMode
+        ? _welcomeTreeCollapsed ?? true
+        : AppConfig.Gallery.DockedTreeCollapsed;
+    // The native list clears its directory if the scan returns Empty.
+    private string? BrowseDirectory => _emptyGalleryDirectory ?? _list?.Directory;
 
     // ================================================================== setup
 
@@ -108,8 +116,14 @@ public sealed partial class MainWindow
             }
             AppConfig.TrySave(out _);
         };
-        GalleryViewHost.Child = _gallery;
+        _gallery.Visibility = Visibility.Collapsed;
+        _gallery.SetLiveResizing(_treeCollapseAnimHooked || _treeWidthAtDragStart > 0);
+        GalleryCanvas.Children.Add(_gallery);
+        return _gallery;
+    }
 
+    private void InitializeDockedTreeLayout()
+    {
         DockedTreeHost.RenderTransform = _dockedTreeSlide;
         TreeSplitter.DragDelta += (_, dx) =>
         {
@@ -140,11 +154,10 @@ public sealed partial class MainWindow
             }
             _treeWidthAtDragStart = 0;
             _gallery?.SetLiveResizing(false);
-            AppConfig.Gallery.DockedTreeWidth = DockedTreeColumn.ActualWidth;
+            AppConfig.Gallery.DockedTreeWidth = DockedTreeColumn.Width.Value;
             AppConfig.TrySave(out _);
         };
         ApplyDockedTreeLayout();
-        return _gallery;
     }
 
     private void OnTreeDragRenderTick(object? sender, object e)
@@ -170,7 +183,7 @@ public sealed partial class MainWindow
         ThumbnailCacheSettings t = AppConfig.ThumbnailCache;
         NativeGallery.ConfigureThumbnailCache(t.DiskCacheEnabled, t.CacheDirectory,
                                               (ulong)t.MaxSizeMB * 1024UL * 1024UL, (uint)t.MaxAgeDays);
-        if (_galleryThumbs is not null && _list?.Directory is string dir)
+        if (_galleryThumbs is not null && BrowseDirectory is string dir)
         {
             _galleryThumbs.UseDiskCache = t.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
@@ -215,44 +228,51 @@ public sealed partial class MainWindow
         AppConfig.TrySave(out _);
         _tree?.SetPinnedFolders(pinned);
         _dockedTree?.SetPinnedFolders(pinned);
+        if (IsWelcomeMode)
+        {
+            RefreshWelcomeShortcuts();
+        }
         ShowHint(pin ? $"已固定到顶部：{Path.GetFileName(Path.TrimEndingDirectorySeparator(path))}" : "已取消固定");
     }
 
     private void SetDockedTreeCollapsed(bool collapsed)
     {
-        if (AppConfig.Gallery.DockedTreeCollapsed == collapsed && !_treeCollapseAnimHooked)
+        if (DockedTreeCollapsed == collapsed)
         {
             return;
         }
-        AppConfig.Gallery.DockedTreeCollapsed = collapsed;
-        AppConfig.TrySave(out _);
-        if (!collapsed && _galleryMode)
+        if (IsWelcomeMode)
         {
-            _ = EnsureDockedTree().RevealAsync(_list?.Directory);
-        }
-        if (_galleryMode && GalleryHost.Visibility == Visibility.Visible)
-        {
-            AnimateDockedTree(collapsed);
+            _welcomeTreeCollapsed = collapsed;
         }
         else
         {
-            ApplyDockedTreeLayout();
+            AppConfig.Gallery.DockedTreeCollapsed = collapsed;
+            AppConfig.TrySave(out _);
         }
-        _gallery?.Focus(FocusState.Programmatic);
+        if (!collapsed)
+        {
+            _ = EnsureDockedTree().RevealAsync(BrowseDirectory);
+        }
+        AnimateDockedTree(collapsed);
+        if (_galleryMode)
+        {
+            _gallery?.Focus(FocusState.Programmatic);
+        }
+        else if (collapsed)
+        {
+            DockedTreeToggleButton.Focus(FocusState.Programmatic);
+        }
     }
 
     private void AnimateDockedTree(bool collapsed)
     {
         _treeAnimFromWidth = DockedTreeHost.Visibility == Visibility.Visible ? DockedTreeColumn.Width.Value : 0.0;
         _treeAnimToWidth = collapsed ? 0.0 : AppConfig.Gallery.DockedTreeWidth;
+        TreeSplitter.Visibility = Visibility.Collapsed;
         if (!collapsed)
         {
             DockedTreeHost.Visibility = Visibility.Visible;
-            TreeSplitter.Visibility = Visibility.Visible;
-        }
-        else
-        {
-            TreeSplitter.Visibility = Visibility.Collapsed;
         }
         _gallery?.SetLiveResizing(true);
         _treeCollapseClock.Restart();
@@ -274,15 +294,13 @@ public sealed partial class MainWindow
 
         DockedTreeColumn.Width = new GridLength(Math.Max(0.0, Math.Round(width)));
         GalleryViewHost.CornerRadius = new CornerRadius(8.0 * openFraction, 0, 0, 0);
-        GalleryViewHost.BorderThickness = new Thickness(DockedTreeColumn.Width.Value > 0 ? 1 : 0, 1, 0, 0);
+        GalleryViewHost.BorderThickness = new Thickness(openFraction, 1, 0, 0);
         DockedTreeHost.Opacity = openFraction;
         _dockedTreeSlide.X = (openFraction - 1.0) * 14.0;
 
         if (t >= 1.0)
         {
-            StopDockedTreeAnimation();
-            ApplyDockedTreeLayout();
-            _gallery?.SetLiveResizing(false);
+            ApplyDockedTreeLayout(_treeAnimToWidth == 0);
         }
     }
 
@@ -295,10 +313,12 @@ public sealed partial class MainWindow
         }
     }
 
-    private void ApplyDockedTreeLayout()
+    private void ApplyDockedTreeLayout() => ApplyDockedTreeLayout(DockedTreeCollapsed);
+
+    private void ApplyDockedTreeLayout(bool collapsed)
     {
         StopDockedTreeAnimation();
-        bool collapsed = AppConfig.Gallery.DockedTreeCollapsed;
+        _gallery?.SetLiveResizing(false);
         DockedTreeColumn.Width = collapsed ? new GridLength(0) : new GridLength(AppConfig.Gallery.DockedTreeWidth);
         GalleryViewHost.CornerRadius = new CornerRadius(collapsed ? 0 : 8, 0, 0, 0);
         GalleryViewHost.BorderThickness = new Thickness(collapsed ? 0 : 1, 1, 0, 0);
@@ -308,8 +328,15 @@ public sealed partial class MainWindow
         TreeSplitter.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
     }
 
-    private void DockedTreeToggleButton_Click(object sender, RoutedEventArgs e) =>
-        SetDockedTreeCollapsed(!AppConfig.Gallery.DockedTreeCollapsed);
+    private void DockedTreeToggleButton_Click(object sender, RoutedEventArgs e) => ToggleDockedTree();
+
+    private void ToggleDockedTree()
+    {
+        if (!_viewerMode && !AnyDialogOpen)
+        {
+            SetDockedTreeCollapsed(!DockedTreeCollapsed);
+        }
+    }
 
     private void BackButton_Click(object sender, RoutedEventArgs e) => BackToGallery();
 
@@ -323,7 +350,7 @@ public sealed partial class MainWindow
             return;
         }
         ThumbnailGalleryView gallery = EnsureGallery();
-        if (_galleryThumbs is not null && _list.Directory is string dir)
+        if (_galleryThumbs is not null && BrowseDirectory is string dir)
         {
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
@@ -340,23 +367,41 @@ public sealed partial class MainWindow
     /// <summary>Leaves the viewer (if shown) and makes the grid + docked tree visible.</summary>
     private void ShowGalleryVisuals()
     {
+        bool wasWelcome = IsWelcomeMode;
+        bool previousTreeCollapsed = DockedTreeCollapsed;
         LeaveViewerForGallery();
         _galleryMode = true;
+        if (_welcomeTreeCollapsed is bool welcomeCollapsed)
+        {
+            _welcomeTreeCollapsed = null;
+            if (AppConfig.Gallery.DockedTreeCollapsed != welcomeCollapsed)
+            {
+                AppConfig.Gallery.DockedTreeCollapsed = welcomeCollapsed;
+                AppConfig.TrySave(out _);
+            }
+        }
+        if (!wasWelcome || previousTreeCollapsed != DockedTreeCollapsed)
+        {
+            ApplyDockedTreeLayout();
+        }
+        SetDropFeedback(false);
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
+        _gallery!.Visibility = Visibility.Visible;
         GalleryHost.Opacity = 1.0;
         GalleryHost.Visibility = Visibility.Visible;
         TreeGlassButton.Visibility = Visibility.Collapsed;
         DockedTreeToggleButton.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Collapsed;
-        if (!AppConfig.Gallery.DockedTreeCollapsed)
+        string? directory = BrowseDirectory;
+        if (!DockedTreeCollapsed)
         {
-            _ = EnsureDockedTree().RevealAsync(_list?.Directory);
+            _ = EnsureDockedTree().RevealAsync(directory);
         }
-        UpdateTitle(_list?.Directory);
-        if (_list?.Directory is string dir && string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(dir))))
+        UpdateTitle(directory is null ? null : Path.TrimEndingDirectorySeparator(directory));
+        if (directory is not null && string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory))))
         {
-            TitleText.Text = dir;
+            TitleText.Text = directory;
         }
         UpdateGlassSuppression();
     }
@@ -395,15 +440,9 @@ public sealed partial class MainWindow
     /// <summary>Hides the grid (a single picture was opened, or back to the welcome canvas).</summary>
     private void HideGalleryVisuals()
     {
-        if (!_galleryMode)
-        {
-            return;
-        }
         _galleryMode = false;
         _galleryThumbs?.CancelAll();
         GalleryHost.Visibility = Visibility.Collapsed;
-        DockedTreeToggleButton.Visibility = Visibility.Collapsed;
-        TreeGlassButton.Visibility = Visibility.Visible;
     }
 
     private void UpdateBackButton()
@@ -469,8 +508,7 @@ public sealed partial class MainWindow
         }
         RefreshFilmstripSource();
         EnterViewerMode();
-        DockedTreeToggleButton.Visibility = Visibility.Collapsed;
-        TreeGlassButton.Visibility = Visibility.Visible;
+        RememberBrowseFolder(Path.GetDirectoryName(entry.PrimaryPath));
         UpdateBackButton();
         _shownIndex = -1;
         _transitionFrameShown = false;
@@ -566,7 +604,7 @@ public sealed partial class MainWindow
             }
         }
 
-        if (_galleryThumbs is not null && _list.Directory is string dir)
+        if (_galleryThumbs is not null && BrowseDirectory is string dir)
         {
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
@@ -783,7 +821,7 @@ public sealed partial class MainWindow
         string? initial = AppConfig.Gallery.LastTransferDirectory;
         if (string.IsNullOrEmpty(initial) || !Directory.Exists(initial))
         {
-            initial = _list?.Directory;
+            initial = BrowseDirectory;
         }
         string? folder = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this),
                                                   kind == TransferKind.Copy ? "复制到文件夹" : "移动到文件夹", initial);
@@ -882,7 +920,7 @@ public sealed partial class MainWindow
             return;
         }
         ShowHint($"已另存为：{Path.GetFileName(dest)}");
-        if (_list?.Directory is string dir &&
+        if (BrowseDirectory is string dir &&
             string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dest) ?? string.Empty),
                           Path.TrimEndingDirectorySeparator(dir), StringComparison.OrdinalIgnoreCase))
         {
@@ -942,7 +980,7 @@ public sealed partial class MainWindow
             return;
         }
         ShowHint(string.Create(CultureInfo.InvariantCulture, $"已保存（{choice.Width} × {choice.Height}）：{Path.GetFileName(dest)}"));
-        if (_list?.Directory is string dir &&
+        if (BrowseDirectory is string dir &&
             string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dest) ?? string.Empty),
                           Path.TrimEndingDirectorySeparator(dir), StringComparison.OrdinalIgnoreCase))
         {
@@ -1015,7 +1053,7 @@ public sealed partial class MainWindow
                 return;
             }
             ShowHint(string.Create(CultureInfo.InvariantCulture, $"已保存（{choice.Width} × {choice.Height}）：{Path.GetFileName(dest)}"));
-            if (_list?.Directory is string dir &&
+            if (BrowseDirectory is string dir &&
                 string.Equals(Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(dest) ?? string.Empty),
                               Path.TrimEndingDirectorySeparator(dir), StringComparison.OrdinalIgnoreCase))
             {
@@ -1044,7 +1082,7 @@ public sealed partial class MainWindow
         string? initialDir = AppConfig.Gallery.LastTransferDirectory;
         if (string.IsNullOrEmpty(initialDir) || !Directory.Exists(initialDir))
         {
-            initialDir = _list?.Directory;
+            initialDir = BrowseDirectory;
         }
         string? targetDir = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this), "选择导出文件夹", initialDir);
         if (string.IsNullOrEmpty(targetDir))
@@ -1125,7 +1163,7 @@ public sealed partial class MainWindow
         ShowHint(failed == 0
             ? string.Create(CultureInfo.InvariantCulture, $"批量调整大小完成：共导出 {succeeded} 张")
             : string.Create(CultureInfo.InvariantCulture, $"批量调整大小完成：成功 {succeeded} 张，失败 {failed} 张"));
-        if (_list?.Directory is string curDir &&
+        if (BrowseDirectory is string curDir &&
             string.Equals(Path.TrimEndingDirectorySeparator(targetDir),
                           Path.TrimEndingDirectorySeparator(curDir), StringComparison.OrdinalIgnoreCase))
         {
@@ -1200,7 +1238,7 @@ public sealed partial class MainWindow
         string? initial = AppConfig.Gallery.LastTransferDirectory;
         if (string.IsNullOrEmpty(initial) || !Directory.Exists(initial))
         {
-            initial = _list?.Directory;
+            initial = BrowseDirectory;
         }
         string? folder = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this),
                                                   kind == TransferKind.Copy ? "复制到文件夹" : "移动到文件夹", initial);
@@ -1269,7 +1307,7 @@ public sealed partial class MainWindow
 
     private void OnTransferFinished(TransferTask task)
     {
-        string? current = _list?.Directory is string d ? Path.TrimEndingDirectorySeparator(d) : null;
+        string? current = BrowseDirectory is string d ? Path.TrimEndingDirectorySeparator(d) : null;
         bool touchesCurrent = current is not null &&
             (string.Equals(Path.TrimEndingDirectorySeparator(task.Destination), current, StringComparison.OrdinalIgnoreCase) ||
              (task.Kind == TransferKind.Move && task.SourceFolders.Contains(current, StringComparer.OrdinalIgnoreCase)));
@@ -1518,7 +1556,7 @@ public sealed partial class MainWindow
     /// </summary>
     private async Task ReloadFolderAsync(string? focusPath)
     {
-        string? directory = _list?.Directory;
+        string? directory = BrowseDirectory;
         if (directory is null)
         {
             return;
@@ -1542,6 +1580,7 @@ public sealed partial class MainWindow
         string? current = _currentPath;
         _list.Dispose();
         _list = list;
+        _emptyGalleryDirectory = status == NativeStatus.Empty ? directory : null;
         if (_cacheListBound)
         {
             _cache?.SyncList(list);

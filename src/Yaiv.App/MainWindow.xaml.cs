@@ -7,6 +7,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
@@ -28,9 +29,16 @@ using SortKey = Yaiv.App.Interop.SortKey;
 
 namespace Yaiv.App;
 
+internal sealed record WelcomeFolderShortcut(string FullPath, bool IsPinned)
+{
+    public string Name => Path.GetFileName(FullPath) is { Length: > 0 } name ? name : FullPath;
+    public string ParentPath => Path.GetDirectoryName(FullPath) ?? FullPath;
+    public Visibility FolderIconVisibility => IsPinned ? Visibility.Collapsed : Visibility.Visible;
+    public Visibility PinnedIconVisibility => IsPinned ? Visibility.Visible : Visibility.Collapsed;
+}
+
 /// <summary>
-/// Main window: Mica + merged title bar (file name only), empty-launch welcome
-/// canvas with zero-blur spring magnetic open button, Win11 Photos-style fixed
+/// Main window: Mica + merged title bar (file name only), a welcome workbench, Win11 Photos-style fixed
 /// slim bottom status/zoom bar, and four frosted floating buttons with continuous
 /// proximity opacity + spring magnetic hover (Phase 1.5).
 /// Phase 2: navigation is served by the native multi-threaded prefetch cache;
@@ -73,8 +81,8 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _dwellTimer;
     private readonly DispatcherQueueTimer _hintTimer;
     private readonly DispatcherQueueTimer _holdTimer;
-    private readonly MagneticEffect _openButtonMagnet;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
+    private int _welcomeShortcutsGeneration;
 
     // Phase 2 prefetch cache + frame stepper state (UI thread only).
     private AppSettings AppConfig { get; }
@@ -166,20 +174,33 @@ public sealed partial class MainWindow : Window
         _dwellTimer = CreateTimer(DwellDelay, OnDwellElapsed);
         _hintTimer = CreateTimer(HintDuration, () => HintToast.Opacity = 0);
         _holdTimer = CreateTimer(HoldDelay, OnHoldElapsed);
-        _openButtonMagnet = new MagneticEffect(MagnetArea, OpenButton);
         _filmstripHideTimer = CreateTimer(FilmstripHideDelay, OnFilmstripHideElapsed);
         _undoTimer = CreateTimer(UndoToastDuration, HideUndoToast);
         _deleteDoubleTapTimer = CreateTimer(DeleteDoubleTapWindow, OnDeleteDoubleTapExpired);
 
         SetupWindowChrome();
         ApplyAppearance();
+        InitializeDockedTreeLayout();
+        WelcomeIcon.Source = SettingsDialog.LoadAppIcon();
+        WelcomeIconFallback.Visibility = WelcomeIcon.Source is null ? Visibility.Visible : Visibility.Collapsed;
+        if (string.IsNullOrWhiteSpace(initialPath))
+        {
+            RefreshWelcomeShortcuts();
+        }
+        RootGrid.Loaded += (_, _) =>
+        {
+            if (IsWelcomeMode)
+            {
+                WelcomeOpenImageButton.Focus(FocusState.Programmatic);
+            }
+        };
 
         RootGrid.PreviewKeyDown += OnPreviewKeyDown;
         RootGrid.PreviewKeyUp += OnPreviewKeyUp;
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(OnRootPointerPressed), handledEventsToo: true);
         RootGrid.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnRootPointerWheelChanged), handledEventsToo: true);
         RootGrid.DragOver += OnDragOver;
-        RootGrid.DragLeave += (_, _) => DropOverlay.Opacity = 0;
+        RootGrid.DragLeave += (_, _) => SetDropFeedback(false);
         RootGrid.Drop += OnDrop;
 
         ContentHost.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), handledEventsToo: true);
@@ -251,7 +272,8 @@ public sealed partial class MainWindow : Window
             _dwellTimer.Stop();
             _hintTimer.Stop();
             _holdTimer.Stop();
-            _openButtonMagnet.Dispose();
+            _welcomeShortcutsGeneration++;
+            StopDockedTreeAnimation();
             _filmstripHideTimer.Stop();
             _undoTimer.Stop();
             _infoImage?.Dispose();
@@ -633,11 +655,84 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== open
 
+    private void WelcomePanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Fill the viewport on tall windows while still letting taller content scroll.
+        WelcomeScrollContent.MinHeight = e.NewSize.Height;
+    }
+
+    private async void RefreshWelcomeShortcuts()
+    {
+        int generation = ++_welcomeShortcutsGeneration;
+        string[] recent = AppConfig.Gallery.RecentBrowseFolders.ToArray();
+        var pinned = AppConfig.Gallery.PinnedFolders
+            .Select(Path.TrimEndingDirectorySeparator)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Keep the configured pin order, even where a pin is also in the recent list.
+        string[] candidates = recent.Concat(AppConfig.Gallery.PinnedFolders).ToArray();
+        List<WelcomeFolderShortcut> shortcuts = await Task.Run(() =>
+        {
+            const int limit = 4;
+            var result = new List<WelcomeFolderShortcut>(limit);
+            var checkedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string candidate in candidates)
+            {
+                AddIfAvailable(candidate);
+                if (checkedPaths.Count == limit)
+                {
+                    break;
+                }
+            }
+            if (result.Count < 2 && checkedPaths.Count < limit)
+            {
+                AddIfAvailable(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures,
+                    Environment.SpecialFolderOption.DoNotVerify));
+            }
+            if (result.Count < 2 && checkedPaths.Count < limit)
+            {
+                AddIfAvailable(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory,
+                    Environment.SpecialFolderOption.DoNotVerify));
+            }
+            return result;
+
+            void AddIfAvailable(string candidate)
+            {
+                string path = Path.TrimEndingDirectorySeparator(candidate);
+                if (path.Length > 0 && checkedPaths.Add(path) && Directory.Exists(path))
+                {
+                    result.Add(new WelcomeFolderShortcut(path, pinned.Contains(path)));
+                }
+            }
+        });
+        if (IsWelcomeMode && generation == _welcomeShortcutsGeneration)
+        {
+            WelcomeShortcuts.ItemsSource = shortcuts;
+            WelcomeQuickStart.Visibility = shortcuts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private void WelcomeShortcut_Click(object sender, RoutedEventArgs e)
+    {
+        if (sender is Button { Tag: string folder })
+        {
+            OpenPath(folder);
+        }
+    }
+
+    private void RememberBrowseFolder(string? folder)
+    {
+        if (!string.IsNullOrEmpty(folder))
+        {
+            AppConfig.Gallery.RememberBrowseFolder(folder);
+            AppConfig.TrySave(out _);
+        }
+    }
+
     private async void OpenPath(string rawPath) => await OpenPathAsync(rawPath, fromTree: false);
 
     /// <param name="fromTree">
-    /// Phase 4: a folder clicked in the tree. The folder is scanned before anything on screen
-    /// changes, so a folder without pictures only shows a hint and keeps the current picture.
+    /// A folder clicked in the tree. In the viewer, a folder without pictures shows a hint and
+    /// keeps the current picture.
     /// </param>
     private async Task OpenPathAsync(string rawPath, bool fromTree)
     {
@@ -691,6 +786,7 @@ public sealed partial class MainWindow : Window
                 EnterViewerMode();
                 _list?.Dispose();
                 _list = null;
+                _emptyGalleryDirectory = null;
                 _currentIndex = -1;
                 _shownIndex = -1;
                 _currentPath = path;
@@ -705,7 +801,8 @@ public sealed partial class MainWindow : Window
                 list.Dispose();  // a newer open superseded this one
                 return;
             }
-            if (status != NativeStatus.Ok)
+            bool openEmptyGallery = !isFile && status == NativeStatus.Empty && IsWelcomeMode;
+            if (status != NativeStatus.Ok && !openEmptyGallery)
             {
                 list.Dispose();
                 if (!isFile && fromTree)
@@ -730,6 +827,7 @@ public sealed partial class MainWindow : Window
             }
             _list?.Dispose();
             _list = list;
+            _emptyGalleryDirectory = openEmptyGallery ? path : null;
             if (!isFile)
             {
                 // Phase 6 (decision Q17): a folder opens in the thumbnail grid. The prefetch
@@ -737,6 +835,7 @@ public sealed partial class MainWindow : Window
                 _cacheListBound = false;
                 RefreshFilmstripSource();
                 EnterGalleryForList(focusPath: null);
+                RememberBrowseFolder(path);
                 return;
             }
             EnsureCache()?.SetList(list);  // prefetching around the selected image starts now
@@ -780,12 +879,16 @@ public sealed partial class MainWindow : Window
 
     private void ShowOpenError(string message)
     {
-        if (_viewerMode)
+        if (!IsWelcomeMode)
         {
             ShowHint(message);
             return;
         }
         WelcomeError.Text = message;
+        if (_welcomeShortcutsGeneration == 0)
+        {
+            RefreshWelcomeShortcuts();
+        }
         WelcomeError.Visibility = Visibility.Visible;
     }
 
@@ -796,10 +899,13 @@ public sealed partial class MainWindow : Window
             return;
         }
         _viewerMode = true;
+        SetDropFeedback(false);
         ApplyViewerSettings();
         Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
+        DockedTreeToggleButton.Visibility = Visibility.Collapsed;
+        TreeGlassButton.Visibility = Visibility.Visible;
         Viewer.Visibility = Visibility.Visible;
         StatusBar.Visibility = Visibility.Visible;
         EditButton.Visibility = _editing ? Visibility.Collapsed : Visibility.Visible;
@@ -1240,6 +1346,10 @@ public sealed partial class MainWindow : Window
             NativeImageInfo info = frame.Image!.Info;
             Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
             Viewer.SetPreview(frame.Image);
+            if (frame.Index == -1 && frame.Sequence == _sequence && _viewerMode)
+            {
+                RememberBrowseFolder(Path.GetDirectoryName(frame.Path));
+            }
             UpdateStatusBarMetadata(frame.Path, frame.Image);
             OnImageShown(frame.Path, frame.Image, playback: false);
         }
@@ -1371,9 +1481,9 @@ public sealed partial class MainWindow : Window
         {
             if (!repeat)
             {
-                if (_galleryMode)
+                if (!_viewerMode)
                 {
-                    SetDockedTreeCollapsed(!AppConfig.Gallery.DockedTreeCollapsed);  // Phase 6: docked tree
+                    ToggleDockedTree();
                 }
                 else
                 {
@@ -2174,10 +2284,10 @@ public sealed partial class MainWindow : Window
 
     private void OnTitleBarPointerActivity(object sender, PointerRoutedEventArgs e)
     {
-        Point zero = new(0, 0);
-        TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
         if (_viewerMode)
         {
+            Point zero = new(0, 0);
+            TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
             InfoGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
         }
     }
@@ -2193,9 +2303,9 @@ public sealed partial class MainWindow : Window
         // Cancel top-corner magnetic capture near the title bar boundary so heading up to
         // click "返回" / "编辑" / "设置" never pulls the floating tree button under the cursor.
         bool allowTopMagnet = p.Y >= 12.0;
-        TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true, allowMagnet: allowTopMagnet);
         if (_viewerMode)
         {
+            TreeGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true, allowMagnet: allowTopMagnet);
             PrevGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
             NextGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true);
             InfoGlassButton.UpdateProximity(p, ContentHost, pointerInsideHost: true, allowMagnet: allowTopMagnet);
@@ -2210,9 +2320,9 @@ public sealed partial class MainWindow : Window
         {
             RestartFilmstripHideTimer();
         }
-        TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
         if (_viewerMode)
         {
+            TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
             PrevGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
             NextGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
             InfoGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
@@ -2446,25 +2556,30 @@ public sealed partial class MainWindow : Window
 
     private void OnDragOver(object sender, DragEventArgs e)
     {
-        if (GalleryDragContext.Matches(e.DataView))
+        if (GalleryDragContext.Matches(e.DataView) || !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
+            SetDropFeedback(false);
             e.AcceptedOperation = DataPackageOperation.None;  // Phase 6: our own drag (only the tree accepts it)
-            return;
-        }
-        if (!e.DataView.Contains(StandardDataFormats.StorageItems))
-        {
-            e.AcceptedOperation = DataPackageOperation.None;
             return;
         }
         e.AcceptedOperation = DataPackageOperation.Copy;
         e.DragUIOverride.Caption = "打开";
         e.DragUIOverride.IsCaptionVisible = true;
-        DropOverlay.Opacity = 1;
+        SetDropFeedback(true);
+    }
+
+    private void SetDropFeedback(bool active)
+    {
+        bool welcomeDrag = active && IsWelcomeMode;
+        WelcomeDropOutline.Opacity = welcomeDrag ? 1 : 0;
+        WelcomeDropHint.Visibility = welcomeDrag ? Visibility.Collapsed : Visibility.Visible;
+        WelcomeDropActiveHint.Visibility = welcomeDrag ? Visibility.Visible : Visibility.Collapsed;
+        DropOverlay.Opacity = active && !welcomeDrag ? 1 : 0;
     }
 
     private async void OnDrop(object sender, DragEventArgs e)
     {
-        DropOverlay.Opacity = 0;
+        SetDropFeedback(false);
         if (_editing || _editorStarting || GalleryDragContext.Matches(e.DataView) ||
             !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
@@ -2654,9 +2769,9 @@ public sealed partial class MainWindow : Window
         EditButton.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
         UpdateBackButton();
         UpdateTitleBarInsets();
-        TreeGlassButton.Visibility = Visibility.Visible;
         if (_viewerMode)
         {
+            TreeGlassButton.Visibility = Visibility.Visible;
             InfoGlassButton.Visibility = Visibility.Visible;
             PrevGlassButton.Visibility = Visibility.Visible;
             NextGlassButton.Visibility = Visibility.Visible;
@@ -3382,6 +3497,7 @@ public sealed partial class MainWindow : Window
         _gallery?.Clear();
         _list?.Dispose();
         _list = null;
+        _emptyGalleryDirectory = null;
         RefreshFilmstripSource();
         _currentIndex = -1;
         _shownIndex = -1;
@@ -3397,8 +3513,22 @@ public sealed partial class MainWindow : Window
         PrevGlassButton.Visibility = Visibility.Collapsed;
         NextGlassButton.Visibility = Visibility.Collapsed;
         InfoGlassButton.Visibility = Visibility.Collapsed;
+        TreeGlassButton.Visibility = Visibility.Collapsed;
+        DockedTreeToggleButton.Visibility = Visibility.Visible;
+        if (_gallery is not null)
+        {
+            _gallery.Visibility = Visibility.Collapsed;
+        }
+        SetTreeOpen(false);
+        _welcomeTreeCollapsed = null;
+        ApplyDockedTreeLayout();
+        SetDropFeedback(false);
+        GalleryHost.Opacity = 1;
+        GalleryHost.Visibility = Visibility.Visible;
         WelcomePanel.Visibility = Visibility.Visible;
         WelcomeError.Visibility = Visibility.Collapsed;
+        RefreshWelcomeShortcuts();
+        WelcomeOpenImageButton.Focus(FocusState.Programmatic);
         UpdateTitle(null);
         UpdateFloatingBackdropMode();
         UpdateGlassSuppression();
