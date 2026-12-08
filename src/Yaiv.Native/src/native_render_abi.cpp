@@ -363,7 +363,7 @@ yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void
             return status;
         }
         const yaiv::core::DisplayState& old = renderer->display;
-        const bool changed = !renderer->displayKnown || old.hdrEnabled != q.state.hdrEnabled ||
+        const bool changed = q.outputChanged || !renderer->displayKnown || old.hdrEnabled != q.state.hdrEnabled ||
                              std::fabs(old.maxLuminanceNits - q.state.maxLuminanceNits) > 0.5f ||
                              std::fabs(old.sdrWhiteNits - q.state.sdrWhiteNits) > 0.5f;
         renderer->display = q.state;

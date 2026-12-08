@@ -71,7 +71,7 @@ target_include_directories(Yaiv.Native
 target_compile_definitions(Yaiv.Native PRIVATE YAIV_NATIVE_BUILD)
 # Phase 3A: Direct3D 11 / DXGI renderer (runtime HLSL compile via d3dcompiler_47),
 # Direct2D SVG, QueryDisplayConfig / MonitorFromWindow (user32), SHCreateMemStream.
-target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler d2d1 shlwapi user32)
+target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler d2d1 shlwapi user32 mscms)
 # Phase 5: DirectWrite text annotations (rendered through Direct2D into WIC bitmaps).
 target_link_libraries(Yaiv.Native PRIVATE dwrite)
 # Phase 6: IFileOpenDialog folder picker (SHCreateItemFromParsingName, CLSID_FileOpenDialog).

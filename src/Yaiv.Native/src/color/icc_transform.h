@@ -28,6 +28,11 @@ namespace yaiv::native::color {
 // Built with lcms2.
 bool LcmsAvailable() noexcept;
 
+// Signed sRGB grid (-0.75 through 1.25), transformed from linear scRGB
+// to the legacy SDR monitor's device RGB.
+inline constexpr std::uint32_t kDisplayLutEdge = 65;
+std::vector<std::uint16_t> MakeDisplayLut(std::span<const std::uint8_t> icc);
+
 struct ConvertRequest {
     core::PixelView view;
     std::span<const std::uint8_t> icc;  // embedded profile, may be empty

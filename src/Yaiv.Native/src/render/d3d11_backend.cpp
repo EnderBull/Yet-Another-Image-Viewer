@@ -13,14 +13,15 @@
 //   device lost: DXGI_ERROR_DEVICE_REMOVED / RESET -> recreate the device,
 //                shaders, swap chain (re-bound to the panel) and re-upload the
 //                layer textures from their decoded pixels
-//   HDR display: MonitorFromWindow -> IDXGIOutput6::GetDesc1 (colour space,
-//                luminance), QueryDisplayConfig SDR white level
+//   displays   : window's dominant monitor, Windows Advanced Color / SDR white,
+//                DXGI luminance and a device RGB transform for legacy SDR
 #include "render/render_backend.h"
 
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <dxgi1_6.h>
+#include <icm.h>
 #include <wrl/client.h>
 
 #include <algorithm>
@@ -28,10 +29,13 @@
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
+#include "color/icc_transform.h"
 #include "render/d3d11_shaders.h"
 #include "yaiv/core/color_transfer.h"
 
@@ -51,6 +55,8 @@ constexpr IID kIidSwapChainPanelNativeWinUI3 = {0x63aad0b8, 0x7c24, 0x40ff, {0x8
 
 constexpr DXGI_FORMAT kSwapChainFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
 constexpr float kDefaultSdrWhiteNits = 80.0f;
+
+enum class DisplayMode { Sdr, WideColorSdr, Hdr };
 
 std::string HrMessage(const char* what, HRESULT hr) {
     char buffer[200];
@@ -150,11 +156,11 @@ bool NeedsFrostedBlur(const core::RenderConstants& c) noexcept {
     return false;
 }
 
-float SdrWhiteNitsFor(HMONITOR monitor) {
+std::optional<DISPLAYCONFIG_PATH_INFO> DisplayPathFor(HMONITOR monitor) {
     MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
     if (monitor == nullptr || !::GetMonitorInfoW(monitor, &info)) {
-        return kDefaultSdrWhiteNits;
+        return std::nullopt;
     }
     std::vector<DISPLAYCONFIG_PATH_INFO> paths;
     std::vector<DISPLAYCONFIG_MODE_INFO> modes;
@@ -164,7 +170,7 @@ float SdrWhiteNitsFor(HMONITOR monitor) {
         UINT32 modeCount = 0;
         rc = ::GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &pathCount, &modeCount);
         if (rc != ERROR_SUCCESS) {
-            return kDefaultSdrWhiteNits;
+            return std::nullopt;
         }
         paths.resize(pathCount);
         modes.resize(modeCount);
@@ -174,11 +180,11 @@ float SdrWhiteNitsFor(HMONITOR monitor) {
             break;
         }
         if (rc != ERROR_INSUFFICIENT_BUFFER) {
-            return kDefaultSdrWhiteNits;
+            return std::nullopt;
         }
     }
     if (rc != ERROR_SUCCESS) {
-        return kDefaultSdrWhiteNits;
+        return std::nullopt;
     }
     for (const DISPLAYCONFIG_PATH_INFO& path : paths) {
         DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
@@ -190,17 +196,80 @@ float SdrWhiteNitsFor(HMONITOR monitor) {
             std::wcscmp(source.viewGdiDeviceName, info.szDevice) != 0) {
             continue;
         }
-        DISPLAYCONFIG_SDR_WHITE_LEVEL white{};
-        white.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL;
-        white.header.size = sizeof(white);
-        white.header.adapterId = path.targetInfo.adapterId;
-        white.header.id = path.targetInfo.id;
-        if (::DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.SDRWhiteLevel > 0) {
-            // SDRWhiteLevel: 1000 == 80 nits.
-            return static_cast<float>(white.SDRWhiteLevel) / 1000.0f * kDefaultSdrWhiteNits;
-        }
+        return path;
+    }
+    return std::nullopt;
+}
+
+float SdrWhiteNitsFor(const DISPLAYCONFIG_PATH_TARGET_INFO& target) {
+    DISPLAYCONFIG_SDR_WHITE_LEVEL white{};
+    white.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof(white), target.adapterId, target.id};
+    if (::DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.SDRWhiteLevel > 0) {
+        return static_cast<float>(white.SDRWhiteLevel) / 1000.0f * kDefaultSdrWhiteNits;
     }
     return kDefaultSdrWhiteNits;
+}
+
+DisplayMode DisplayModeFor(const DISPLAYCONFIG_PATH_TARGET_INFO& target, bool dxgiHdr) {
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO_2 current{};
+    current.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2, sizeof(current), target.adapterId, target.id};
+    if (::DisplayConfigGetDeviceInfo(&current.header) == ERROR_SUCCESS) {
+        if (current.activeColorMode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR) {
+            return DisplayMode::Hdr;
+        }
+        return current.activeColorMode == DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG
+            ? DisplayMode::WideColorSdr : DisplayMode::Sdr;
+    }
+    // Older Windows reports HDR and automatic SDR color management with one flag.
+    if (dxgiHdr) {
+        return DisplayMode::Hdr;
+    }
+    DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO legacy{};
+    legacy.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO, sizeof(legacy), target.adapterId, target.id};
+    return ::DisplayConfigGetDeviceInfo(&legacy.header) == ERROR_SUCCESS && legacy.advancedColorEnabled
+        ? DisplayMode::WideColorSdr : DisplayMode::Sdr;
+}
+
+std::filesystem::path LegacyDisplayProfile(const DISPLAYCONFIG_PATH_INFO& display) {
+    WCS_PROFILE_MANAGEMENT_SCOPE scope{};
+    const auto adapter = display.targetInfo.adapterId;
+    const auto source = display.sourceInfo.id;
+    if (FAILED(::ColorProfileGetDisplayUserScope(adapter, source, &scope))) {
+        return {};
+    }
+    wchar_t* name = nullptr;
+    const auto status = ::ColorProfileGetDisplayDefault(scope, adapter, source, CPT_ICC,
+                                                         CPST_STANDARD_DISPLAY_COLOR_MODE, &name);
+    const std::unique_ptr<wchar_t, decltype(&::LocalFree)> profile(name, &::LocalFree);
+    if (FAILED(status) || !profile || *profile.get() == L'\0') {
+        return {};
+    }
+    return std::filesystem::path(profile.get());
+}
+
+std::vector<std::uint8_t> ReadDisplayProfile(const std::filesystem::path& path) {
+    // WCS resolves both a filename in the Windows color directory and a full path.
+    const auto& name = path.native();
+    PROFILE input{PROFILE_FILENAME, const_cast<wchar_t*>(name.c_str()),
+                  static_cast<DWORD>((name.size() + 1) * sizeof(wchar_t))};
+    const auto profile = ::OpenColorProfileW(&input, PROFILE_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_EXISTING);
+    if (!profile) {
+        return {};
+    }
+    // HPROFILE is a Windows handle, but must be closed via CloseColorProfile.
+    const std::unique_ptr<void, decltype(&::CloseColorProfile)> handle(profile, &::CloseColorProfile);
+    DWORD bytes = 0;
+    ::GetColorProfileFromHandle(handle.get(), nullptr, &bytes);
+    constexpr auto maxProfileBytes = 32u * 1024 * 1024;
+    if (bytes == 0 || bytes > maxProfileBytes) {
+        return {};
+    }
+    std::vector<std::uint8_t> data(bytes);
+    if (!::GetColorProfileFromHandle(handle.get(), data.data(), &bytes)) {
+        return {};
+    }
+    data.resize(bytes);
+    return data;
 }
 
 class D3D11Backend final : public IRenderBackend {
@@ -251,7 +320,6 @@ public:
             error = HrMessage("ISwapChainPanelNative::SetSwapChain", hr);
             return YAIV_E_FAILED;
         }
-        ApplyColorSpace();
         panelNative_ = native;
         return YAIV_OK;
     }
@@ -286,12 +354,12 @@ public:
                 error = HrMessage("IDXGISwapChain::ResizeBuffers", hr);
                 return YAIV_E_FAILED;
             }
-            if (!CreateRenderTarget(error)) {
+            if (!CreateRenderTarget(swapChain_.Get(), rtv_.GetAddressOf(), error)) {
                 return YAIV_E_FAILED;
             }
             width_ = requestedWidth_;
             height_ = requestedHeight_;
-            ApplyColorSpace();
+            SetColorSpace(swapChain_.Get(), swapChainMode_);
         }
         ApplyMatrix();
         return YAIV_OK;
@@ -349,9 +417,12 @@ public:
             gpuConstants.target[3] = 1.0f / gpuConstants.target[1];
             // Signal swap-chain output mode to PSMain:
             //   z = premultiplied alpha output (for DXGI_ALPHA_MODE_PREMULTIPLIED over Mica)
-            //   w = linear-to-sRGB encoding (for SDR G22 swap chains)
+            //   w = device RGB or sRGB encoding (legacy SDR swap chains)
+            const bool linearOutput = swapChainMode_ != DisplayMode::Sdr;
+            auto* displayLut = !linearOutput && displayMode_ == DisplayMode::Sdr ? displayLutView_.Get() : nullptr;
             gpuConstants.frostedBrightness[2] = alphaIgnored_ ? 0.0f : 1.0f;
-            gpuConstants.frostedBrightness[3] = hdrSwapChain_ ? 0.0f : 1.0f;
+            gpuConstants.frostedBrightness[3] = linearOutput ? 0.0f : 1.0f;
+            gpuConstants.bgColorA[3] = displayLut ? 1.0f : 0.0f;
 
             D3D11_MAPPED_SUBRESOURCE mapped{};
             HRESULT hr = context_->Map(constants_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
@@ -377,7 +448,7 @@ public:
                 const bool dark = gpuConstants.peaks[3] > 0.5f;
                 const float srgbLevel = dark ? (0x1C / 255.0f) : (0xF3 / 255.0f);
                 const float bgScale = gpuConstants.peaks[2] > 0.0f ? gpuConstants.peaks[2] : gpuConstants.tone[2];
-                const float clearVal = hdrSwapChain_ ? (core::SrgbToLinear(srgbLevel) * bgScale) : srgbLevel;
+                const float clearVal = linearOutput ? (core::SrgbToLinear(srgbLevel) * bgScale) : srgbLevel;
                 clear[0] = clearVal;
                 clear[1] = clearVal;
                 clear[2] = clearVal;
@@ -385,12 +456,13 @@ public:
             }
             ID3D11SamplerState* samplers[3] = {linear_.Get(), point_.Get(), bilinear_.Get()};
             ID3D11Buffer* cb = constants_.Get();
-            ID3D11ShaderResourceView* mainViews[5] = {
+            ID3D11ShaderResourceView* mainViews[] = {
                 views[0],
                 views[1],
                 useBlur ? blurSceneHalf_.srv.Get() : nullptr,
                 useBlur ? blurMid_.srv.Get() : nullptr,
                 useBlur ? blurHigh_.srv.Get() : nullptr,
+                displayLut,
             };
             context_->OMSetRenderTargets(1, &rtv, nullptr);
             context_->RSSetViewports(1, &viewport);
@@ -402,11 +474,11 @@ public:
             context_->PSSetShader(ps_.Get(), nullptr, 0);
             context_->PSSetConstantBuffers(0, 1, &cb);
             context_->PSSetSamplers(0, 3, samplers);
-            context_->PSSetShaderResources(0, 5, mainViews);
+            context_->PSSetShaderResources(0, static_cast<UINT>(std::size(mainViews)), mainViews);
             context_->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFFu);
             context_->Draw(3, 0);
-            ID3D11ShaderResourceView* none[5] = {nullptr, nullptr, nullptr, nullptr, nullptr};
-            context_->PSSetShaderResources(0, 5, none);
+            ID3D11ShaderResourceView* none[std::size(mainViews)]{};
+            context_->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
 
             // Sync interval 0: the compositor picks the newest frame at the next
             // vblank; the UI thread is never blocked on vsync.
@@ -430,9 +502,11 @@ public:
         const HWND window = static_cast<HWND>(hwnd);
         HMONITOR monitor = window != nullptr ? ::MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
                                              : ::MonitorFromPoint(POINT{0, 0}, MONITOR_DEFAULTTOPRIMARY);
-        const bool stale = !displayFactory_ || !displayFactory_->IsCurrent() || monitor != lastMonitor_ || !displayValid_;
-        if (stale) {
-            if (!displayFactory_ || !displayFactory_->IsCurrent()) {
+        const bool monitorChanged = monitor != lastMonitor_ || !displayValid_;
+        const auto now = ::GetTickCount64();
+        if (monitorChanged || now >= nextDisplayQuery_) {
+            const bool factoryChanged = !displayFactory_ || !displayFactory_->IsCurrent();
+            if (factoryChanged) {
                 displayFactory_.Reset();
                 const HRESULT hr = ::CreateDXGIFactory1(IID_PPV_ARGS(&displayFactory_));
                 if (FAILED(hr)) {
@@ -440,21 +514,39 @@ public:
                     return YAIV_E_FAILED;
                 }
             }
-            lastDisplay_ = DisplayQuery{};
-            lastDisplay_.state.sdrWhiteNits = kDefaultSdrWhiteNits;
-            FindOutput(monitor, lastDisplay_);
+            DisplayQuery current{};
+            FindOutput(monitor, current);
+            auto mode = current.state.hdrEnabled ? DisplayMode::Hdr : DisplayMode::Sdr;
+            const auto path = DisplayPathFor(monitor);
+            if (path) {
+                mode = DisplayModeFor(path->targetInfo, current.state.hdrEnabled);
+            }
+            current.state.hdrEnabled = mode == DisplayMode::Hdr;
+            current.state.sdrWhiteNits = current.state.hdrEnabled && path
+                ? SdrWhiteNitsFor(path->targetInfo) : kDefaultSdrWhiteNits;
+
+            const bool profileChanged = mode == DisplayMode::Sdr &&
+                UpdateDisplayProfile(path ? LegacyDisplayProfile(*path) : std::filesystem::path{});
+            current.outputChanged = monitorChanged || factoryChanged || mode != displayMode_ || profileChanged;
             lastMonitor_ = monitor;
+            displayMode_ = mode;
+            lastDisplay_ = current;
             displayValid_ = true;
+            nextDisplayQuery_ = now + 1000;
+
+            if (swapChain_ && mode != swapChainMode_) {
+                std::string swapError;
+                if (CreateSwapChainForMode(mode, swapError)) {
+                    lastDisplay_.outputChanged = true;
+                }
+            }
         }
         out = lastDisplay_;
-        // The SDR brightness slider does not invalidate the factory: re-read it every time.
-        out.state.sdrWhiteNits = out.state.hdrEnabled ? SdrWhiteNitsFor(monitor) : kDefaultSdrWhiteNits;
-        // Dynamically switch between native SDR (10-bit G22) and true HDR (FP16 G10) swap chains
-        // when the user toggles Windows HDR or drags the window across SDR/HDR monitors.
-        if (swapChain_ && out.state.hdrEnabled != hdrSwapChain_) {
-            std::string swapError;
-            RecreateSwapChainForMode(out.state.hdrEnabled, swapError);
+        if (swapChain_ && displayMode_ != swapChainMode_) {
+            // Creation is transactional. Render for the retained surface until the next retry.
+            out.state.hdrEnabled = false;
         }
+        lastDisplay_.outputChanged = false;
         return YAIV_OK;
     }
 
@@ -471,14 +563,58 @@ public:
     }
 
 private:
+    bool UpdateDisplayProfile(std::filesystem::path path) {
+        std::filesystem::file_time_type modified{};
+        if (path.is_absolute()) {
+            std::error_code error;
+            modified = std::filesystem::last_write_time(path, error);
+            if (error) {
+                path.clear();
+                modified = {};
+            }
+        }
+        if (path == displayProfilePath_ && modified == displayProfileModified_) {
+            return false;
+        }
+        displayLutPixels_.clear();
+        if (!path.empty()) {
+            displayLutPixels_ = color::MakeDisplayLut(ReadDisplayProfile(path));
+        }
+        displayProfilePath_ = std::move(path);
+        displayProfileModified_ = modified;
+        CreateDisplayLutView();
+        return true;
+    }
+
+    void CreateDisplayLutView() {
+        displayLutView_.Reset();
+        if (!device_ || displayLutPixels_.empty()) {
+            return;
+        }
+        constexpr UINT edge = color::kDisplayLutEdge;
+        const D3D11_TEXTURE3D_DESC desc{edge, edge, edge, 1, DXGI_FORMAT_R16G16B16A16_UNORM,
+                                         D3D11_USAGE_IMMUTABLE, D3D11_BIND_SHADER_RESOURCE, 0, 0};
+        const D3D11_SUBRESOURCE_DATA pixels{displayLutPixels_.data(), edge * 8, edge * edge * 8};
+        ComPtr<ID3D11Texture3D> lut;
+        HRESULT hr = device_->CreateTexture3D(&desc, &pixels, &lut);
+        if (SUCCEEDED(hr)) {
+            hr = device_->CreateShaderResourceView(lut.Get(), nullptr, &displayLutView_);
+        }
+        if (FAILED(hr)) {
+            HrMessage("Create SDR display profile texture", hr);
+        }
+    }
+
     std::uint32_t MaxTextureDimension() const noexcept {
         return featureLevel_ >= D3D_FEATURE_LEVEL_11_0 ? 16384u : 8192u;
     }
 
     bool CompileShaders(std::string& error) {
+        std::string source(kImageShaderHlsl);
+        source += kImageShaderMainHlsl;
         const auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {
             ComPtr<ID3DBlob> messages;
-            const HRESULT hr = ::D3DCompile(kImageShaderHlsl, sizeof(kImageShaderHlsl) - 1, "yaiv_image.hlsl", nullptr,
+            const HRESULT hr = ::D3DCompile(source.data(), source.size(), "yaiv_image.hlsl", nullptr,
                                             nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS,
                                             0, &blob, &messages);
             if (FAILED(hr)) {
@@ -638,6 +774,7 @@ private:
         bilinear_ = bilinear;
         point_ = point;
         raster_ = raster;
+        CreateDisplayLutView();
         return true;
     }
 
@@ -647,32 +784,11 @@ private:
             std::string ignored;
             QueryDisplay(nullptr, init, ignored);
         }
-        return CreateSwapChainForMode(lastDisplay_.state.hdrEnabled, error);
+        return CreateSwapChainForMode(displayMode_, error) ||
+            (displayMode_ != DisplayMode::Sdr && CreateSwapChainForMode(DisplayMode::Sdr, error));
     }
 
-    bool RecreateSwapChainForMode(bool wantHdr, std::string& error) {
-        ReleaseBlurPyramid();
-        rtv_.Reset();
-        if (context_) {
-            context_->OMSetRenderTargets(0, nullptr, nullptr);
-            context_->Flush();
-        }
-        swapChain_.Reset();
-        if (!CreateSwapChainForMode(wantHdr, error)) {
-            return false;
-        }
-        if (panelNative_) {
-            const HRESULT hr = panelNative_->SetSwapChain(swapChain_.Get());
-            if (FAILED(hr)) {
-                error = HrMessage("ISwapChainPanelNative::SetSwapChain (HDR/SDR switch)", hr);
-                return false;
-            }
-            ApplyColorSpace();
-        }
-        return true;
-    }
-
-    bool CreateSwapChainForMode(bool wantHdr, std::string& error) {
+    bool CreateSwapChainForMode(DisplayMode mode, std::string& error) {
         ComPtr<IDXGIDevice> dxgiDevice;
         ComPtr<IDXGIAdapter> adapter;
         ComPtr<IDXGIFactory2> factory;
@@ -688,88 +804,82 @@ private:
             return false;
         }
 
-        // On HDR displays: use FP16 linear scRGB (R16G16B16A16_FLOAT + ALPHA_MODE_IGNORE + G10_NONE_P709)
-        // for unclamped HDR direct scanout.
-        // On SDR displays: use WinUI-native BGRA8 premultiplied sRGB (B8G8R8A8_UNORM + ALPHA_MODE_PREMULTIPLIED
-        // + G22_NONE_P709) so the swap chain matches DWM's desktop composition surface identically and never
-        // triggers NVIDIA/Win11 opaque Hardware MPO idle-demotion brightness jumps.
-        const DXGI_FORMAT hdrFormats[] = {DXGI_FORMAT_R16G16B16A16_FLOAT};
-        const DXGI_FORMAT sdrFormats[] = {DXGI_FORMAT_B8G8R8A8_UNORM};
-        const DXGI_FORMAT* formats = wantHdr ? hdrFormats : sdrFormats;
-        const std::size_t formatCount = wantHdr ? std::size(hdrFormats) : std::size(sdrFormats);
-
+        // Advanced Color consumes scRGB. Legacy SDR preserves the WinUI-native
+        // BGRA8 composition path, including its SDR brightness stability.
         DXGI_SWAP_CHAIN_DESC1 desc{};
         desc.Width = requestedWidth_;
         desc.Height = requestedHeight_;
+        desc.Format = mode == DisplayMode::Sdr ? DXGI_FORMAT_B8G8R8A8_UNORM : kSwapChainFormat;
         desc.Stereo = FALSE;
         desc.SampleDesc.Count = 1;
         desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
         desc.BufferCount = 2;
         desc.Scaling = DXGI_SCALING_STRETCH;  // the only scaling composition swap chains accept
 
-        bool alphaIgnored = wantHdr;
         ComPtr<IDXGISwapChain1> swapChain;
         hr = E_FAIL;
         const DXGI_ALPHA_MODE hdrAlphas[] = {DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED};
         const DXGI_ALPHA_MODE sdrAlphas[] = {DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_ALPHA_MODE_IGNORE};
-        const DXGI_ALPHA_MODE* alphas = wantHdr ? hdrAlphas : sdrAlphas;
-        for (std::size_t fi = 0; fi < formatCount && FAILED(hr); ++fi) {
-            desc.Format = formats[fi];
-            const DXGI_SWAP_EFFECT effects[] = {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL};
-            for (DXGI_SWAP_EFFECT fx : effects) {
-                for (std::size_t ai = 0; ai < 2; ++ai) {
-                    desc.SwapEffect = fx;
-                    desc.AlphaMode = alphas[ai];
-                    alphaIgnored = (alphas[ai] == DXGI_ALPHA_MODE_IGNORE);
-                    hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
-                    if (SUCCEEDED(hr)) {
-                        break;
-                    }
-                }
+        const auto& alphas = mode == DisplayMode::Hdr ? hdrAlphas : sdrAlphas;
+        const DXGI_SWAP_EFFECT effects[] = {DXGI_SWAP_EFFECT_FLIP_DISCARD, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL};
+        for (const auto effect : effects) {
+            desc.SwapEffect = effect;
+            for (const auto alpha : alphas) {
+                desc.AlphaMode = alpha;
+                hr = factory->CreateSwapChainForComposition(device_.Get(), &desc, nullptr, &swapChain);
                 if (SUCCEEDED(hr)) {
                     break;
                 }
             }
+            if (SUCCEEDED(hr)) {
+                break;
+            }
         }
         if (FAILED(hr)) {
-            error = HrMessage(wantHdr ? "CreateSwapChainForComposition(HDR FP16)" : "CreateSwapChainForComposition(SDR G22)", hr);
+            error = HrMessage("CreateSwapChainForComposition", hr);
             return false;
         }
-        alphaIgnored_ = alphaIgnored;
-        hdrSwapChain_ = wantHdr;
-        swapChain_ = swapChain;
-        ApplyColorSpace();
-        if (!CreateRenderTarget(error)) {
-            swapChain_.Reset();
+        hr = SetColorSpace(swapChain.Get(), mode);
+        if (FAILED(hr) && mode != DisplayMode::Sdr) {
+            error = HrMessage("SetColorSpace1(scRGB)", hr);
             return false;
         }
+        ComPtr<ID3D11RenderTargetView> rtv;
+        if (!CreateRenderTarget(swapChain.Get(), rtv.GetAddressOf(), error)) {
+            return false;
+        }
+        if (panelNative_) {
+            hr = panelNative_->SetSwapChain(swapChain.Get());
+            if (FAILED(hr)) {
+                error = HrMessage("ISwapChainPanelNative::SetSwapChain", hr);
+                return false;
+            }
+        }
+        ReleaseBlurPyramid();
+        context_->OMSetRenderTargets(0, nullptr, nullptr);
+        alphaIgnored_ = desc.AlphaMode == DXGI_ALPHA_MODE_IGNORE;
+        swapChainMode_ = mode;
+        swapChain_ = std::move(swapChain);
+        rtv_ = std::move(rtv);
         width_ = desc.Width;
         height_ = desc.Height;
         ApplyMatrix();
         return true;
     }
 
-    void ApplyColorSpace() {
+    static HRESULT SetColorSpace(IDXGISwapChain1* swapChain, DisplayMode mode) {
         ComPtr<IDXGISwapChain3> swapChain3;
-        if (!swapChain_ || FAILED(swapChain_.As(&swapChain3))) {
-            return;
-        }
-        const DXGI_COLOR_SPACE_TYPE cs = hdrSwapChain_ ? DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
-                                                       : DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709;
-        const HRESULT hr = swapChain3->SetColorSpace1(cs);
-        char msg[160];
-        std::snprintf(msg, sizeof(msg),
-                      "D3D11 renderer: SetColorSpace1(%s) hr=0x%08lX alphaIgnored=%d\n",
-                      hdrSwapChain_ ? "G10_NONE_P709" : "G22_NONE_P709",
-                      static_cast<unsigned long>(hr), alphaIgnored_ ? 1 : 0);
-        ::OutputDebugStringA(msg);
+        const HRESULT hr = swapChain->QueryInterface(IID_PPV_ARGS(&swapChain3));
+        const auto space = mode == DisplayMode::Sdr ? DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+                                                   : DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709;
+        return FAILED(hr) ? hr : swapChain3->SetColorSpace1(space);
     }
 
-    bool CreateRenderTarget(std::string& error) {
+    bool CreateRenderTarget(IDXGISwapChain1* swapChain, ID3D11RenderTargetView** rtv, std::string& error) {
         ComPtr<ID3D11Texture2D> backBuffer;
-        HRESULT hr = swapChain_->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
+        HRESULT hr = swapChain->GetBuffer(0, IID_PPV_ARGS(&backBuffer));
         if (SUCCEEDED(hr)) {
-            hr = device_->CreateRenderTargetView(backBuffer.Get(), nullptr, &rtv_);
+            hr = device_->CreateRenderTargetView(backBuffer.Get(), nullptr, rtv);
         }
         if (FAILED(hr)) {
             error = HrMessage("CreateRenderTargetView(back buffer)", hr);
@@ -1041,6 +1151,7 @@ private:
         bilinear_.Reset();
         point_.Reset();
         raster_.Reset();
+        displayLutView_.Reset();
         {
             std::lock_guard lock(deviceMutex_);
             device_.Reset();
@@ -1052,22 +1163,15 @@ private:
             if (!CreateSwapChain(error)) {
                 return false;
             }
-            const HRESULT hr = panelNative_->SetSwapChain(swapChain_.Get());
-            if (FAILED(hr)) {
-                error = HrMessage("ISwapChainPanelNative::SetSwapChain (after device reset)", hr);
-                rtv_.Reset();
-                swapChain_.Reset();
-                return false;
-            }
         }
         return true;
     }
 
     void FindOutput(HMONITOR monitor, DisplayQuery& out) {
         ComPtr<IDXGIAdapter1> adapter;
-        for (UINT a = 0; displayFactory_->EnumAdapters1(a, &adapter) != DXGI_ERROR_NOT_FOUND; ++a) {
+        for (UINT a = 0; SUCCEEDED(displayFactory_->EnumAdapters1(a, &adapter)); ++a) {
             ComPtr<IDXGIOutput> output;
-            for (UINT o = 0; adapter->EnumOutputs(o, &output) != DXGI_ERROR_NOT_FOUND; ++o) {
+            for (UINT o = 0; SUCCEEDED(adapter->EnumOutputs(o, &output)); ++o) {
                 DXGI_OUTPUT_DESC desc{};
                 if (FAILED(output->GetDesc(&desc)) || desc.Monitor != monitor) {
                     continue;
@@ -1138,13 +1242,19 @@ private:
     float scaleX_ = 1.0f;
     float scaleY_ = 1.0f;
     bool alphaIgnored_ = false;
-    bool hdrSwapChain_ = false;
+    DisplayMode swapChainMode_ = DisplayMode::Sdr;
 
     // Display (UI thread).
     ComPtr<IDXGIFactory1> displayFactory_;
     HMONITOR lastMonitor_ = nullptr;
     DisplayQuery lastDisplay_{};
     bool displayValid_ = false;
+    DisplayMode displayMode_ = DisplayMode::Sdr;
+    ULONGLONG nextDisplayQuery_ = 0;
+    std::filesystem::path displayProfilePath_;
+    std::filesystem::file_time_type displayProfileModified_{};
+    std::vector<std::uint16_t> displayLutPixels_;
+    ComPtr<ID3D11ShaderResourceView> displayLutView_;
 };
 
 }  // namespace

@@ -254,9 +254,9 @@ public sealed partial class MainWindow : Window
             {
                 UpdateMinimumWindowSize();
             }
-            if (args.DidPositionChange)
+            if (args.DidPositionChange || args.DidSizeChange)
             {
-                Viewer.RefreshDisplay();  // dragged to another monitor: HDR state / SDR white may differ
+                Viewer.RefreshDisplay();  // moving or resizing can change the dominant monitor
             }
         };
 
@@ -1900,9 +1900,9 @@ public sealed partial class MainWindow : Window
 
         if (hdr)
         {
-            bool hdrOut = Viewer.HdrOutputEnabled;
+            bool hdrOut = Viewer.DisplayIsHdr && Viewer.HdrOutputEnabled;
             HdrButtonText.Text = hdrOut ? "HDR" : "SDR";
-            string key = hdrOut && Viewer.DisplayIsHdr ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush";
+            string key = hdrOut ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush";
             if (Application.Current.Resources.TryGetValue(key, out object? brush) && brush is Brush b)
             {
                 HdrButtonText.Foreground = b;

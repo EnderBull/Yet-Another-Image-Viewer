@@ -480,6 +480,58 @@ bool LcmsAvailable() noexcept {
 #endif
 }
 
+std::vector<std::uint16_t> MakeDisplayLut(std::span<const std::uint8_t> icc) {
+#if defined(YAIV_HAVE_LCMS2)
+    auto& lcms = Lcms();
+    if (!lcms.Ready() || icc.empty() || icc.size() > std::numeric_limits<cmsUInt32Number>::max()) {
+        return {};
+    }
+    ProfileHandle display{cmsOpenProfileFromMemTHR(lcms.Context(), icc.data(), static_cast<cmsUInt32Number>(icc.size()))};
+    if (!display.h || cmsGetDeviceClass(display.h) != cmsSigDisplayClass || cmsGetColorSpace(display.h) != cmsSigRgbData) {
+        return {};
+    }
+    TransformHandle transform{cmsCreateTransformTHR(lcms.Context(), lcms.Linear(), TYPE_RGB_FLT, display.h,
+                                                    TYPE_RGB_FLT, INTENT_RELATIVE_COLORIMETRIC,
+                                                    cmsFLAGS_BLACKPOINTCOMPENSATION | cmsFLAGS_NOOPTIMIZE)};
+    if (!transform.t) {
+        return {};
+    }
+    constexpr auto edge = kDisplayLutEdge;
+    std::array<float, edge> values{};
+    for (std::uint32_t i = 0; i < edge; ++i) {
+        values[i] = core::SrgbToLinear(-0.75f + 2.0f * static_cast<float>(i) / (edge - 1));
+    }
+    std::vector<std::uint16_t> lut(static_cast<std::size_t>(edge) * edge * edge * 4);
+    std::array<float, edge * 3> row{};
+    std::array<float, edge * 3> converted{};
+    auto out = lut.begin();
+    for (float blue : values) {
+        for (float green : values) {
+            for (std::uint32_t red = 0; red < edge; ++red) {
+                row[red * 3] = values[red];
+                row[red * 3 + 1] = green;
+                row[red * 3 + 2] = blue;
+            }
+            cmsDoTransform(transform.t, row.data(), converted.data(), edge);
+            for (std::uint32_t red = 0; red < edge; ++red) {
+                for (std::uint32_t channel = 0; channel < 3; ++channel) {
+                    const float value = converted[red * 3 + channel];
+                    if (!std::isfinite(value)) {
+                        return {};
+                    }
+                    *out++ = static_cast<std::uint16_t>(std::lround(std::clamp(value, 0.0f, 1.0f) * 65535.0f));
+                }
+                *out++ = 65535;
+            }
+        }
+    }
+    return lut;
+#else
+    (void)icc;
+    return {};
+#endif
+}
+
 DecodeStatus ConvertToImage(core::DecodedImage& image, const ConvertRequest& r, std::string* note) {
     if (!r.view.Valid()) {
         return DecodeStatus::Corrupt;

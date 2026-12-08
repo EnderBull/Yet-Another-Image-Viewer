@@ -94,10 +94,12 @@ internal sealed unsafe class D3DRenderer : IDisposable
     public int Render(in NativeRenderParams parameters) => NativeMethods.RendererRender(Handle, in parameters);
 
     /// <summary>Re-reads the HDR state of the monitor showing <paramref name="hwnd"/>.</summary>
-    public bool UpdateDisplay(nint hwnd, out NativeDisplayInfo info)
+    public bool TryUpdateDisplay(nint hwnd, out NativeDisplayInfo info, out bool changed)
     {
         info = new NativeDisplayInfo { StructSize = (uint)sizeof(NativeDisplayInfo) };
-        return NativeMethods.RendererUpdateDisplay(Handle, hwnd, ref info, out int changed) == NativeStatus.Ok && changed != 0;
+        var status = NativeMethods.RendererUpdateDisplay(Handle, hwnd, ref info, out int value);
+        changed = value != 0;
+        return status == NativeStatus.Ok;
     }
 
     public void SetFrostedCircles(ReadOnlySpan<NativeFrostedCircle> circles)

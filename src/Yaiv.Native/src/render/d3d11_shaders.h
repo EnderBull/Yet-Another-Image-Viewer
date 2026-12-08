@@ -20,7 +20,7 @@ cbuffer RenderConstants : register(b0)
     float4 LayerParams[2]; // enabled, nearest, encoding (0 sRGB8, 1 linear half), 0
     float4 Tone;           // outputMode, contentScale, whiteScale, toneMapOperator
     float4 Peaks;          // contentPeakRel, displayPeakRel, bgWhiteScale, darkTheme
-    float4 BgColorA;       // linear RGB, 1
+    float4 BgColorA;       // linear RGB, use legacy SDR display LUT
     float4 BgColorB;
     float4 BgParams;       // checkerSize, originX, originY, checkerboard
     float4 Target;         // width, height, 1/width, 1/height
@@ -42,6 +42,7 @@ Texture2D<float4> Layer1 : register(t1);
 Texture2D<float4> BlurLow : register(t2);  // Kawase source during blur passes; 1/2-res soft scene in PSMain
 Texture2D<float4> BlurMid : register(t3);  // 1/4-res Dual Kawase mid blur (~14px)
 Texture2D<float4> BlurHigh : register(t4); // 1/4-res Dual Kawase deep blur (~38px, silky frosted glass)
+Texture3D<float4> DisplayLut : register(t5);
 SamplerState LinearClamp : register(s0);
 SamplerState PointClamp : register(s1);
 SamplerState BilinearClamp : register(s2);
@@ -70,12 +71,26 @@ float3 SrgbToLinear(float3 c)
     return s * l;
 }
 
-float3 LinearToSrgb(float3 c)
+float3 EncodeSrgb(float3 c)
 {
-    c = saturate(c);
     float3 lo = c * 12.92;
     float3 hi = 1.055 * pow(c, 1.0 / 2.4) - 0.055;
     return lerp(lo, hi, step(0.0031308, c));
+}
+
+float3 EncodeSdrOutput(float3 linearRgb, bool useDisplayProfile)
+{
+    [branch] if (useDisplayProfile)
+    {
+        // Match the signed sRGB sampling grid in MakeDisplayLut. Offset
+        // by half a texel so texture filtering interpolates between samples.
+        uint edge, height, depth;
+        DisplayLut.GetDimensions(edge, height, depth);
+        float3 encoded = sign(linearRgb) * EncodeSrgb(abs(linearRgb));
+        float3 grid = saturate((encoded + 0.75) * 0.5);
+        return DisplayLut.SampleLevel(BilinearClamp, (grid * (edge - 1) + 0.5) / edge, 0).rgb;
+    }
+    return EncodeSrgb(saturate(linearRgb));
 }
 
 float Shoulder(float x, float white)
@@ -339,6 +354,9 @@ float3 ApplyFrostedSurface(float3 blurred, float3 baseTintSrgb, float opacity, f
     return lerp(glassBg, tint, opacity);
 }
 
+)hlsl";
+
+inline constexpr char kImageShaderMainHlsl[] = R"hlsl(
 float4 PSMain(VSOut input) : SV_Target
 {
     float2 p = input.pos.xy; // pixel centre in swap chain pixels
@@ -391,7 +409,7 @@ float4 PSMain(VSOut input) : SV_Target
         if (!insideImage)
             discard;
         if (encodeSdr)
-            baseCol = LinearToSrgb(baseCol);
+            baseCol = EncodeSdrOutput(baseCol, BgColorA.w > 0.5);
         return float4(baseCol, 1.0);
     }
 
@@ -425,7 +443,7 @@ float4 PSMain(VSOut input) : SV_Target
 
     bool premulAlpha = FrostedBrightness.z > 0.5;
     if (encodeSdr)
-        col = LinearToSrgb(col);
+        col = EncodeSdrOutput(col, insideImage && BgColorA.w > 0.5);
     if (premulAlpha && !insideImage)
     {
         float outAlpha = saturate(max(panelMask, btnMask));

@@ -50,6 +50,7 @@ struct DisplayQuery {
     float maxFullFrameLuminanceNits = 0.0f;
     std::uint32_t bitsPerColor = 8;
     std::int32_t colorSpace = 0;
+    bool outputChanged = false;       // monitor, composition mode or display ICC changed
 };
 
 class IRenderBackend {

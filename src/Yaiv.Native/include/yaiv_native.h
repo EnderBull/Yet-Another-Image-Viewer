@@ -532,8 +532,8 @@ YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_layer(yaiv_renderer* renderer, 
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_layer_visible(yaiv_renderer* renderer, int32_t layer, int32_t visible);
 /* Draws and presents one frame (Present(0, 0): never blocks the UI thread on vsync). */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_render_params* params);
-/* Re-reads the HDR state / peak luminance / SDR white level of the monitor
- * showing `hwnd` (window moved, HDR toggled). *out_changed = 1 on change. */
+/* Updates the output mode, brightness and calibration of the dominant monitor
+ * for `hwnd`. *out_changed = 1 when the current frame should be redrawn. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void* hwnd,
                                                             yaiv_display_info* out_info, int32_t* out_changed);
 typedef struct yaiv_frosted_circle {

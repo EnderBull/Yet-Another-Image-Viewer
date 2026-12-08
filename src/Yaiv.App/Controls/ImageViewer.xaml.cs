@@ -963,6 +963,7 @@ public sealed partial class ImageViewer : UserControl
             renderer.Dispose();
             return;
         }
+        renderer.TryUpdateDisplay(WindowHandle, out _, out _);
         // WinUI 3 SwapChainPanel -> native ISwapChainPanelNative {63AAD0B8-...} (QI in Yaiv.Native).
         nint panel = ((IWinRTObject)RenderPanel).NativeObject.ThisPtr;
         int status = renderer.AttachPanel(panel);
@@ -1100,7 +1101,7 @@ public sealed partial class ImageViewer : UserControl
         _displayTimer.Start();
     }
 
-    /// <summary>Re-reads the monitor HDR state (call after the window moved).</summary>
+    /// <summary>Updates the dominant monitor's output mode, brightness and calibration.</summary>
     public void RefreshDisplay()
     {
         if (_renderer is null)
@@ -1111,12 +1112,16 @@ public sealed partial class ImageViewer : UserControl
         {
             RequestRender();
         }
-        bool changed = _renderer.UpdateDisplay(WindowHandle, out NativeDisplayInfo info);
+        if (!_renderer.TryUpdateDisplay(WindowHandle, out NativeDisplayInfo info, out bool changed))
+        {
+            return;
+        }
         _display = info;
         UpdateSdrCompositionClip();
         if (changed)
         {
-            RequestRender();
+            // The image may be idle when Windows changes its display mode.
+            RenderNow();
             DisplayChanged?.Invoke(this, EventArgs.Empty);
         }
     }
