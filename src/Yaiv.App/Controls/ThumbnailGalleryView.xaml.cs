@@ -24,6 +24,7 @@ internal enum GalleryAction
     CopyTo,
     MoveTo,
     Rename,
+    Resize,
     Delete,
 }
 
@@ -115,6 +116,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private int _focus = -1;
     private int _hover = -1;
     private bool _suppressToolbar;
+    private SortKey _sortKey;
+    private bool _groupByFormat;
 
     // pointer gesture state
     private enum PressKind { None, Card, CheckBox, Empty }
@@ -152,8 +155,6 @@ public sealed partial class ThumbnailGalleryView : UserControl
     {
         InitializeComponent();
         _suppressToolbar = true;
-        SortBox.SelectedIndex = 0;
-        GroupBox.SelectedIndex = 0;
         SizeSlider.Value = _tile;
         _suppressToolbar = false;
 
@@ -219,17 +220,9 @@ public sealed partial class ThumbnailGalleryView : UserControl
     internal void SetToolbarState(SortKey key, bool descending, bool groupByFormat, bool combine, double tileSize)
     {
         _suppressToolbar = true;
-        SortBox.SelectedIndex = key switch
-        {
-            SortKey.ModifiedTime => 1,
-            SortKey.FileSize => 2,
-            SortKey.Format => 3,
-            _ => 0,
-        };
-        SortDirectionIcon.Glyph = descending ? "\uE74B" : "\uE74A";
-        ToolTipService.SetToolTip(SortDirectionButton, descending ? "降序（点击切换为升序）" : "升序（点击切换为降序）");
-        _sortDescending = descending;
-        GroupBox.SelectedIndex = groupByFormat ? 1 : 0;
+        SetSortKey(key);
+        SetSortDirection(descending);
+        SetGroupMode(groupByFormat);
         CombineToggle.IsChecked = combine;
         _tile = Math.Clamp(tileSize, GallerySettings.MinTileSize, GallerySettings.MaxTileSize);
         SizeSlider.Value = _tile;
@@ -494,35 +487,84 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
     // ------------------------------------------------------------------ toolbar
 
-    private void SortBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void Toolbar_SizeChanged(object sender, SizeChangedEventArgs e)
     {
-        if (_suppressToolbar)
-        {
-            return;
-        }
-        SortChanged?.Invoke(this, (CurrentSortKey(), _sortDescending));
+        // Compact actions fit beside the options until the tree takes most of the window width.
+        Visibility labelVisibility = e.NewSize.Width < 800 ? Visibility.Collapsed : Visibility.Visible;
+        SelectionActionsText.Visibility = labelVisibility;
+        CopyToLabel.Visibility = labelVisibility;
+        MoveToLabel.Visibility = labelVisibility;
+        RenameLabel.Visibility = labelVisibility;
+        ResizeLabel.Visibility = labelVisibility;
+        DeleteLabel.Visibility = labelVisibility;
+
+        bool wrapActions = e.NewSize.Width < 590;
+        Grid.SetColumnSpan(ToolbarOptions, wrapActions ? 2 : 1);
+        Grid.SetRow(SelectionActions, wrapActions ? 1 : 0);
+        SelectionActions.Margin = wrapActions ? new Thickness(0, 4, 0, 0) : new Thickness(0);
     }
 
-    private SortKey CurrentSortKey() => SortBox.SelectedIndex switch
+    private void SetSortKey(SortKey key)
     {
-        1 => SortKey.ModifiedTime,
-        2 => SortKey.FileSize,
-        3 => SortKey.Format,
-        _ => SortKey.NaturalName,
-    };
+        _sortKey = key;
+        RadioMenuFlyoutItem selected = key switch
+        {
+            SortKey.ModifiedTime => SortByModifiedItem,
+            SortKey.FileSize => SortBySizeItem,
+            SortKey.Format => SortByFormatItem,
+            _ => SortByNameItem,
+        };
+        SortByNameItem.IsChecked = selected == SortByNameItem;
+        SortByModifiedItem.IsChecked = selected == SortByModifiedItem;
+        SortBySizeItem.IsChecked = selected == SortBySizeItem;
+        SortByFormatItem.IsChecked = selected == SortByFormatItem;
+        SortButtonLabel.Text = selected.Text;
+    }
+
+    private void SortItem_Click(object sender, RoutedEventArgs e)
+    {
+        SortKey key = (RadioMenuFlyoutItem)sender switch
+        {
+            var item when item == SortByModifiedItem => SortKey.ModifiedTime,
+            var item when item == SortBySizeItem => SortKey.FileSize,
+            var item when item == SortByFormatItem => SortKey.Format,
+            _ => SortKey.NaturalName,
+        };
+        if (key != _sortKey)
+        {
+            SetSortKey(key);
+            SortChanged?.Invoke(this, (key, _sortDescending));
+        }
+    }
 
     private void SortDirectionButton_Click(object sender, RoutedEventArgs e)
     {
-        _sortDescending = !_sortDescending;
-        SortDirectionIcon.Glyph = _sortDescending ? "\uE74B" : "\uE74A";
-        SortChanged?.Invoke(this, (CurrentSortKey(), _sortDescending));
+        SetSortDirection(!_sortDescending);
+        SortChanged?.Invoke(this, (_sortKey, _sortDescending));
     }
 
-    private void GroupBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    private void SetSortDirection(bool descending)
     {
-        if (!_suppressToolbar)
+        _sortDescending = descending;
+        SortDirectionIcon.Glyph = descending ? "\uE74B" : "\uE74A";
+        ToolTipService.SetToolTip(SortDirectionButton, descending ? "降序（点击切换为升序）" : "升序（点击切换为降序）");
+    }
+
+    private void SetGroupMode(bool groupByFormat)
+    {
+        _groupByFormat = groupByFormat;
+        GroupByNoneItem.IsChecked = !groupByFormat;
+        GroupByFormatItem.IsChecked = groupByFormat;
+        GroupButtonLabel.Text = groupByFormat ? GroupByFormatItem.Text : GroupByNoneItem.Text;
+    }
+
+    private void GroupItem_Click(object sender, RoutedEventArgs e)
+    {
+        bool groupByFormat = (RadioMenuFlyoutItem)sender == GroupByFormatItem;
+        if (groupByFormat != _groupByFormat)
         {
-            GroupingChanged?.Invoke(this, GroupBox.SelectedIndex == 1);
+            SetGroupMode(groupByFormat);
+            GroupingChanged?.Invoke(this, groupByFormat);
         }
     }
 
@@ -534,6 +576,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private void MoveToButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.MoveTo);
 
     private void RenameButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.Rename);
+
+    private void ResizeButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.Resize);
 
     private void DeleteButton_Click(object sender, RoutedEventArgs e) => ActionRequested?.Invoke(this, GalleryAction.Delete);
 

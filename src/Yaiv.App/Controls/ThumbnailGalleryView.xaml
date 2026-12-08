@@ -15,6 +15,25 @@
     UseSystemFocusVisuals="False">
 
     <UserControl.Resources>
+        <Style x:Key="GalleryDropDownButtonStyle" TargetType="DropDownButton">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="10,0,8,0" />
+        </Style>
+        <Style x:Key="GalleryToggleButtonStyle" TargetType="ToggleButton">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="6" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="10,0" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+        </Style>
+
         <!-- Card: [0] hover fill, [1] selection (translucent blue wash + crisp 100% accent ring),
              [2] tile (placeholder, picture, badge, check box), [3] file name. Indices are relied upon by GalleryCard. -->
         <DataTemplate x:Key="CardTemplate">
@@ -121,56 +140,94 @@
         </Grid.RowDefinitions>
 
         <!-- ============ toolbar ============ -->
-        <Grid x:Name="Toolbar" Padding="12,6,12,4" ColumnSpacing="6">
+        <Grid x:Name="Toolbar" Padding="12,6,12,4" ColumnSpacing="6"
+              SizeChanged="Toolbar_SizeChanged">
+            <Grid.Resources>
+                <StaticResource x:Key="ButtonBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush" />
+                <StaticResource x:Key="ButtonBackgroundPressed" ResourceKey="SubtleFillColorTertiaryBrush" />
+                <StaticResource x:Key="ToggleButtonBackgroundPointerOver" ResourceKey="SubtleFillColorSecondaryBrush" />
+                <StaticResource x:Key="ToggleButtonBackgroundPressed" ResourceKey="SubtleFillColorTertiaryBrush" />
+                <StaticResource x:Key="ToggleButtonBorderBrushPointerOver" ResourceKey="SubtleFillColorTransparentBrush" />
+                <StaticResource x:Key="ToggleButtonBorderBrushPressed" ResourceKey="SubtleFillColorTransparentBrush" />
+            </Grid.Resources>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                <ComboBox x:Name="SortBox"
-                          MinWidth="112"
-                          VerticalAlignment="Center"
-                          SelectionChanged="SortBox_SelectionChanged"
-                          AutomationProperties.Name="排序方式">
-                    <x:String>名称</x:String>
-                    <x:String>修改时间</x:String>
-                    <x:String>大小</x:String>
-                    <x:String>文件格式</x:String>
-                </ComboBox>
-                <Button x:Name="SortDirectionButton"
-                        Height="32"
-                        Padding="8,0"
-                        Click="SortDirectionButton_Click"
-                        ToolTipService.ToolTip="升序 / 降序"
-                        AutomationProperties.Name="切换升序或降序">
-                    <FontIcon x:Name="SortDirectionIcon" FontSize="13" Glyph="&#xE74A;" />
-                </Button>
-                <ComboBox x:Name="GroupBox"
-                          MinWidth="112"
-                          VerticalAlignment="Center"
-                          SelectionChanged="GroupBox_SelectionChanged"
-                          AutomationProperties.Name="分组方式">
-                    <x:String>无分组</x:String>
-                    <x:String>按格式分组</x:String>
-                </ComboBox>
-                <ToggleButton x:Name="CombineToggle"
-                              Height="32"
-                              Padding="10,0"
-                              Click="CombineToggle_Click"
-                              ToolTipService.ToolTip="同名 RAW 与 JPG 合成一张卡片，复制 / 移动 / 删除 / 重命名成对操作"
-                              AutomationProperties.Name="合并 RAW 与 JPG">
-                    <StackPanel Orientation="Horizontal" Spacing="6">
-                        <FontIcon FontSize="13" Glyph="&#xE8CC;" />
-                        <TextBlock Text="合并 RAW+JPG" />
-                    </StackPanel>
-                </ToggleButton>
-            </StackPanel>
+            <ScrollViewer x:Name="ToolbarOptions"
+                          VerticalAlignment="Center" IsTabStop="False"
+                          HorizontalScrollMode="Enabled" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
+                          ZoomMode="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="4">
+                    <DropDownButton x:Name="SortButton"
+                                    Style="{StaticResource GalleryDropDownButtonStyle}"
+                                    AutomationProperties.Name="排序方式">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon FontSize="13" Glyph="&#xE8CB;" />
+                            <TextBlock x:Name="SortButtonLabel" FontSize="12" Text="名称" />
+                        </StackPanel>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                <RadioMenuFlyoutItem x:Name="SortByNameItem" Text="名称"
+                                                     GroupName="GallerySortKey" Click="SortItem_Click" />
+                                <RadioMenuFlyoutItem x:Name="SortByModifiedItem" Text="修改时间"
+                                                     GroupName="GallerySortKey" Click="SortItem_Click" />
+                                <RadioMenuFlyoutItem x:Name="SortBySizeItem" Text="大小"
+                                                     GroupName="GallerySortKey" Click="SortItem_Click" />
+                                <RadioMenuFlyoutItem x:Name="SortByFormatItem" Text="文件格式"
+                                                     GroupName="GallerySortKey" Click="SortItem_Click" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <Button x:Name="SortDirectionButton"
+                            Style="{StaticResource StatusBarButtonStyle}"
+                            Height="30" Width="30" CornerRadius="6"
+                            Click="SortDirectionButton_Click"
+                            AutomationProperties.Name="切换升序或降序">
+                        <FontIcon x:Name="SortDirectionIcon" FontSize="13" Glyph="&#xE74A;" />
+                    </Button>
+                    <DropDownButton x:Name="GroupButton"
+                                    Style="{StaticResource GalleryDropDownButtonStyle}"
+                                    AutomationProperties.Name="分组方式">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon FontSize="13" Glyph="&#xE8FD;" />
+                            <TextBlock x:Name="GroupButtonLabel" FontSize="12" Text="无分组" />
+                        </StackPanel>
+                        <DropDownButton.Flyout>
+                            <MenuFlyout Placement="BottomEdgeAlignedLeft">
+                                <RadioMenuFlyoutItem x:Name="GroupByNoneItem" Text="无分组"
+                                                     GroupName="GalleryGroupMode" Click="GroupItem_Click" />
+                                <RadioMenuFlyoutItem x:Name="GroupByFormatItem" Text="按格式分组"
+                                                     GroupName="GalleryGroupMode" Click="GroupItem_Click" />
+                            </MenuFlyout>
+                        </DropDownButton.Flyout>
+                    </DropDownButton>
+                    <Border Width="1" Height="16" Margin="4,0" VerticalAlignment="Center"
+                            Background="{ThemeResource DividerStrokeColorDefaultBrush}" />
+                    <ToggleButton x:Name="CombineToggle"
+                                  Style="{StaticResource GalleryToggleButtonStyle}"
+                                  Click="CombineToggle_Click"
+                                  ToolTipService.ToolTip="同名 RAW 与 JPG 合成一张卡片，复制 / 移动 / 删除 / 重命名成对操作"
+                                  AutomationProperties.Name="合并 RAW 与 JPG">
+                        <StackPanel Orientation="Horizontal" Spacing="6">
+                            <FontIcon FontSize="13" Glyph="&#xE8CC;" />
+                            <TextBlock FontSize="12" Text="合并 RAW+JPG" />
+                        </StackPanel>
+                    </ToggleButton>
+                </StackPanel>
+            </ScrollViewer>
 
             <!-- Lightweight selection actions (only while something is selected) -->
             <StackPanel x:Name="SelectionActions"
                         Grid.Column="1"
                         Orientation="Horizontal"
                         Spacing="2"
+                        HorizontalAlignment="Right"
                         VerticalAlignment="Center"
                         Visibility="Collapsed">
                 <TextBlock x:Name="SelectionActionsText"
@@ -183,28 +240,35 @@
                         ToolTipService.ToolTip="复制到…" AutomationProperties.Name="复制到">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <FontIcon FontSize="13" Glyph="&#xE8C8;" />
-                        <TextBlock FontSize="12" Text="复制到…" />
+                        <TextBlock x:Name="CopyToLabel" FontSize="12" Text="复制到…" />
                     </StackPanel>
                 </Button>
                 <Button x:Name="MoveToButton" Style="{StaticResource StatusBarButtonStyle}" Click="MoveToButton_Click"
                         ToolTipService.ToolTip="移动到…" AutomationProperties.Name="移动到">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <FontIcon FontSize="13" Glyph="&#xE8DE;" />
-                        <TextBlock FontSize="12" Text="移动到…" />
+                        <TextBlock x:Name="MoveToLabel" FontSize="12" Text="移动到…" />
                     </StackPanel>
                 </Button>
                 <Button x:Name="RenameButton" Style="{StaticResource StatusBarButtonStyle}" Click="RenameButton_Click"
                         ToolTipService.ToolTip="批量重命名 (F2)" AutomationProperties.Name="重命名">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <FontIcon FontSize="13" Glyph="&#xE8AC;" />
-                        <TextBlock FontSize="12" Text="重命名" />
+                        <TextBlock x:Name="RenameLabel" FontSize="12" Text="重命名" />
+                    </StackPanel>
+                </Button>
+                <Button x:Name="ResizeButton" Style="{StaticResource StatusBarButtonStyle}" Click="ResizeButton_Click"
+                        ToolTipService.ToolTip="调整图像大小" AutomationProperties.Name="调整大小">
+                    <StackPanel Orientation="Horizontal" Spacing="5">
+                        <FontIcon FontSize="13" Glyph="&#xE740;" />
+                        <TextBlock x:Name="ResizeLabel" FontSize="12" Text="调整大小" />
                     </StackPanel>
                 </Button>
                 <Button x:Name="DeleteButton" Style="{StaticResource StatusBarButtonStyle}" Click="DeleteButton_Click"
                         ToolTipService.ToolTip="删除 (Delete)" AutomationProperties.Name="删除">
                     <StackPanel Orientation="Horizontal" Spacing="5">
                         <FontIcon FontSize="13" Glyph="&#xE74D;" />
-                        <TextBlock FontSize="12" Text="删除" />
+                        <TextBlock x:Name="DeleteLabel" FontSize="12" Text="删除" />
                     </StackPanel>
                 </Button>
             </StackPanel>
@@ -249,7 +313,6 @@
         <Border Grid.Row="2"
                 Height="32"
                 Padding="14,0,12,0"
-                Background="{ThemeResource LayerFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
                 BorderThickness="0,1,0,0">
             <Grid ColumnSpacing="12">

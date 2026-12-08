@@ -154,6 +154,7 @@ public sealed partial class MainWindow : Window
     private bool _arrowHeld;
     private bool _viewerMode;
     private bool _updatingZoomSlider;
+    private double _chromeRasterizationScale;
 
     internal MainWindow(string? initialPath, AppSettings settings, SingleInstanceHost? singleInstanceHost)
     {
@@ -222,6 +223,10 @@ public sealed partial class MainWindow : Window
         NextGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
         AppWindow.Changed += (_, args) =>
         {
+            if (args.DidPositionChange || args.DidPresenterChange)
+            {
+                UpdateMinimumWindowSize();
+            }
             if (args.DidPositionChange)
             {
                 Viewer.RefreshDisplay();  // dragged to another monitor: HDR state / SDR white may differ
@@ -334,6 +339,13 @@ public sealed partial class MainWindow : Window
         RootGrid.ActualThemeChanged += (_, _) => ApplyFrameTheme();
         RootGrid.Loaded += (_, _) =>
         {
+            if (RootGrid.XamlRoot is { } root)
+            {
+                _chromeRasterizationScale = root.RasterizationScale;
+                root.Changed -= OnChromeXamlRootChanged;
+                root.Changed += OnChromeXamlRootChanged;
+            }
+            UpdateMinimumWindowSize();
             ApplyFrameTheme();
             UpdateTitleBarInsets();
         };
@@ -343,13 +355,52 @@ public sealed partial class MainWindow : Window
         AppTitleBar.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnTitleBarPointerActivity), handledEventsToo: true);
 
         // Open at ~72 % x 78 % of the work area, centred.
-        DisplayArea? area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
-        if (area is not null)
+        RectInt32? workArea = GetWindowWorkArea();
+        SizeInt32 minimum = UpdateMinimumWindowSize(workArea);
+        if (workArea is { } work)
         {
-            RectInt32 work = area.WorkArea;
-            int width = (int)(work.Width * 0.72);
-            int height = (int)(work.Height * 0.78);
+            int width = Math.Max(minimum.Width, (int)(work.Width * 0.72));
+            int height = Math.Max(minimum.Height, (int)(work.Height * 0.78));
             AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
+        }
+    }
+
+    private RectInt32? GetWindowWorkArea() =>
+        DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary)?.WorkArea;
+
+    private SizeInt32 UpdateMinimumWindowSize(RectInt32? workArea = null)
+    {
+        const int minimumWidthDip = 920;
+        const int minimumHeightDip = 600;
+        double scale = WindowChrome.DpiScale(WindowNative.GetWindowHandle(this));
+        int width = (int)Math.Ceiling(minimumWidthDip * scale);
+        int height = (int)Math.Ceiling(minimumHeightDip * scale);
+        if ((workArea ?? GetWindowWorkArea()) is { } work)
+        {
+            width = Math.Min(width, work.Width);
+            height = Math.Min(height, work.Height);
+        }
+        if (AppWindow.Presenter is OverlappedPresenter presenter)
+        {
+            if (presenter.PreferredMinimumWidth != width)
+            {
+                presenter.PreferredMinimumWidth = width;
+            }
+            if (presenter.PreferredMinimumHeight != height)
+            {
+                presenter.PreferredMinimumHeight = height;
+            }
+        }
+        return new SizeInt32(width, height);
+    }
+
+    private void OnChromeXamlRootChanged(XamlRoot root, XamlRootChangedEventArgs args)
+    {
+        if (_chromeRasterizationScale != root.RasterizationScale)
+        {
+            _chromeRasterizationScale = root.RasterizationScale;
+            UpdateMinimumWindowSize();
+            UpdateTitleBarInsets();
         }
     }
 

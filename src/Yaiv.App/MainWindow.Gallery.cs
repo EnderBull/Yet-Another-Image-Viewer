@@ -110,7 +110,7 @@ public sealed partial class MainWindow
             }
             AppConfig.TrySave(out _);
         };
-        GalleryViewHost.Children.Add(_gallery);
+        GalleryViewHost.Child = _gallery;
 
         DockedTreeHost.RenderTransform = _dockedTreeSlide;
         TreeSplitter.DragDelta += (_, dx) =>
@@ -275,6 +275,8 @@ public sealed partial class MainWindow
         double openFraction = Math.Clamp(width / fullWidth, 0.0, 1.0);
 
         DockedTreeColumn.Width = new GridLength(Math.Max(0.0, Math.Round(width)));
+        GalleryViewHost.CornerRadius = new CornerRadius(8.0 * openFraction, 0, 0, 0);
+        GalleryViewHost.BorderThickness = new Thickness(DockedTreeColumn.Width.Value > 0 ? 1 : 0, 1, 0, 0);
         DockedTreeHost.Opacity = openFraction;
         _dockedTreeSlide.X = (openFraction - 1.0) * 14.0;
 
@@ -300,6 +302,8 @@ public sealed partial class MainWindow
         StopDockedTreeAnimation();
         bool collapsed = AppConfig.Gallery.DockedTreeCollapsed;
         DockedTreeColumn.Width = collapsed ? new GridLength(0) : new GridLength(AppConfig.Gallery.DockedTreeWidth);
+        GalleryViewHost.CornerRadius = new CornerRadius(collapsed ? 0 : 8, 0, 0, 0);
+        GalleryViewHost.BorderThickness = new Thickness(collapsed ? 0 : 1, 1, 0, 0);
         DockedTreeHost.Opacity = collapsed ? 0.0 : 1.0;
         _dockedTreeSlide.X = 0.0;
         DockedTreeHost.Visibility = collapsed ? Visibility.Collapsed : Visibility.Visible;
@@ -1173,6 +1177,9 @@ public sealed partial class MainWindow
                 break;
             case GalleryAction.Rename:
                 _ = RenameSelectionAsync();
+                break;
+            case GalleryAction.Resize:
+                _ = ResizeGallerySelectionAsync();
                 break;
             case GalleryAction.Delete:
                 _ = DeleteSelectionAsync();

@@ -194,10 +194,13 @@
                 </Grid.ColumnDefinitions>
                 <Grid x:Name="DockedTreeHost"
                       Grid.Column="0"
-                      Background="{ThemeResource LayerFillColorDefaultBrush}"
-                      BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                      BorderThickness="0,0,1,0" />
-                <Grid x:Name="GalleryViewHost" Grid.Column="1" />
+                      Background="Transparent" />
+                <Border x:Name="GalleryViewHost"
+                        Grid.Column="1"
+                        Background="{ThemeResource LayerFillColorDefaultBrush}"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1,1,0,0"
+                        CornerRadius="8,0,0,0" />
                 <!-- Zero-gap invisible drag handle straddling the 1px sidebar divider -->
                 <controls:ColumnSplitter x:Name="TreeSplitter"
                                          Grid.Column="1"
