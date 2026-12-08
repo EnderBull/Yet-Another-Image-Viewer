@@ -81,6 +81,7 @@ target_link_libraries(Yaiv.Native PRIVATE shell32 uuid)
 # Every library is detected via QUIET find_package / find_library and exposed as a
 # YAIV_HAVE_* compile definition so builds without vcpkg (e.g. MinGW static checks)
 # keep working seamlessly.
+option(YAIV_REQUIRE_RELEASE_CODECS "Require all codecs and features used by the Windows distribution" OFF)
 set(_yaiv_codecs_enabled "")
 
 find_package(libjpeg-turbo CONFIG QUIET)
@@ -196,6 +197,23 @@ if(_yaiv_codecs_enabled)
     message(STATUS "Yaiv.Native vcpkg codecs enabled: ${_yaiv_codecs_str}")
 else()
     message(STATUS "Yaiv.Native vcpkg codecs enabled: (none - WIC/D2D baseline)")
+endif()
+
+if(YAIV_REQUIRE_RELEASE_CODECS)
+    set(_yaiv_missing TURBOJPEG LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL)
+    foreach(_yaiv_codec IN LISTS _yaiv_codecs_enabled)
+        list(REMOVE_ITEM _yaiv_missing "${_yaiv_codec}")
+    endforeach()
+    if(NOT TARGET WebP::libwebpmux)
+        list(APPEND _yaiv_missing "WebP mux")
+    endif()
+    if(NOT YAIV_LCMS2_FASTFLOAT_LIB)
+        list(APPEND _yaiv_missing "lcms2 fastfloat")
+    endif()
+    if(_yaiv_missing)
+        string(JOIN ", " _yaiv_missing_list ${_yaiv_missing})
+        message(FATAL_ERROR "Missing release codecs or features: ${_yaiv_missing_list}. Install the vcpkg manifest using x64-windows-static (see README.md).")
+    endif()
 endif()
 
 set_target_properties(Yaiv.Native PROPERTIES

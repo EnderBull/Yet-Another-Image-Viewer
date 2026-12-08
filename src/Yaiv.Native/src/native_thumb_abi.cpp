@@ -82,8 +82,7 @@ bool IsRemovable(std::string_view utf8Path) {
         if (!::GetVolumePathNameW(wide.c_str(), root.data(), static_cast<DWORD>(root.size()))) {
             return true;  // unknown volume: never cache on disk
         }
-        const UINT type = ::GetDriveTypeW(root.data());
-        return !(type == DRIVE_FIXED || type == DRIVE_RAMDISK);
+        return ::GetDriveTypeW(root.data()) != DRIVE_FIXED;
     } catch (...) {
         return true;
     }
@@ -213,6 +212,12 @@ yaiv_status YAIV_CALL yaiv_thumb_cache_configure(int32_t enabled, const char* ut
         config.cacheDir = (utf8Dir != nullptr && *utf8Dir != '\0') ? std::string(utf8Dir) : DefaultCacheDirectory();
         config.maxBytes = maxBytes;
         config.maxAgeDays = maxAgeDays;
+        if (!config.cacheDir.empty() && IsRemovable(config.cacheDir)) {
+            config.enabled = false;
+            config.cacheDir.clear();
+            Cache().Configure(config);
+            return YAIV_E_UNSUPPORTED;
+        }
         Cache().Configure(config);
         return config.cacheDir.empty() && config.enabled ? YAIV_E_NOT_FOUND : YAIV_OK;
     } catch (const std::bad_alloc&) {

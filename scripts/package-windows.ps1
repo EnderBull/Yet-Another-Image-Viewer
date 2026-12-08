@@ -14,6 +14,8 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cacheRoot = Join-Path $repoRoot '.cache'
 $appProject = Join-Path $repoRoot 'src\Yaiv.App\Yaiv.App.csproj'
+$nativeDll = Join-Path $cacheRoot 'windows-build\Release\bin\Yaiv.Native.dll'
+$nativeProof = "$nativeDll.release-codecs.sha256"
 if (-not $Version) {
     [xml]$project = Get-Content -LiteralPath $appProject -Raw
     $Version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
@@ -125,7 +127,16 @@ $env:TMP = $tempDir
 try {
     if (-not $SkipNative) {
         Write-Host 'Building the Release native DLL...'
-        & (Join-Path $PSScriptRoot 'build-windows.ps1') -Configuration Release -SkipApp
+        & (Join-Path $PSScriptRoot 'build-windows.ps1') -Configuration Release -SkipApp -RequireReleaseCodecs
+    }
+
+    if (-not ((Test-Path -LiteralPath $nativeDll -PathType Leaf) -and
+              (Test-Path -LiteralPath $nativeProof -PathType Leaf))) {
+        throw 'A verified full-codec native build is required. Run build-windows.ps1 -Configuration Release -RequireReleaseCodecs.'
+    }
+    $nativeHash = (Get-Content -LiteralPath $nativeProof -Raw).Trim()
+    if ((Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash -ne $nativeHash) {
+        throw 'The native DLL changed after the full-codec build. Rebuild it with -RequireReleaseCodecs.'
     }
 
     # The WinUI build output includes the unpackaged app's XBF pages and PRI index.
@@ -137,6 +148,9 @@ try {
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir $name) -PathType Leaf)) {
             throw "The staged application is missing '$name'."
         }
+    }
+    if ((Get-FileHash -LiteralPath (Join-Path $stageDir 'Yaiv.Native.dll') -Algorithm SHA256).Hash -ne $nativeHash) {
+        throw 'Staging copied a different native DLL than the verified full-codec build.'
     }
     foreach ($symbol in Get-ChildItem -LiteralPath $stageDir -Filter '*.pdb' -File -Recurse) {
         Remove-Item -LiteralPath $symbol.FullName -Force

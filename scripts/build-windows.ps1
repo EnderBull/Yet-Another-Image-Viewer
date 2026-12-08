@@ -25,6 +25,7 @@ param(
     [string]$Configuration = 'Release',
     [switch]$SkipTests,
     [switch]$SkipApp,
+    [switch]$RequireReleaseCodecs,
     [switch]$Run
 )
 
@@ -120,13 +121,15 @@ Assert-Tool 'cmake'
 Assert-Tool 'ninja'
 
 Write-Step 'Configuring CMake (Ninja)'
+$requireCodecs = if ($RequireReleaseCodecs) { 'ON' } else { 'OFF' }
 $cmakeArgs = @(
     '-S', $RepoRoot,
     '-B', $BuildDir,
     '-G', 'Ninja',
     "-DCMAKE_BUILD_TYPE=$Configuration",
     '-DYAIV_BUILD_TESTS=ON',
-    '-DYAIV_BUILD_NATIVE=ON'
+    '-DYAIV_BUILD_NATIVE=ON',
+    "-DYAIV_REQUIRE_RELEASE_CODECS=$requireCodecs"
 )
 $vcpkgToolchain = Join-Path $RepoRoot '.cache\vcpkg\scripts\buildsystems\vcpkg.cmake'
 $vcpkgInstalled = Join-Path $RepoRoot '.cache\vcpkg-installed'
@@ -138,6 +141,8 @@ if ((Test-Path $vcpkgToolchain) -and (Test-Path (Join-Path $vcpkgInstalled 'x64-
         '-DVCPKG_MANIFEST_INSTALL=OFF',
         "-DVCPKG_INSTALLED_DIR=$vcpkgInstalled"
     )
+} elseif ($RequireReleaseCodecs) {
+    throw 'Release codecs require the vcpkg toolchain and x64-windows-static packages. Follow the dependency setup in README.md.'
 }
 Invoke-Checked 'cmake' $cmakeArgs
 
@@ -154,6 +159,11 @@ Write-Host "    Native DLL: $NativeDll"
 if (-not $SkipTests) {
     Write-Step 'Running C++ unit tests (CTest)'
     Invoke-Checked 'ctest' @('--test-dir', $BuildDir, '--output-on-failure', '-C', $Configuration)
+}
+
+if ($RequireReleaseCodecs) {
+    $nativeHash = (Get-FileHash -LiteralPath $NativeDll -Algorithm SHA256).Hash
+    Set-Content -LiteralPath "$NativeDll.release-codecs.sha256" -Value $nativeHash -Encoding Ascii
 }
 
 if (-not $SkipApp) {

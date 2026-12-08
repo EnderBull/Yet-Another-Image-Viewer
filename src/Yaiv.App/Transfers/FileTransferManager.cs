@@ -122,6 +122,8 @@ internal sealed class TransferTask : INotifyPropertyChanged
         internal set => Set(ref _error, value);
     }
 
+    public string? FailureDetails { get; internal set; }
+
     public string CurrentName
     {
         get => _currentName;
@@ -143,13 +145,12 @@ internal sealed class TransferTask : INotifyPropertyChanged
                 TransferState.Running when BytesPerSecond > 0 => string.Create(CultureInfo.InvariantCulture,
                     $"{files} · {BytesPerSecond / (1024 * 1024):0.0} MB/s"),
                 TransferState.Running => files,
+                TransferState.Cancelled when FailedFiles > 0 => $"{files} · 已取消，{FailedFiles} 个失败",
                 TransferState.Cancelled => $"{files} · 已取消",
+                TransferState.Failed when FailedFiles > 0 => $"{files} · {FailedFiles} 个失败 · {Error}",
                 TransferState.Failed => $"{files} · 失败：{Error}",
-                _ => FailedFiles > 0
-                    ? string.Create(CultureInfo.InvariantCulture, $"{files} · 完成，{FailedFiles} 个失败 · {Error}")
-                    : SkippedFiles > 0
-                        ? string.Create(CultureInfo.InvariantCulture, $"{files} · 完成，跳过 {SkippedFiles} 个")
-                        : $"{files} · 完成",
+                _ when SkippedFiles > 0 => $"{files} · 完成，跳过 {SkippedFiles} 个",
+                _ => $"{files} · 完成",
             };
         }
     }
@@ -324,6 +325,8 @@ internal sealed partial class FileTransferManager : IDisposable
         public int Done;
         public int Skipped;
         public int Failed;
+        public string? FirstError;
+        public List<string> Failures { get; } = [];
         public string Current = string.Empty;
         public long LastReport;
         public long WindowStartTicks = Stopwatch.GetTimestamp();
@@ -375,9 +378,10 @@ internal sealed partial class FileTransferManager : IDisposable
         Post(() =>
         {
             task.BytesPerSecond = 0;
-            task.Error = fatal ?? task.Error;
+            task.Error = fatal ?? meter.FirstError;
+            task.FailureDetails = meter.Failures.Count > 0 ? string.Join("\n\n", meter.Failures) : fatal;
             task.State = token.IsCancellationRequested ? TransferState.Cancelled
-                : fatal is not null ? TransferState.Failed
+                : fatal is not null || meter.Failed > 0 ? TransferState.Failed
                 : TransferState.Completed;
             TaskFinished?.Invoke(task);
         });
@@ -400,6 +404,7 @@ internal sealed partial class FileTransferManager : IDisposable
         }
 
         var selfMoves = new bool[group.Count];
+        var originalTargets = new FileSnapshot?[group.Count];
         int conflict = -1;
         for (int i = 0; i < group.Count; i++)
         {
@@ -423,9 +428,20 @@ internal sealed partial class FileTransferManager : IDisposable
                 meter.Skipped++;
                 meter.Bytes += SafeLength(group[i]);
             }
-            else if (conflict < 0)
+            else
             {
-                conflict = i;
+                if (conflict < 0)
+                {
+                    conflict = i;
+                }
+                try
+                {
+                    originalTargets[i] = TryReadPath(targets[i], OpenReparsePoint);
+                }
+                catch (IOException)
+                {
+                    // An unverified target is never eligible for replacement.
+                }
             }
         }
 
@@ -481,7 +497,7 @@ internal sealed partial class FileTransferManager : IDisposable
             meter.Current = Path.GetFileName(group[i]);
             try
             {
-                if (TransferFile(task, group[i], targets[i], overwrite, meter, token))
+                if (TransferFile(task, group[i], targets[i], overwrite ? originalTargets[i] : null, meter, token))
                 {
                     meter.Done++;
                 }
@@ -498,16 +514,17 @@ internal sealed partial class FileTransferManager : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 meter.Failed++;
-                string message = $"{Path.GetFileName(group[i])}：{ex.Message}";
-                Post(() => task.Error ??= message);
+                meter.FirstError ??= $"{Path.GetFileName(group[i])}：{ex.Message}";
+                meter.Failures.Add($"源：{group[i]}\n目标：{targets[i]}\n{ex.Message}");
             }
         }
     }
 
-    private bool TransferFile(TransferTask task, string source, string target, bool overwrite, Meter meter,
+    private bool TransferFile(TransferTask task, string source, string target, FileSnapshot? overwriteTarget, Meter meter,
                               CancellationToken token)
     {
         bool move = task.Kind == TransferKind.Move;
+        bool overwrite = overwriteTarget.HasValue;
         if ((move || overwrite) && PathsAreSameFile(source, target))
         {
             return false;
@@ -519,6 +536,7 @@ internal sealed partial class FileTransferManager : IDisposable
             long length = SafeLength(source);
             // Without MOVEFILE_COPY_ALLOWED, Windows reports the actual volume boundary,
             // including boundaries reached through mount points and redirected paths.
+            VerifyOverwriteTarget(target, overwriteTarget);
             if (MoveFileEx(Win32Path(source), Win32Path(target), moveFlags))
             {
                 meter.Bytes += length;
@@ -596,6 +614,7 @@ internal sealed partial class FileTransferManager : IDisposable
             {
                 destination = TryReadPath(part) ?? throw new IOException("无法核对写入的目标副本。");
             }
+            VerifyOverwriteTarget(target, overwriteTarget);
             if (!MoveFileEx(Win32Path(part), Win32Path(target), moveFlags))
             {
                 throw FileError(Marshal.GetLastPInvokeError());
@@ -635,6 +654,15 @@ internal sealed partial class FileTransferManager : IDisposable
             }
         }
         return true;
+    }
+
+    private static void VerifyOverwriteTarget(string target, FileSnapshot? expected)
+    {
+        if (expected is FileSnapshot original &&
+            (TryReadPath(target, OpenReparsePoint) is not FileSnapshot current || !original.SameVersion(current)))
+        {
+            throw new IOException("目标文件在确认覆盖后发生变化，请重新处理。");
+        }
     }
 
     private static string Win32Path(string path)

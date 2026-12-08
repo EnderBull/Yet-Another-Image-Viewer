@@ -614,6 +614,7 @@ internal static partial class SettingsDialog
         private readonly nint _owner;
         private readonly ToggleSwitch _enabled;
         private readonly TextBlock _path = new() { TextWrapping = TextWrapping.Wrap, IsTextSelectionEnabled = true, Opacity = 0.85 };
+        private readonly TextBlock _pathMessage = new() { TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
         private readonly NumberBox _size;
         private readonly NumberBox _age;
         private readonly TextBlock _usage = new() { Opacity = 0.85, TextWrapping = TextWrapping.Wrap };
@@ -663,6 +664,11 @@ internal static partial class SettingsDialog
                 string? picked = NativeGallery.PickFolder(_owner, "选择缩略图缓存文件夹", _settings.EffectiveDirectory);
                 if (!string.IsNullOrEmpty(picked))
                 {
+                    if (NativeGallery.IsRemovableDrive(picked))
+                    {
+                        ShowPathMessage("请选择本机固定磁盘上的文件夹。");
+                        return;
+                    }
                     _settings.CacheDirectory = picked;
                     UpdatePath();
                 }
@@ -696,6 +702,7 @@ internal static partial class SettingsDialog
             element.Children.Add(new TextBlock { Text = "缓存位置", Opacity = 0.85 });
             element.Children.Add(_path);
             element.Children.Add(buttons);
+            element.Children.Add(_pathMessage);
             element.Children.Add(_size);
             element.Children.Add(_age);
             element.Children.Add(usageRow);
@@ -717,6 +724,15 @@ internal static partial class SettingsDialog
             _path.Text = string.IsNullOrWhiteSpace(_settings.CacheDirectory)
                 ? $"{ThumbnailCacheSettings.DefaultDirectory}（默认）"
                 : _settings.CacheDirectory;
+            ShowPathMessage(NativeGallery.IsRemovableDrive(_settings.EffectiveDirectory)
+                ? "该位置不可用于磁盘缓存，目前只使用内存缓存。"
+                : null);
+        }
+
+        private void ShowPathMessage(string? message)
+        {
+            _pathMessage.Text = message ?? string.Empty;
+            _pathMessage.Visibility = message is null ? Visibility.Collapsed : Visibility.Visible;
         }
 
         /// <summary>Usage of the cache in force (reads the folder index off the UI thread).</summary>

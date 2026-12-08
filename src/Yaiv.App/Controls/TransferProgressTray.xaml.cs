@@ -134,6 +134,7 @@ public sealed partial class TransferProgressTray : UserControl
         SummaryProgress.ShowError = main.State == TransferState.Failed;
         SummaryProgress.ShowPaused = main.State == TransferState.Cancelled;
         SummaryDetail.Text = main.DetailText;
+        ToolTipService.SetToolTip(SummaryDetail, main.FailureDetails);
         SummaryCancelIcon.Glyph = main.IsRunning ? "\uE711" : "\uE8BB";
         ToolTipService.SetToolTip(SummaryCancel, main.IsRunning ? "取消该任务" : "关闭");
         int count = _manager.Tasks.Count;
@@ -157,7 +158,8 @@ public sealed partial class TransferProgressTray : UserControl
         DateTime now = DateTime.UtcNow;
         foreach ((TransferTask task, TaskRow row) in _rows.ToList())
         {
-            if (!task.IsRunning && row.FinishedAt is DateTime at && now - at > FinishedLinger && !_expanded)
+            if ((task.State is TransferState.Completed or TransferState.Cancelled) &&
+                task.FailureDetails is null && row.FinishedAt is DateTime at && now - at > FinishedLinger && !_expanded)
             {
                 _manager.Dismiss(task);
             }
@@ -285,6 +287,7 @@ public sealed partial class TransferProgressTray : UserControl
             _detail.Text = string.IsNullOrEmpty(_task.CurrentName) || !_task.IsRunning
                 ? _task.DetailText
                 : $"{_task.DetailText} · {_task.CurrentName}";
+            ToolTipService.SetToolTip(_detail, _task.FailureDetails);
             _buttonIcon.Glyph = _task.IsRunning ? "\uE711" : "\uE8BB";
             ToolTipService.SetToolTip(_button, _task.IsRunning ? "取消" : "关闭");
             if (!_task.IsRunning && FinishedAt is null)

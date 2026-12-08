@@ -67,7 +67,7 @@
 
 - 仅支持 **Windows 11 (x64)**（Windows 11 21H2 / Build 22000 及以上）。
 - 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。
-- 安装过程中可自由选择单用户（免管理员）或所有用户安装，并一键注册全部 36 种图片格式的文件关联候选。
+- 安装时可选择单用户或所有用户，并注册全部 36 个图片后缀的文件关联候选。已有 .NET 10 x64 运行时的电脑可以免管理员进行单用户安装；首次安装运行时需要管理员授权。
 
 ---
 
@@ -96,14 +96,27 @@
 - .NET 10 SDK (`10.0.200+`)
 - Inno Setup 6（仅构建安装包时需要）
 
+### 首次准备完整编解码依赖
+
+在仓库根目录执行。依赖版本由 `vcpkg.json` 固定，安装目录供 Windows 构建脚本使用。
+
+```powershell
+New-Item -ItemType Directory -Path .cache -Force | Out-Null
+git clone https://github.com/microsoft/vcpkg.git .cache/vcpkg
+& .\.cache\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+& .\.cache\vcpkg\vcpkg.exe install --triplet x64-windows-static "--x-install-root=$PWD\.cache\vcpkg-installed"
+```
+
 ### 一键编译与打包
 ```powershell
 # 全量编译 C++20 原生引擎、运行全部 26 组 CTest 单元测试并构建 WinUI 3 Release 应用
-powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Configuration Release
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Configuration Release -RequireReleaseCodecs
 
 # 构建含 .NET 10 前提包的 Windows 安装器（输出至 .cache\dist\）
 powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 ```
+
+正式打包会核对完整编解码依赖，缺少依赖时停止并报告缺项。
 
 ---
 
