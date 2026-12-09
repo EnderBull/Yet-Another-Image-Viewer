@@ -168,7 +168,7 @@ DecodeStatus MatrixShaperConvert(core::DecodedImage& image, const ConvertRequest
     };
 
     const std::uint64_t pixels = static_cast<std::uint64_t>(v.width) * v.height;
-    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned hw = core::ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (pixels >= 500'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
     if (threads <= 1) {
         runBand(0, v.height);
@@ -428,7 +428,7 @@ DecodeStatus LcmsConvert(core::DecodedImage& image, const ConvertRequest& r, boo
     };
 
     const std::uint64_t pixels = static_cast<std::uint64_t>(v.width) * v.height;
-    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned hw = core::ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (pixels >= 500'000 && v.height >= 128 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
     if (threads <= 1) {
         runBand(0, v.height);

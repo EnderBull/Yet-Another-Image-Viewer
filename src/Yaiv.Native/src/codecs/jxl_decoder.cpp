@@ -26,15 +26,16 @@ namespace {
 using core::DecodeResult;
 using core::DecodeStatus;
 
-constexpr std::size_t kMaxJxlThreads = 4;
+constexpr unsigned kMaxJxlThreads = 4;
 constexpr std::uint64_t kMaxJxlPixelBytes = 8ull << 30;
 
 class JxlState {
 public:
     JxlState() {
         dec_ = JxlDecoderCreate(nullptr);
-        const std::size_t threads = std::min<std::size_t>(JxlThreadParallelRunnerDefaultNumWorkerThreads(), kMaxJxlThreads);
-        runner_ = JxlThreadParallelRunnerCreate(nullptr, std::max<std::size_t>(threads, 1));
+        const auto totalThreads = core::ScopedDecodeThreadLimit::Cap(kMaxJxlThreads + 1);
+        const std::size_t workers = std::min<std::size_t>(JxlThreadParallelRunnerDefaultNumWorkerThreads(), kMaxJxlThreads);
+        runner_ = JxlThreadParallelRunnerCreate(nullptr, std::min<std::size_t>(std::max<std::size_t>(workers, 1), totalThreads - 1));
     }
     ~JxlState() {
         if (dec_ != nullptr) JxlDecoderDestroy(dec_);

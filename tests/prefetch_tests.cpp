@@ -168,7 +168,9 @@ bool Eventually(Pred pred, std::chrono::milliseconds timeout = 3000ms) {
 std::shared_ptr<const CachedFrame> MakeEntry(std::uint32_t edge) {
     auto f = std::make_shared<CachedFrame>();
     f->status = DecodeStatus::Ok;
-    f->image.frame = FrameBuffer::Allocate(edge, edge, PixelFormat::Bgra8Premultiplied);
+    auto image = std::make_shared<DecodedImage>();
+    image->frame = FrameBuffer::Allocate(edge, edge, PixelFormat::Bgra8Premultiplied);
+    f->image = std::move(image);
     return f;
 }
 
@@ -306,6 +308,22 @@ TEST_CASE("prefetch engine: normal window around the current image, biased to th
     CHECK(!h.engine->SetCurrent(-1));
 }
 
+TEST_CASE("prefetch engine: reuse the first preview and reserve capacity for a foreground request") {
+    Harness h(30, 400, 4);
+    const auto first = MakeEntry(kPreviewEdge);
+    h.decoder.block = true;
+    h.engine->SetList(MakePaths(100), 20, first);
+    CHECK(h.engine->TryGet(20, QualityTier::Preview).entry == first);
+    REQUIRE(Eventually([&] { return h.engine->Stats().inflightCount == 2; }));
+    REQUIRE(h.engine->Request(20, QualityTier::Full));
+    REQUIRE(Eventually([&] { return h.engine->Stats().inflightCount == 3; }));
+    h.decoder.block = false;
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    CHECK_EQ(h.decoder.CallsFor(20), 1);  // only the explicit full-size decode
+    CHECK(h.engine->TryGet(20, QualityTier::Preview).entry == first);
+    CHECK(h.engine->TryGet(20, QualityTier::Full).state == LookupState::Ready);
+}
+
 TEST_CASE("prefetch engine: burst reads ahead in order inside the burst budget, playback never skips") {
     // normal = 8 frames, system = 400 frames -> Auto burst = 200 frames.
     Harness h(8, 400, 6);
@@ -318,7 +336,7 @@ TEST_CASE("prefetch engine: burst reads ahead in order inside the burst budget, 
     CHECK_EQ(s.burstBudgetBytes, 200 * PreviewBytes());
     CHECK(s.usedBytes <= s.burstBudgetBytes);
     const auto cached = h.CachedPreviews();
-    CHECK(cached.size() >= 190);
+    CHECK(cached.size() == 25);  // current + 800 ms of ready frames at 30 fps
     // Contiguous run starting at the current frame, nothing behind.
     std::int64_t expect = 0;
     for (std::int64_t i : cached) {
@@ -332,7 +350,7 @@ TEST_CASE("prefetch engine: burst reads ahead in order inside the burst budget, 
     for (std::int64_t i = 1; i <= 600; ++i) {
         const FrameLookup f = h.engine->Wait(i, QualityTier::Preview, 3000ms);
         allReady = allReady && f.state == LookupState::Ready && f.entry &&
-                   f.entry->image.frame.Data()[0] == static_cast<std::byte>(i & 0xFF);
+                   f.entry->image->frame.Data()[0] == static_cast<std::byte>(i & 0xFF);
         h.engine->SetCurrent(i);
     }
     CHECK(allReady);
@@ -340,7 +358,8 @@ TEST_CASE("prefetch engine: burst reads ahead in order inside the burst budget, 
     s = h.engine->Stats();
     CHECK(s.usedBytes <= s.burstBudgetBytes);
     CHECK(h.engine->TryGet(300, QualityTier::Preview).state == LookupState::Pending);  // long gone (behind)
-    CHECK(h.engine->TryGet(700, QualityTier::Preview).state == LookupState::Ready);    // read ahead
+    CHECK(h.engine->TryGet(624, QualityTier::Preview).state == LookupState::Ready);    // read ahead
+    CHECK(h.engine->TryGet(625, QualityTier::Preview).state == LookupState::Pending);  // enough buffered
 }
 
 TEST_CASE("prefetch engine: leaving burst returns memory after the grace period (re-press keeps it)") {
@@ -350,7 +369,7 @@ TEST_CASE("prefetch engine: leaving burst returns memory after the grace period 
     h.engine->SetBurst(true, +1);
     REQUIRE(h.engine->WaitForIdle(5000ms));
     const std::uint64_t burstUsed = h.engine->Stats().usedBytes;
-    CHECK(burstUsed > 100 * PreviewBytes());
+    CHECK(burstUsed > 8 * PreviewBytes());
 
     // Quick release + re-press inside the grace period keeps the frames.
     h.engine->SetBurst(false, 0);
@@ -436,7 +455,7 @@ TEST_CASE("prefetch engine: failures are cached (not retried), Full tier on dema
     CHECK(h.engine->Request(7, QualityTier::Full));
     const FrameLookup full = h.engine->Wait(7, QualityTier::Full, 3000ms);
     REQUIRE(full.state == LookupState::Ready);
-    CHECK_EQ(full.entry->image.frame.Width(), kFullEdge);
+    CHECK_EQ(full.entry->image->frame.Width(), kFullEdge);
     CHECK_EQ(full.entry->boxWidth, 4096u);
 
     // A Full request for a non-current image is dropped.
@@ -453,8 +472,8 @@ TEST_CASE("prefetch engine: handed-out frames survive eviction; larger canvas re
     FrameLookup held = h.engine->Wait(0, QualityTier::Preview, 3000ms);
     REQUIRE(held.state == LookupState::Ready);
     h.engine->SetList(MakePaths(50), 10);  // new folder: cache dropped
-    CHECK(held.entry->image.frame.Valid());  // ...but our reference keeps the pixels
-    CHECK(held.entry->image.frame.Data()[0] == std::byte{0});
+    CHECK(held.entry->image->frame.Valid());  // ...but our reference keeps the pixels
+    CHECK(held.entry->image->frame.Data()[0] == std::byte{0});
     held = {};
 
     REQUIRE(h.engine->WaitForIdle(5000ms));
@@ -481,7 +500,7 @@ TEST_CASE("prefetch engine: RemapList keeps decoded frames by path (sort change,
     h.engine->RemapList(reversed, 49);
     const FrameLookup moved = h.engine->TryGet(49, QualityTier::Preview);
     REQUIRE(moved.state == LookupState::Ready);
-    CHECK_EQ(static_cast<int>(moved.entry->image.frame.Data()[0]), 50);  // same pixels, new index
+    CHECK_EQ(static_cast<int>(moved.entry->image->frame.Data()[0]), 50);  // same pixels, new index
     CHECK_EQ(h.decoder.CallsFor(50), 1);
     REQUIRE(h.engine->WaitForIdle(5000ms));
     CHECK_EQ(h.decoder.CallsFor(50), 1);  // never decoded again
@@ -495,7 +514,7 @@ TEST_CASE("prefetch engine: RemapList keeps decoded frames by path (sort change,
     CHECK(h.engine->Stats().frameCount < statsBefore.frameCount);
     const FrameLookup next = h.engine->TryGet(48, QualityTier::Preview);
     REQUIRE(next.state == LookupState::Ready);
-    CHECK_EQ(static_cast<int>(next.entry->image.frame.Data()[0]), 50);
+    CHECK_EQ(static_cast<int>(next.entry->image->frame.Data()[0]), 50);
     CHECK_EQ(h.engine->ListSize(), 99u);
 
     // Undo: the path comes back and only it has to be decoded.

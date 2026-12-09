@@ -1008,7 +1008,7 @@ PsdImage DecodePsd(IByteSource& source, const PsdDecodeOptions& options) {
             };
 
             const std::uint64_t totalOutPixels = static_cast<std::uint64_t>(outW) * outH;
-            const unsigned hw = std::thread::hardware_concurrency();
+            const unsigned hw = ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
             const unsigned threads = (totalOutPixels >= 500'000 && outH >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
             {
                 const auto boundary = [&](unsigned i) {

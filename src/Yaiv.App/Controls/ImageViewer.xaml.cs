@@ -142,7 +142,7 @@ public sealed partial class ImageViewer : UserControl
                 XamlRoot.Changed += OnXamlRootChanged;
             }
             _touchpad ??= TouchpadGestureInput.TryCreate(Host, ApplyTouchpadDelta);
-            EnsureRenderer();  // warm up D3D11 + shaders off the UI thread
+            WarmUpRenderer();
         };
         Unloaded += (_, _) =>
         {
@@ -925,6 +925,14 @@ public sealed partial class ImageViewer : UserControl
     }
 
     // ------------------------------------------------------------------ renderer lifecycle
+
+    internal void WarmUpRenderer()
+    {
+        if (IsLoaded && Visibility == Visibility.Visible)
+        {
+            EnsureRenderer();
+        }
+    }
 
     private void EnsureRenderer()
     {

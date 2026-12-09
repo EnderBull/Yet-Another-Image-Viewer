@@ -70,9 +70,7 @@ std::chrono::milliseconds ToDelay(int32_t ms) noexcept {
 yaiv_status LookupToStatus(FrameLookup&& lookup, yaiv_image** outImage) {
     switch (lookup.state) {
         case LookupState::Ready: {
-            // Alias the cached frame: the caller's handle keeps the pixels alive.
-            std::shared_ptr<const yaiv::core::DecodedImage> image(lookup.entry, &lookup.entry->image);
-            *outImage = new yaiv_image{std::move(image)};
+            *outImage = new yaiv_image{lookup.entry->image};
             return YAIV_OK;
         }
         case LookupState::Failed: {
@@ -164,10 +162,15 @@ yaiv_status YAIV_CALL yaiv_cache_configure(yaiv_cache* cache, const yaiv_cache_c
 }
 
 yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv_list* list) {
+    return yaiv_cache_set_list_with_preview(cache, list, nullptr, 0, 0);
+}
+
+yaiv_status YAIV_CALL yaiv_cache_set_list_with_preview(yaiv_cache* cache, const yaiv_list* list,
+                                                      const yaiv_image* preview, uint32_t width, uint32_t height) {
     if (cache == nullptr || list == nullptr) {
         return YAIV_E_INVALID_ARG;
     }
-    try {
+    return Guard([&] {
         std::vector<std::string> paths;
         std::int64_t current = -1;
         {
@@ -176,13 +179,17 @@ yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv_list* li
             const std::size_t i = list->list.CurrentIndex();
             current = i == yaiv::core::ImageList::npos ? -1 : static_cast<std::int64_t>(i);
         }
-        cache->engine->SetList(std::move(paths), current);
+        std::shared_ptr<yaiv::core::CachedFrame> frame;
+        if (preview && current >= 0) {
+            frame = std::make_shared<yaiv::core::CachedFrame>();
+            frame->status = yaiv::core::DecodeStatus::Ok;
+            frame->image = preview->image;
+            frame->boxWidth = width;
+            frame->boxHeight = height;
+        }
+        cache->engine->SetList(std::move(paths), current, std::move(frame));
         return YAIV_OK;
-    } catch (const std::bad_alloc&) {
-        return YAIV_E_OUT_OF_MEMORY;
-    } catch (...) {
-        return YAIV_E_FAILED;
-    }
+    });
 }
 
 yaiv_status YAIV_CALL yaiv_cache_sync_list(yaiv_cache* cache, const yaiv_list* list) {

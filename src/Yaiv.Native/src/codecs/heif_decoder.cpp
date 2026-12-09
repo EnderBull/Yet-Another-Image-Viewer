@@ -71,7 +71,7 @@ DecodeResult HeifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     if (res.ctx == nullptr) {
         return Fail(DecodeStatus::OutOfMemory, "libheif: cannot allocate context");
     }
-    heif_context_set_max_decoding_threads(res.ctx, 2);
+    heif_context_set_max_decoding_threads(res.ctx, static_cast<int>(core::ScopedDecodeThreadLimit::Cap(2)));
     heif_error err = heif_context_read_from_memory_without_copy(res.ctx, file.bytes.data(), file.bytes.size(), nullptr);
     if (err.code == heif_error_Ok) {
         err = heif_context_get_primary_image_handle(res.ctx, &res.handle);

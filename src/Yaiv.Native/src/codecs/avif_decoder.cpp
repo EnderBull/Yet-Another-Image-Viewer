@@ -30,7 +30,7 @@ struct AvifPixels {
 };
 
 avifResult Parse(avifDecoder& decoder, const FileBytes& file) {
-    decoder.maxThreads = 2;
+    decoder.maxThreads = static_cast<int>(core::ScopedDecodeThreadLimit::Cap(2));
     decoder.strictFlags = AVIF_STRICT_DISABLED;
     const avifResult result = avifDecoderSetIOMemory(&decoder, file.bytes.data(), file.bytes.size());
     return result == AVIF_RESULT_OK ? avifDecoderParse(&decoder) : result;
@@ -43,7 +43,7 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
     rgb.format = AVIF_RGB_FORMAT_RGBA;
     rgb.depth = img->depth > 8 ? 16 : 8;
     rgb.alphaPremultiplied = AVIF_FALSE;
-    rgb.maxThreads = 2;
+    rgb.maxThreads = static_cast<int>(core::ScopedDecodeThreadLimit::Cap(2));
     if (avifRGBImageAllocatePixels(&rgb) != AVIF_RESULT_OK) {
         return Fail(DecodeStatus::OutOfMemory, "libavif: cannot allocate RGB pixels");
     }

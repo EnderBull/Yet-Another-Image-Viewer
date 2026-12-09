@@ -86,6 +86,7 @@ public sealed partial class MainWindow : Window
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private int _welcomeShortcutsGeneration;
     private Microsoft.UI.Composition.DropShadow? _welcomeIconShadow;
+    private bool _welcomeArtworkLoaded;
 
     // Phase 2 prefetch cache + frame stepper state (UI thread only).
     private AppSettings AppConfig { get; }
@@ -158,6 +159,7 @@ public sealed partial class MainWindow : Window
     private NativeImageList? _list;
     private bool _nativeVerified;
     private int _openGeneration;
+    private TaskCompletionSource<NativeImage?>? _openingPreview;
     private int _sequence;                 // bumped for every image request
     private int _shownSequence = -1;       // sequence of the frame currently on screen
     private int _fullRequestedSequence = -1;
@@ -185,20 +187,16 @@ public sealed partial class MainWindow : Window
         SetupWindowChrome();
         ApplyAppearance();
         InitializeDockedTreeLayout();
-        WelcomeIcon.ImageOpened += (_, _) => RefreshWelcomeIconShadowMask();
-        WelcomeIcon.Source = SettingsDialog.LoadAppIcon();
-        WelcomeHalo.Source = CreateDitheredHaloBitmap(360);
-        WelcomeIconFallback.Visibility = WelcomeIcon.Source is null ? Visibility.Visible : Visibility.Collapsed;
         if (string.IsNullOrWhiteSpace(initialPath))
         {
             RefreshWelcomeShortcuts();
         }
         RootGrid.Loaded += (_, _) =>
         {
-            AttachWelcomeIconShadow();
             if (IsWelcomeMode)
             {
                 WelcomeOpenImageButton.Focus(FocusState.Programmatic);
+                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, LoadWelcomeArtwork);
             }
         };
 
@@ -272,6 +270,8 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            ++_openGeneration;
+            _openingPreview?.TrySetResult(null);
             StopSingleInstanceHost();
             ReleaseHeldKey();
             UnhookPump();
@@ -468,6 +468,20 @@ public sealed partial class MainWindow : Window
         {
             _welcomeIconShadow.Opacity = dark ? 0.50f : 0.20f;
         }
+    }
+
+    private void LoadWelcomeArtwork()
+    {
+        if (!IsWelcomeMode || _welcomeArtworkLoaded || !RootGrid.IsLoaded)
+        {
+            return;
+        }
+        _welcomeArtworkLoaded = true;
+        WelcomeIcon.ImageOpened += (_, _) => RefreshWelcomeIconShadowMask();
+        WelcomeIcon.Source = SettingsDialog.LoadAppIcon();
+        WelcomeHalo.Source = CreateDitheredHaloBitmap(360);
+        WelcomeIconFallback.Visibility = WelcomeIcon.Source is null ? Visibility.Visible : Visibility.Collapsed;
+        AttachWelcomeIconShadow();
     }
 
     /// <summary>
@@ -904,6 +918,7 @@ public sealed partial class MainWindow : Window
         }
 
         int generation = ++_openGeneration;
+        _openingPreview?.TrySetResult(null);
         bool isFile = File.Exists(path);
         if (!isFile && !Directory.Exists(path))
         {
@@ -916,6 +931,8 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        TaskCompletionSource<NativeImage?>? openingPreview = null;
+        (uint Width, uint Height) openingBox = default;
         try
         {
             if (!VerifyNative())
@@ -946,7 +963,10 @@ public sealed partial class MainWindow : Window
                 _currentIndex = -1;
                 _shownIndex = -1;
                 _currentPath = path;
-                RequestPreview(path, -1);
+                openingBox = PreviewBox();
+                openingPreview = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _openingPreview = openingPreview;
+                RequestPreview(path, -1, openingBox);
             }
 
             var list = new NativeImageList();
@@ -972,6 +992,14 @@ public sealed partial class MainWindow : Window
                 return;  // a single file stays displayed even if its folder cannot be listed
             }
 
+            // Index in parallel with the first decode, then start neighbour work
+            // using those same pixels. No second worker decodes the first photo.
+            NativeImage? preview = openingPreview is null ? null : await openingPreview.Task;
+            if (generation != _openGeneration)
+            {
+                list.Dispose();
+                return;
+            }
             if (!isFile)
             {
                 // The folder has pictures: only now leave the current one.
@@ -994,7 +1022,8 @@ public sealed partial class MainWindow : Window
                 RememberBrowseFolder(path);
                 return;
             }
-            EnsureCache()?.SetList(list);  // prefetching around the selected image starts now
+            bool selectedOpeningFile = string.Equals(list.CurrentPath, path, StringComparison.OrdinalIgnoreCase);
+            EnsureCache()?.SetList(list, selectedOpeningFile ? preview : null, openingBox.Width, openingBox.Height);
             _cacheListBound = true;
             RefreshFilmstripSource();
             UpdateBackButton();
@@ -1014,6 +1043,18 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
             ShowOpenError("无法加载 Yaiv.Native.dll，请先运行 scripts\\build-windows.ps1 编译原生模块。");
+        }
+        finally
+        {
+            if (openingPreview is not null)
+            {
+                if (ReferenceEquals(_openingPreview, openingPreview))
+                {
+                    _openingPreview = null;
+                }
+                openingPreview.TrySetResult(null);
+                openingPreview.Task.Result?.Dispose();
+            }
         }
     }
 
@@ -1063,6 +1104,7 @@ public sealed partial class MainWindow : Window
         DockedTreeToggleButton.Visibility = Visibility.Collapsed;
         TreeGlassButton.Visibility = Visibility.Visible;
         Viewer.Visibility = Visibility.Visible;
+        Viewer.WarmUpRenderer();
         StatusBar.Visibility = Visibility.Visible;
         EditButton.Visibility = _editing ? Visibility.Collapsed : Visibility.Visible;
         PrevGlassButton.Visibility = Visibility.Visible;
@@ -1375,7 +1417,7 @@ public sealed partial class MainWindow : Window
         _awaitFullIndex = -1;
         _dwellTimer.Stop();
         _loader.CancelFull();
-        // Burst: every native worker now decodes ahead in the travel direction.
+        // The cache adapts its read-ahead to the ready frames in this direction.
         _cache.SetBurst(true, _playDirection);
         _lastStepTicks = _clock.ElapsedTicks;  // the press already showed one frame
         HookPump();
@@ -1454,11 +1496,11 @@ public sealed partial class MainWindow : Window
         _lastStepTicks = now - _lastStepTicks > 2 * PlaybackStepTicks ? now : _lastStepTicks + PlaybackStepTicks;
     }
 
-    private void RequestPreview(string path, int index)
+    private void RequestPreview(string path, int index, (uint Width, uint Height)? box = null)
     {
         _sequence++;
         _loader.CancelFull();
-        (uint width, uint height) = PreviewBox();
+        (uint width, uint height) = box ?? PreviewBox();
         _loader.RequestPreview(_sequence, index, path, width, height);
         RestartDwellTimer();
     }
@@ -1479,6 +1521,11 @@ public sealed partial class MainWindow : Window
     {
         using (frame)
         {
+            if (frame.Index == -1 && frame.Sequence == _sequence &&
+                _openingPreview is { Task.IsCompleted: false } opening)
+            {
+                opening.TrySetResult(frame.Image?.Retain());
+            }
             if (_editing)
             {
                 return;  // Phase 5: the editor owns the viewer
@@ -3655,6 +3702,8 @@ public sealed partial class MainWindow : Window
     /// <summary>The folder became empty: back to the welcome canvas (no disk scan).</summary>
     private void ReturnToWelcome()
     {
+        ++_openGeneration;
+        _openingPreview?.TrySetResult(null);
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         StopAnimationPlayback();
@@ -3701,6 +3750,7 @@ public sealed partial class MainWindow : Window
         GalleryHost.Visibility = Visibility.Visible;
         WelcomePanel.Visibility = Visibility.Visible;
         WelcomeError.Visibility = Visibility.Collapsed;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, LoadWelcomeArtwork);
         RefreshWelcomeShortcuts();
         WelcomeOpenImageButton.Focus(FocusState.Programmatic);
         UpdateTitle(null);

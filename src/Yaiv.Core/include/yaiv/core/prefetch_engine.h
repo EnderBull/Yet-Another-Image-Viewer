@@ -4,8 +4,9 @@
 //   Normal browsing : the current image first, then a small window around it
 //                     biased towards the travel direction (+1 +2 -1 +3 +4 -2 ...),
 //                     inside the normal budget (default 1.5 GiB).
-//   Burst           : (arrow key held) every worker decodes ahead in the travel
-//                     direction (+1, +2, ... +N) inside the burst budget (default
+//   Burst           : (arrow key held) increase concurrency as the consecutive
+//                     ready frames run low in the travel direction. Keep frames
+//                     inside the burst budget (default
 //                     50 % of RAM, no fixed 16 GiB ceiling). Reversing the
 //                     direction cancels in-flight work that is now behind.
 //   Burst release   : leaving burst starts a short grace period (default 500 ms,
@@ -38,9 +39,9 @@ struct PrefetchConfig {
     int workerThreads = 0;  // 0 = DefaultWorkerCount(std::thread::hardware_concurrency())
     MemoryPolicy memory{};
     std::chrono::milliseconds burstReleaseDelay{500};
-    int normalAhead = 120;        // frames prefetched ahead while browsing (bounded by normal budget)
-    int normalBehind = 16;        // frames kept/prefetched behind while browsing
-    int burstMaxLookahead = 600;  // hard cap on frames decoded ahead in burst mode
+    int normalAhead = 8;          // frames prefetched ahead while browsing (bounded by normal budget)
+    int normalBehind = 3;         // frames prefetched behind while browsing
+    int burstMaxLookahead = 24;   // about 800 ms at 30 fps
     std::uint32_t fullMaxEdge = 16384;  // box of Full tier decodes (GPU texture limit)
     PixelFormat pixelFormat = PixelFormat::Bgra8Premultiplied;
     std::chrono::milliseconds memoryRefreshInterval{200};
@@ -98,7 +99,7 @@ public:
 
     // New folder: drops every cached frame (pages returned to the OS), cancels
     // in-flight work, leaves burst mode. `current` may be -1 (nothing yet).
-    void SetList(std::vector<std::string> utf8Paths, std::int64_t current);
+    void SetList(std::vector<std::string> utf8Paths, std::int64_t current, PrefetchCache::Entry preview = {});
     // Phase 4: the same folder in another order, or with entries removed /
     // added (sort change, delete to recycle bin, undo). Frames whose path is
     // still listed are kept and re-indexed; the others are dropped. In-flight
@@ -144,6 +145,7 @@ private:
         std::uint32_t boxWidth = 0;
         std::uint32_t boxHeight = 0;
         std::uint64_t estimatedBytes = 0;
+        unsigned decodeThreads = 0;  // 0 = decoder default for an explicitly requested frame
         alignas(4) std::int32_t cancel = 0;
     };
 
@@ -152,6 +154,7 @@ private:
 
     std::shared_ptr<Job> PickJobLocked();
     std::optional<FrameKey> NextCandidateLocked();
+    bool CanPrefetchLocked() const;
     bool RequestViableLocked(const FrameKey& key) const;
     bool NeedsDecodeLocked(const FrameKey& key) const;
     bool InflightLocked(const FrameKey& key) const;
@@ -182,6 +185,7 @@ private:
     std::int64_t current_ = -1;
     int direction_ = +1;
     bool burst_ = false;
+    double burstDecodeMs_ = 0.0;  // recent preview decode latency while playing
     bool burstGrace_ = false;
     bool trimPending_ = false;
     std::chrono::steady_clock::time_point trimDeadline_{};

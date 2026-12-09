@@ -18,8 +18,7 @@ struct yaiv_list {
     std::string directory;
 };
 
-// Shared, immutable decoded image. Images produced by yaiv_decode_file own
-// their pixels; images handed out by yaiv_cache alias a cached frame.
+// Shared, immutable decoded image. Every retained handle keeps its pixels alive.
 struct yaiv_image {
     std::shared_ptr<const yaiv::core::DecodedImage> image;
 };

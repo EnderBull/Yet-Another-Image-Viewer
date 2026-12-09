@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "yaiv/core/pixel_convert.h"
+#include "yaiv/core/image_decoder.h"
 
 namespace yaiv::core {
 
@@ -366,7 +367,7 @@ PackResult PackToBgra8(const PixelView& v, const PackOptions& o) {
     const auto* base = static_cast<const std::uint8_t*>(v.data);
     std::atomic<bool> transparent{false};
     const std::uint64_t totalPx = static_cast<std::uint64_t>(v.width) * v.height;
-    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned hw = ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (totalPx >= 1'000'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
 
     if (FastPathBgra8(v, o)) {
@@ -459,7 +460,7 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
         }
     };
     const std::uint64_t totalPx = static_cast<std::uint64_t>(v.width) * v.height;
-    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned hw = ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (totalPx >= 1'000'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
     RunRowBands(v.height, threads, runBand);
     result.contentPeakNits = MeasureContentPeakNits(frame);
@@ -566,7 +567,7 @@ FrameBuffer ResampleArea(const FrameBuffer& source, std::uint32_t width, std::ui
     };
 
     const std::uint64_t srcPx = static_cast<std::uint64_t>(source.Width()) * source.Height();
-    const unsigned hw = std::thread::hardware_concurrency();
+    const unsigned hw = ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (srcPx >= 1'000'000 && height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
     RunRowBands(height, threads, runBand);
     return out;

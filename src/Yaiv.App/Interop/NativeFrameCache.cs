@@ -33,6 +33,18 @@ internal sealed class NativeFrameCache : IDisposable
     /// <summary>Copies the folder's paths + current index; drops every cached frame (new folder).</summary>
     public void SetList(NativeImageList list) => NativeMethods.CacheSetList(Handle, list.DangerousHandle);
 
+    public void SetList(NativeImageList list, NativeImage? preview, uint width, uint height)
+    {
+        if (preview is null)
+        {
+            SetList(list);
+        }
+        else
+        {
+            NativeMethods.CacheSetListWithPreview(Handle, list.DangerousHandle, preview, width, height);
+        }
+    }
+
     /// <summary>
     /// Phase 4: the same folder re-sorted or with entries removed / restored. Frames whose
     /// path is still listed are kept (re-indexed) instead of being decoded again.
@@ -55,7 +67,7 @@ internal sealed class NativeFrameCache : IDisposable
         }
     }
 
-    /// <summary>Burst = arrow key held: every worker decodes ahead in <paramref name="direction"/>.</summary>
+    /// <summary>Burst = arrow key held: the cache keeps the next frames ready in <paramref name="direction"/>.</summary>
     public void SetBurst(bool enabled, int direction) =>
         NativeMethods.CacheSetBurst(Handle, enabled ? 1 : 0, Math.Sign(direction));
 

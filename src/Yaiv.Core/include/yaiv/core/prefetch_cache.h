@@ -39,14 +39,14 @@ struct FrameKeyHash {
 // corrupt file is not decoded again and again while the user holds a key).
 struct CachedFrame {
     DecodeStatus status = DecodeStatus::Failed;
-    DecodedImage image;              // valid frame only when status == Ok
+    std::shared_ptr<const DecodedImage> image;  // shared with the first-paint loader and UI
     std::uint32_t boxWidth = 0;      // request box the frame was decoded for (0 = unlimited)
     std::uint32_t boxHeight = 0;
     std::uint64_t generation = 0;    // list generation it belongs to
 
-    bool Ok() const noexcept { return status == DecodeStatus::Ok && image.frame.Valid(); }
+    bool Ok() const noexcept { return status == DecodeStatus::Ok && image && image->frame.Valid(); }
     // Bytes of OS memory held by this entry (whole pages).
-    std::uint64_t Bytes() const noexcept { return Ok() ? image.frame.CommittedBytes() : 0; }
+    std::uint64_t Bytes() const noexcept { return Ok() ? image->frame.CommittedBytes() : 0; }
 };
 
 // Where the user is and where they are heading — drives eviction order.

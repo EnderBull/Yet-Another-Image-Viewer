@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <new>
 #include <unordered_map>
 #include <utility>
@@ -14,6 +15,11 @@ namespace {
 constexpr std::size_t kMaxQueuedRequests = 64;
 constexpr std::uint32_t kMinBoxEdge = 16;
 constexpr std::uint32_t kMaxBoxEdge = 16384;
+// Give the viewer about a third of a second of runway before decoding at
+// maximum concurrency again. Above that, replenish at the rate of playback.
+constexpr double kBurstFrameMs = 1000.0 / 30.0;
+constexpr int kBurstLowFrames = 10;
+constexpr int kBurstComfortableFrames = 18;
 
 void SetCancel(std::int32_t& flag) noexcept {
     std::atomic_ref<std::int32_t>(flag).store(1, std::memory_order_relaxed);
@@ -106,7 +112,7 @@ void PrefetchEngine::SetBurstReleaseDelay(std::chrono::milliseconds delay) {
     config_.burstReleaseDelay = std::max(delay, std::chrono::milliseconds(0));
 }
 
-void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t current) {
+void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t current, PrefetchCache::Entry preview) {
     std::vector<PrefetchCache::Entry> released;
     {
         std::lock_guard lock(mutex_);
@@ -120,10 +126,15 @@ void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t cu
                                                                                           : 0;
         direction_ = +1;
         burst_ = false;
+        burstDecodeMs_ = 0.0;
         burstGrace_ = false;
         trimPending_ = false;
         suspended_ = false;
         previewBytesEma_ = 0.0;
+        if (current_ >= 0 && preview && preview->Ok()) {
+            previewBytesEma_ = static_cast<double>(preview->Bytes());
+            cache_.Insert({current_, QualityTier::Preview}, std::move(preview), BudgetLocked(), ContextLocked(), &released);
+        }
     }
     released.clear();  // pages go back to the OS here, outside the lock
     workCv_.notify_all();
@@ -372,7 +383,9 @@ void PrefetchEngine::WorkerLoop() {
         }
         lock.unlock();
 
+        const auto decodeStart = std::chrono::steady_clock::now();
         DecodeResult result = RunDecode(*job);
+        const auto elapsed = std::chrono::steady_clock::now() - decodeStart;
 
         std::vector<PrefetchCache::Entry> released;
         lock.lock();
@@ -391,7 +404,7 @@ void PrefetchEngine::WorkerLoop() {
                 frame->generation = job->generation;
                 if (result.status == DecodeStatus::Ok) {
                     if (result.image.frame.Valid()) {
-                        frame->image = std::move(result.image);
+                        frame->image = std::make_shared<const DecodedImage>(std::move(result.image));
                     } else {
                         frame->status = DecodeStatus::Failed;
                     }
@@ -399,6 +412,10 @@ void PrefetchEngine::WorkerLoop() {
                 if (job->key.tier == QualityTier::Preview && frame->Bytes() > 0) {
                     const double bytes = static_cast<double>(frame->Bytes());
                     previewBytesEma_ = previewBytesEma_ <= 0.0 ? bytes : previewBytesEma_ * 0.8 + bytes * 0.2;
+                    if (burst_) {
+                        const double ms = std::chrono::duration<double, std::milli>(elapsed).count();
+                        burstDecodeMs_ = burstDecodeMs_ <= 0.0 ? ms : burstDecodeMs_ * 0.8 + ms * 0.2;
+                    }
                 }
                 cache_.Insert(job->key, std::move(frame), BudgetLocked(), ContextLocked(), &released);
             } catch (const std::bad_alloc&) {
@@ -445,6 +462,7 @@ DecodeResult PrefetchEngine::RunDecode(Job& job) const {
     request.maxHeight = job.boxHeight;
     request.applyExifOrientation = true;
     request.cancel = CancellationToken(&job.cancel);
+    const ScopedDecodeThreadLimit threadLimit(job.decodeThreads);
     try {
         if (!decode_) {
             DecodeResult r;
@@ -487,6 +505,13 @@ std::shared_ptr<PrefetchEngine::Job> PrefetchEngine::PickJobLocked() {
         job->boxHeight = boxHeight_;
     }
     job->estimatedBytes = EstimateBytesLocked(*key);
+    if (it == requests_.end() && key->index != current_) {
+        // A group of image jobs can already use the machine in parallel.
+        // Avoid multiplying that again inside pixel conversion and codecs.
+        job->decodeThreads = burst_ ? 1u : 2u;
+    } else if (burst_) {
+        job->decodeThreads = 1u;
+    }
     inflight_.push_back(job);
     if (it != requests_.end()) {
         requests_.erase(it);
@@ -542,6 +567,9 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
         // preview finishes instead of racing 11 heavy neighbours against it.
         return std::nullopt;
     }
+    if (!CanPrefetchLocked()) {
+        return std::nullopt;
+    }
     if (burst_) {
         for (std::int64_t offset = 1; offset <= config_.burstMaxLookahead; ++offset) {
             const std::int64_t index = current_ + offset * direction_;
@@ -573,6 +601,33 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
     return std::nullopt;
 }
 
+bool PrefetchEngine::CanPrefetchLocked() const {
+    const int workers = config_.workerThreads;
+    int limit = std::min(2, std::max(1, workers - 1));
+    if (burst_) {
+        int ready = 0;
+        const int target = config_.burstMaxLookahead;
+        while (ready < target) {
+            const auto index = current_ + static_cast<std::int64_t>(ready + 1) * direction_;
+            if (!IndexValidLocked(index) || NeedsDecodeLocked({index, QualityTier::Preview})) {
+                break;
+            }
+            ++ready;
+        }
+        if (ready == target) {
+            return false;
+        }
+        limit = static_cast<int>(std::clamp(std::ceil(burstDecodeMs_ / kBurstFrameMs),
+                                           1.0, static_cast<double>(workers)));
+        if (ready < kBurstLowFrames) {
+            limit = workers;
+        } else if (ready < kBurstComfortableFrames) {
+            limit = std::max(limit, (workers + 1) / 2);
+        }
+    }
+    return inflight_.size() < static_cast<std::size_t>(limit);
+}
+
 bool PrefetchEngine::RequestViableLocked(const FrameKey& key) const {
     if (!IndexValidLocked(key.index)) {
         return false;
@@ -588,7 +643,7 @@ bool PrefetchEngine::NeedsDecodeLocked(const FrameKey& key) const {
     if (!entry) {
         return true;
     }
-    if (key.tier == QualityTier::Preview && entry->Ok() && (entry->image.flags & kImageFlagDownscaled) != 0) {
+    if (key.tier == QualityTier::Preview && entry->Ok() && (entry->image->flags & kImageFlagDownscaled) != 0) {
         // The canvas grew by more than ~10 %: the cached preview is too soft.
         const bool tooNarrow = static_cast<std::uint64_t>(entry->boxWidth) * 10 < static_cast<std::uint64_t>(boxWidth_) * 9;
         const bool tooShort = static_cast<std::uint64_t>(entry->boxHeight) * 10 < static_cast<std::uint64_t>(boxHeight_) * 9;
@@ -679,7 +734,7 @@ std::uint64_t PrefetchEngine::EstimateBytesLocked(const FrameKey& key) const {
     if (key.tier == QualityTier::Full) {
         const PrefetchCache::Entry preview = cache_.Find(FrameKey{key.index, QualityTier::Preview});
         if (preview && preview->Ok()) {
-            return static_cast<std::uint64_t>(preview->image.sourceWidth) * preview->image.sourceHeight * 4u;
+            return static_cast<std::uint64_t>(preview->image->sourceWidth) * preview->image->sourceHeight * 4u;
         }
         return static_cast<std::uint64_t>(boxWidth_) * boxHeight_ * 16u;
     }

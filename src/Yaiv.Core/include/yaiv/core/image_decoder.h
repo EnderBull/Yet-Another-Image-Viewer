@@ -40,6 +40,22 @@ enum class QualityTier : std::uint8_t {
     Full = 1,
 };
 
+// Bounds nested parallelism on the calling decode thread. Zero leaves the
+// decoder's normal limit in force for single-image work.
+class ScopedDecodeThreadLimit {
+public:
+    explicit ScopedDecodeThreadLimit(unsigned limit) noexcept : previous_(limit_) { limit_ = limit; }
+    ~ScopedDecodeThreadLimit() { limit_ = previous_; }
+    ScopedDecodeThreadLimit(const ScopedDecodeThreadLimit&) = delete;
+    ScopedDecodeThreadLimit& operator=(const ScopedDecodeThreadLimit&) = delete;
+
+    static unsigned Cap(unsigned threads) noexcept { return limit_ != 0 && limit_ < threads ? limit_ : threads; }
+
+private:
+    inline static thread_local unsigned limit_ = 0;
+    unsigned previous_;
+};
+
 struct DecodeRequest {
     PixelFormat format = PixelFormat::Bgra8Premultiplied;
     QualityTier quality = QualityTier::Full;
