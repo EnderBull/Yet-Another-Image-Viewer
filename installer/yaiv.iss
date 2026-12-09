@@ -74,12 +74,12 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 
 ; The format name also identifies its stable ProgID. Keep the suffixes in sync
 ; with the native decoder registry.
-#dim Formats[32] { \
+#dim Formats[33] { \
   "JPEG|.jpg .jpeg .jpe .jfif", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
   "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
   "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
-  "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", \
-  "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts", \
+  "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", "RWL RAW|.rwl", \
+  "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
   "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
 #define FormatIndex
 #define TypeName ""

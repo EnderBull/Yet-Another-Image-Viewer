@@ -26,7 +26,7 @@
   &nbsp;·&nbsp;
   <a href="#图库与编辑">图库与编辑</a>
   &nbsp;·&nbsp;
-  <a href="#支持格式46-个后缀">支持格式</a>
+  <a href="#支持格式48-个后缀">支持格式</a>
   &nbsp;·&nbsp;
   <a href="#常用快捷键">快捷键</a>
   &nbsp;·&nbsp;
@@ -66,7 +66,7 @@
 
 ---
 
-## 支持格式（46 个后缀）
+## 支持格式（48 个后缀）
 
 下表对应当前源码。内置开源解码库和 Windows WIC / Direct2D，直接打开支持的格式。
 
@@ -75,9 +75,9 @@
 | **常规与高动态范围图像（16 个后缀）** | `.jpg` `.jpeg` `.jpe` `.jfif` `.png` `.apng` `.webp` `.bmp` `.dib` `.gif` `.tif` `.tiff` `.ico` `.jxr` `.wdp` `.hdp`（含 Ultra HDR / Gainmap JPEG） |
 | **OpenEXR 与 Radiance HDR（2 个后缀）** | `.exr` `.hdr` |
 | **JPEG 2000（4 个后缀）** | `.jp2` `.j2k` `.j2c` `.jpc` |
-| **相机 RAW（12 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.raf` `.pef` `.srw` `.3fr` `.iiq` |
+| **相机 RAW（13 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.rwl` `.raf` `.pef` `.srw` `.3fr` `.iiq` |
 | **矢量与现代编码（6 种）** | `.svg` `.jxl` `.avif` `.heic` `.heif` `.hif` |
-| **天文与设计原稿（6 个后缀）** | `.fit` `.fits` `.fts` `.xisf` `.psd` `.psb` |
+| **天文与设计原稿（7 个后缀）** | `.fit` `.fits` `.fts` `.fz`（含 `.fits.fz`） `.xisf` `.psd` `.psb` |
 
 OpenEXR 显示可识别的平面 RGB、RGBA 或灰度主画面。Radiance HDR 支持 RGBE 和 XYZE。XISF 支持单文件中的灰度与 RGB 图像，兼容 zlib、LZ4／LZ4HC 和 Zstandard 压缩。编辑这四种格式时可另存为。
 

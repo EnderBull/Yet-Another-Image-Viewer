@@ -31,7 +31,7 @@ public:
     // Phase 3B: modern codecs (libjxl / libavif / libheif, WIC store codecs as fallback).
     static ExtensionFilter ModernDefaults();      // jxl, avif, heic, heif, hif
     // Phase 3B: astronomical FITS (cfitsio).
-    static ExtensionFilter FitsDefaults();        // fit, fits, fts
+    static ExtensionFilter FitsDefaults();        // fit, fits, fts, fz
     // Phase 3B: Photoshop documents (zero-dependency composite reader).
     static ExtensionFilter PhotoshopDefaults();   // psd, psb
 

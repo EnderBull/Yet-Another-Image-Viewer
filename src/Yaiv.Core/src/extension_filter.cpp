@@ -49,6 +49,7 @@ ExtensionFilter ExtensionFilter::RawDefaults() {
         "cr3",  // Canon (ISO BMFF based)
         "orf",  // Olympus / OM System
         "rw2",  // Panasonic
+        "rwl",  // Leica
         "raf",  // Fujifilm
         "pef",  // Pentax
         "srw",  // Samsung
@@ -70,7 +71,7 @@ ExtensionFilter ExtensionFilter::ModernDefaults() {
 }
 
 ExtensionFilter ExtensionFilter::FitsDefaults() {
-    return ExtensionFilter{"fit", "fits", "fts"};
+    return ExtensionFilter{"fit", "fits", "fts", "fz"};
 }
 
 ExtensionFilter ExtensionFilter::PhotoshopDefaults() {

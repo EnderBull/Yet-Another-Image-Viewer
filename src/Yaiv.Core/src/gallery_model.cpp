@@ -21,7 +21,8 @@ struct BadgeAlias {
 // Several extensions share one badge; everything else is its upper-cased extension.
 constexpr BadgeAlias kAliases[] = {
     {"jpg", "JPG"},   {"jpeg", "JPG"}, {"jpe", "JPG"},  {"jfif", "JPG"}, {"tif", "TIFF"}, {"tiff", "TIFF"},
-    {"dib", "BMP"},   {"fit", "FITS"}, {"fits", "FITS"}, {"fts", "FITS"}, {"wdp", "JXR"},  {"hdp", "JXR"},
+    {"dib", "BMP"},   {"fit", "FITS"}, {"fits", "FITS"}, {"fts", "FITS"}, {"fz", "FITS"}, {"wdp", "JXR"},
+    {"hdp", "JXR"},
     {"heif", "HEIC"}, {"hif", "HEIC"},
 };
 

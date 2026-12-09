@@ -130,11 +130,13 @@ TEST_CASE("phase 3b: image flag, decode request defaults and extension groups") 
     CHECK(fits.Matches("C:/星空/M42.FITS"));
     CHECK(fits.Matches("/data/a.fit"));
     CHECK(fits.Matches("b.fts"));
+    CHECK(fits.Matches("C:/星空/M13.FITS.FZ"));
     CHECK(!fits.Matches("c.fitz"));
+    CHECK(ExtensionFilter::RawDefaults().Matches("C:/相机/Leica.RWL"));
     const ExtensionFilter ps = ExtensionFilter::PhotoshopDefaults();
     CHECK(ps.Matches("Poster.PSD"));
     CHECK(ps.Matches("huge.psb"));
-    CHECK_EQ(modern.Extensions().size() + fits.Extensions().size() + ps.Extensions().size(), static_cast<std::size_t>(10));
+    CHECK_EQ(modern.Extensions().size() + fits.Extensions().size() + ps.Extensions().size(), static_cast<std::size_t>(11));
     // The Phase 1 set is unchanged.
     CHECK(!ExtensionFilter::Phase1Defaults().ContainsExtension("jxl"));
 }
