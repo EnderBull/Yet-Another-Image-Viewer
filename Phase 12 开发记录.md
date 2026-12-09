@@ -47,3 +47,10 @@
 ## 2026-12-09 准备发布 1.2.1
 
 用户批准推送 GitHub 并发布 `v1.2.1`。Windows 本地 `main` 从 `ce46709` 开始准备，GitHub `main` 为 `f46209e`，当时最新正式版为 `v1.2.0`。本轮统一程序与安装包版本，更新 README 的下载说明和相关功能描述。构建完整编解码的 Windows x64 正式安装包，验证打包程序与 SHA-256 后上传，随后核对 GitHub 首页与正式下载。
+
+## 2026-12-09 正式发布 1.2.1
+
+- 发布内容包括压缩 FITS（`.fits.fz`）和徕卡 RAW（`.rwl`）、当前会话的拷卡中断重试、大图库的可见缩略图优先加载与退出后内存回收，以及大 APNG／AVIF 动图的播放超限提示。
+- Windows x64 Release 完整编解码构建通过，WinUI 0 警告、0 错误，CTest 26/26 通过。打包目录中的程序版本为 `1.2.1`，构建提交为 `23342ac`。压缩 FITS 和徕卡 RWL 真实样张均可显示。正式包沿用测试包的安装流程，内嵌微软签名的 .NET 10.0.15 x64 运行时。
+- `main` 与发布标签已推送，远端 `v1.2.1` 指向 `23342ac47b6be971ba33a522a4251ec4647c69b4`。正式包 `.cache/dist/Yaiv-Setup-1.2.1-x64.exe` 大小为 75,770,831 字节，SHA-256 为 `f4b927aaff4167a2ddb98710b452deec31ba0eb0c9e38f2cdb773b48a9d0283b`。GitHub 上的安装包和校验文件与本机核对一致。[GitHub Release](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.2.1)
+- GitHub 首页 README 已显示 1.2.1 下载文件名，介绍了拷卡重试、大图库与动图超限处理，保留 48 个后缀的格式表和三张实机截图。已通过 GitHub 生成的 README HTML 核对格式锚点及截图引用。
