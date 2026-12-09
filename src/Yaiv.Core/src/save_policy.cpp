@@ -29,9 +29,10 @@ bool In(const std::array<std::string_view, N>& set, std::string_view value) {
 constexpr std::array<std::string_view, 10> kOverwritable = {"jpg", "jpeg", "jpe", "jfif", "png",
                                                             "webp", "bmp", "dib", "tif", "tiff"};
 
-constexpr std::array<std::string_view, 17> kProtectedOther = {
+constexpr std::array<std::string_view, 24> kProtectedOther = {
     "x3f", "psd", "psb", "fits", "fit", "fts", "svg", "svgz", "ico",
-    "gif", "heic", "heif", "hif", "avif", "jxl", "jxr", "wdp"};
+    "gif", "heic", "heif", "hif", "avif", "jxl", "jxr", "wdp",
+    "exr", "hdr", "jp2", "j2k", "j2c", "jpc", "xisf"};
 
 }  // namespace
 

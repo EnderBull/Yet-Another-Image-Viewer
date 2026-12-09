@@ -850,7 +850,7 @@ public sealed partial class MainWindow
         {
             return _animation.RenderFrame();
         }
-        NativeDecodeFlags flags = _imageIsFits && _fitsLinear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
+        NativeDecodeFlags flags = ImageIsAstronomical && _fitsLinear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
         (int status, NativeImage? image) = await Task.Run(() =>
         {
             int st = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null, out NativeImage? img,

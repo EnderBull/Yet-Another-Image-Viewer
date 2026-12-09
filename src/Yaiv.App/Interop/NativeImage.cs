@@ -41,7 +41,7 @@ internal sealed unsafe class NativeImage : SafeHandle
     public bool IsMultiSize => (Info.Flags & NativeImageFlags.MultiSize) != 0;
 
     /// <summary>Phase 3B: astronomical FITS image (stretch toggle available).</summary>
-    public bool IsFits => (Info.Flags & NativeImageFlags.Fits) != 0;
+    public bool IsAstronomical => (Info.Flags & (NativeImageFlags.Fits | NativeImageFlags.Xisf)) != 0;
 
     /// <summary>Raw <c>yaiv_image*</c> for native calls; valid while this handle is alive.</summary>
     internal nint RawHandle => handle;

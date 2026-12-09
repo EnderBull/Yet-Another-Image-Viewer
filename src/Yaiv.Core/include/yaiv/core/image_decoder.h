@@ -85,7 +85,7 @@ struct DecodeRequest {
     float regionWidth = 0.0f;
     float regionHeight = 0.0f;
     // Phase 3B ----------------------------------------------------------
-    // FITS: false (default) = Auto-STF stretch (faint nebulae visible at once),
+    // FITS/XISF: false (default) = Auto-STF stretch (faint nebulae visible at once),
     // true = original linear brightness (valid min/max or 0..1 mapping).
     bool fitsLinear = false;
 };
@@ -119,6 +119,7 @@ enum ImageFlags : std::uint32_t {
     // Phase 6
     kImageFlagThumbCache = 1u << 9,    // thumbnail served by the on-disk thumbnail cache
     kImageFlagDocumentPreview = 1u << 10,  // Photoshop document's saved preview only
+    kImageFlagXisf = 1u << 11,        // XISF with the same stretch control as FITS
 };
 
 struct DecodedImage {

@@ -73,14 +73,14 @@ Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities"; ValueType: str
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "YetAnotherImageViewer"; ValueData: "Software\YetAnotherImageViewer\Capabilities"; Tasks: assoc; Flags: uninsdeletevalue
 
 ; The format name also identifies its stable ProgID. Keep the suffixes in sync
-; with src/Yaiv.Core/src/extension_filter.cpp.
-#dim Formats[28] { \
+; with the native decoder registry.
+#dim Formats[32] { \
   "JPEG|.jpg .jpeg .jpe .jfif", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
   "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
   "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
   "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", \
   "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts", \
-  "PSD|.psd", "PSB|.psb" }
+  "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
 #define FormatIndex
 #define TypeName ""
 #define ProgId ""

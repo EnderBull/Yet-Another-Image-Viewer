@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Phase 3B: cfitsio FITS decoder (YAIV_HAVE_CFITSIO) for .fit / .fits / .fts.
 //
-//   - the file is read through core::ReadFileBytes (UTF-16 path on Windows) and
-//     opened with fits_open_memfile, so Chinese paths always work;
+//   - CFITSIO reads the file directly using its UTF-8 disk API. The memory
+//     driver is a fallback if it cannot open the path;
 //   - the first IMAGE HDU with NAXIS >= 2 is used (empty primary HDUs and
 //     tile-compressed images are handled by cfitsio); 8 / 16 / 32-bit integers
 //     and 32 / 64-bit floats are read as float with BSCALE / BZERO applied;
 //     NAXIS3 >= 3 -> RGB planes;
+//   - previews of ordinary float32 and int16 images bin strips before rendering;
 //   - BAYERPAT (+ XBAYROFF / YBAYROFF) -> Malvar-He-Cutler debayer (superpixel
 //     for the Preview tier), ROWORDER handled, Auto-STF (default) or linear
 //     (DecodeRequest::fitsLinear) rendering by Yaiv.Core; kImageFlagFits set;

@@ -19,6 +19,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -111,6 +112,7 @@ struct FitsRenderOptions {
     float shadowsClip = kStfShadowsClip;
     float targetBackground = kStfTargetBackground;
     CancellationToken cancel{};
+    std::optional<std::array<float, 2>> originalRange;  // finite min/max before decoder-side binning
 };
 
 enum class FitsRenderStatus : std::uint8_t {

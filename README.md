@@ -26,7 +26,7 @@
   &nbsp;·&nbsp;
   <a href="#图库与编辑">图库与编辑</a>
   &nbsp;·&nbsp;
-  <a href="#支持格式39-个后缀">支持格式</a>
+  <a href="#支持格式46-个后缀">支持格式</a>
   &nbsp;·&nbsp;
   <a href="#常用快捷键">快捷键</a>
   &nbsp;·&nbsp;
@@ -43,11 +43,11 @@
 - **Windows 11 原生界面**：基于 WinUI 3 和 Mica 云母效果。支持拖放图片和文件夹，可在设置中切换深浅主题和调整浏览习惯。
 - **HDR 与多屏色彩管理**：在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度，也可以一键对比 HDR 和 SDR 效果。窗口移到另一块屏幕时，盯帧会按该屏的亮度和色彩设置重新显示照片，并识别图片内嵌的 ICC 色彩配置。
 - **触摸板手势。** 双指滑动可平移放大的照片，捏合或张开双指可缩放。
-- **RAW / 超大 PSB / 天文 FITS 专项优化**：
+- **RAW / 超大 PSB / 天文图像专项优化**：
   - 相机 RAW 优先显示机内预览。没有内嵌预览时，先用半分辨率解码显示，停留或放大时可在后台切换到完整解码；
   - Photoshop `PSD / PSB` 直接读取文件中保存的合成图，支持原始像素、PackBits、ZIP 和带预测的 ZIP 压缩。缺少可用合成图时可显示文件内嵌的预览图；
   - 分层 TIFF 显示文件保存的最终合成图，普通多页 TIFF 显示第一张主图；
-  - 天文 `FITS` 原生支持 Auto-STF 自动拉伸、拜耳去马赛克与原亮度一键切换。
+  - 天文 `FITS` 与 `XISF` 支持 Auto-STF 自动拉伸、常见拜耳图案去马赛克和原亮度切换。预览先生成适合窗口大小的画面，放大时可切换到完整画面。
 - **缩略图图库、拷卡与批量重命名**：缩略图网格保留照片比例，支持按格式分组和合并同名 RAW＋JPG。目录树支持常用文件夹，拷卡时可查看后台进度和失败文件。SD 卡与 U 盘的缩略图仅缓存在内存中。
 - **轻巧二级编辑与原片安全保护**：支持裁剪（含横竖构图一键翻转）、旋转/翻转/拉直、画笔/箭头/形状/文字（描边与底色精细调节）/马赛克/模糊、亮度/对比度/饱和度调整、批量调整图像大小与全链路 HDR 保存；RAW、PSD/PSB、FITS、多页/高位深 TIFF 等专业原片严格受保护，绝不静默覆盖。
 - **多窗口 / 单窗口自由切换**：支持默认独立多窗口或即时切换单窗口复用，安装时注册图片后缀至右键「打开方式」与 Windows「默认应用」候选。
@@ -66,16 +66,20 @@
 
 ---
 
-## 支持格式（39 个后缀）
+## 支持格式（46 个后缀）
 
-下表对应当前源码。内置静态编译开源解码库（`libjpeg-turbo`、`LibRaw`、`libjxl`、`libavif`、`libheif`、`cfitsio`、`libtiff`、`libpng`、`libwebp`、`lcms2` + WIC / Direct2D）。
+下表对应当前源码。内置开源解码库和 Windows WIC / Direct2D，直接打开支持的格式。
 
 | 类别 | 支持扩展名 |
 | :--- | :--- |
 | **常规与高动态范围图像（16 个后缀）** | `.jpg` `.jpeg` `.jpe` `.jfif` `.png` `.apng` `.webp` `.bmp` `.dib` `.gif` `.tif` `.tiff` `.ico` `.jxr` `.wdp` `.hdp`（含 Ultra HDR / Gainmap JPEG） |
+| **OpenEXR 与 Radiance HDR（2 个后缀）** | `.exr` `.hdr` |
+| **JPEG 2000（4 个后缀）** | `.jp2` `.j2k` `.j2c` `.jpc` |
 | **相机 RAW（12 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.raf` `.pef` `.srw` `.3fr` `.iiq` |
 | **矢量与现代编码（6 种）** | `.svg` `.jxl` `.avif` `.heic` `.heif` `.hif` |
-| **天文与设计原稿（5 种）** | `.fit` `.fits` `.fts` `.psd` `.psb` |
+| **天文与设计原稿（6 个后缀）** | `.fit` `.fits` `.fts` `.xisf` `.psd` `.psb` |
+
+OpenEXR 显示可识别的平面 RGB、RGBA 或灰度主画面。Radiance HDR 支持 RGBE 和 XYZE。XISF 支持单文件中的灰度与 RGB 图像，兼容 zlib、LZ4／LZ4HC 和 Zstandard 压缩。编辑这四种格式时可另存为。
 
 GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HDR APNG／AVIF 序列在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度。
 
@@ -125,7 +129,10 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HD
 ```powershell
 New-Item -ItemType Directory -Path .cache -Force | Out-Null
 git clone https://github.com/microsoft/vcpkg.git .cache/vcpkg
+git -C .cache/vcpkg checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
 & .\.cache\vcpkg\bootstrap-vcpkg.bat -disableMetrics
+# 锁定版本的 libavif 需要预先安装 JPEG 和 PNG。
+& .\.cache\vcpkg\vcpkg.exe install --classic 'libjpeg-turbo[turbojpeg]' libpng --triplet x64-windows-static "--x-install-root=$PWD\.cache\vcpkg-installed"
 & .\.cache\vcpkg\vcpkg.exe install --triplet x64-windows-static "--x-install-root=$PWD\.cache\vcpkg-installed"
 ```
 

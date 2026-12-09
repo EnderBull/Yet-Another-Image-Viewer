@@ -30,6 +30,12 @@
       ]
     },
     "cfitsio",
+    "openexr",
+    "openjpeg",
+    "pugixml",
+    "lz4",
+    "libdeflate",
+    "zstd",
     {
       "name": "tiff",
       "features": [

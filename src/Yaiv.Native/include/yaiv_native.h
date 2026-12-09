@@ -216,7 +216,8 @@ enum {
     YAIV_IMAGE_FITS = 1u << 8,           /* astronomical FITS: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
     /* Phase 6 */
     YAIV_IMAGE_THUMB_CACHE = 1u << 9,    /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
-    YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10  /* Photoshop document's saved preview only */
+    YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10, /* Photoshop document's saved preview only */
+    YAIV_IMAGE_XISF = 1u << 11              /* astronomical XISF: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
 };
 
 /* yaiv_decode_options.decode_flags (v3) */

@@ -47,6 +47,13 @@ add_library(Yaiv.Native SHARED
     src/codecs/heif_decoder.cpp
     src/codecs/fits_decoder.h
     src/codecs/fits_decoder.cpp
+    src/codecs/astro_pixels.h
+    src/codecs/phase11_decoders.h
+    src/codecs/linear_scene.h
+    src/codecs/radiance_decoder.cpp
+    src/codecs/exr_decoder.cpp
+    src/codecs/jpeg2000_decoder.cpp
+    src/codecs/xisf_decoder.cpp
     src/codecs/psd_native_decoder.h
     src/codecs/psd_native_decoder.cpp
     # Phase 5: secondary editor — C ABI, export encoders (same YAIV_HAVE_* switches
@@ -121,6 +128,30 @@ if(TARGET CFITSIO::cfitsio)
     target_link_libraries(Yaiv.Native PRIVATE CFITSIO::cfitsio)
     target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_CFITSIO=1)
     list(APPEND _yaiv_codecs_enabled "CFITSIO")
+endif()
+
+find_package(OpenEXR CONFIG QUIET)
+if(TARGET OpenEXR::OpenEXR)
+    target_link_libraries(Yaiv.Native PRIVATE OpenEXR::OpenEXR)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_OPENEXR=1)
+    list(APPEND _yaiv_codecs_enabled "OPENEXR")
+endif()
+
+find_package(OpenJPEG CONFIG QUIET)
+if(TARGET openjp2)
+    target_link_libraries(Yaiv.Native PRIVATE openjp2)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_OPENJPEG=1)
+    list(APPEND _yaiv_codecs_enabled "OPENJPEG")
+endif()
+
+find_package(pugixml CONFIG QUIET)
+find_package(lz4 CONFIG QUIET)
+find_package(libdeflate CONFIG QUIET)
+find_package(zstd CONFIG QUIET)
+if(TARGET pugixml::pugixml AND TARGET lz4::lz4 AND TARGET libdeflate::libdeflate_static AND TARGET zstd::libzstd)
+    target_link_libraries(Yaiv.Native PRIVATE pugixml::pugixml lz4::lz4 libdeflate::libdeflate_static zstd::libzstd crypt32)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_XISF=1)
+    list(APPEND _yaiv_codecs_enabled "XISF")
 endif()
 
 find_package(TIFF QUIET)
@@ -200,7 +231,7 @@ else()
 endif()
 
 if(YAIV_REQUIRE_RELEASE_CODECS)
-    set(_yaiv_missing TURBOJPEG LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL)
+    set(_yaiv_missing TURBOJPEG LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL OPENEXR OPENJPEG XISF)
     foreach(_yaiv_codec IN LISTS _yaiv_codecs_enabled)
         list(REMOVE_ITEM _yaiv_missing "${_yaiv_codec}")
     endforeach()

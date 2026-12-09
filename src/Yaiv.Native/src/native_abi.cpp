@@ -46,6 +46,8 @@ static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_THUMB_CACHE) ==
               "YAIV_IMAGE_* mirrors core::ImageFlags");
 static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_FITS) == static_cast<std::uint32_t>(yaiv::core::kImageFlagFits),
               "YAIV_IMAGE_* mirrors core::ImageFlags");
+static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_XISF) == static_cast<std::uint32_t>(yaiv::core::kImageFlagXisf),
+              "YAIV_IMAGE_* mirrors core::ImageFlags");
 static_assert(static_cast<std::uint32_t>(YAIV_IMAGE_MULTI_SIZE) ==
                   static_cast<std::uint32_t>(yaiv::core::kImageFlagMultiSize),
               "YAIV_IMAGE_* mirrors core::ImageFlags");

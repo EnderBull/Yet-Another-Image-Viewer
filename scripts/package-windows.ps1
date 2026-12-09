@@ -152,6 +152,15 @@ try {
     if ((Get-FileHash -LiteralPath (Join-Path $stageDir 'Yaiv.Native.dll') -Algorithm SHA256).Hash -ne $nativeHash) {
         throw 'Staging copied a different native DLL than the verified full-codec build.'
     }
+    $codecShare = Join-Path $cacheRoot 'vcpkg-installed\x64-windows-static\share'
+    $notices = Join-Path $stageDir 'licenses'
+    $null = New-Item -ItemType Directory -Path $notices -Force
+    foreach ($port in Get-ChildItem -LiteralPath $codecShare -Directory) {
+        $copyright = Join-Path $port.FullName 'copyright'
+        if (Test-Path -LiteralPath $copyright -PathType Leaf) {
+            Copy-Item -LiteralPath $copyright -Destination (Join-Path $notices "$($port.Name).txt")
+        }
+    }
     foreach ($symbol in Get-ChildItem -LiteralPath $stageDir -Filter '*.pdb' -File -Recurse) {
         Remove-Item -LiteralPath $symbol.FullName -Force
     }

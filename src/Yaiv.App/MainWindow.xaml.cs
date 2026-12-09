@@ -116,7 +116,8 @@ public sealed partial class MainWindow : Window
     private bool _viewerSettingsApplied;
     // Phase 3B: FITS stretch mode for this session (false = Auto-STF, decision Q9 default).
     private bool _fitsLinear;
-    private bool _imageIsFits;
+    private string? _astroImageFormat;
+    private bool ImageIsAstronomical => _astroImageFormat is not null;
     private int _fitsRenditionSequence = -1;   // sequence whose pixels came from ApplyFitsRendition
     private DecodeCancellation? _fitsCancel;
 
@@ -1608,7 +1609,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        if (_imageIsFits && _currentPath is not null && _shownSequence == _sequence)
+        if (ImageIsAstronomical && _currentPath is not null && _shownSequence == _sequence)
         {
             if (_fitsRenditionSequence == _sequence)
             {
@@ -1891,7 +1892,7 @@ public sealed partial class MainWindow : Window
         _transition?.Release();  // Phase 6: the real picture is on screen, drop the flying copy
         StopAnimationPlayback();
         _icoSizes = Array.Empty<NativeSubImage>();
-        _imageIsFits = image?.IsFits ?? false;
+        _astroImageFormat = image is { IsAstronomical: true } ? image.FormatName : null;
         _shownIsEmbeddedPreview = image?.IsEmbeddedPreview ?? false;
         _shownIsDocumentPreview = image?.IsDocumentPreview ?? false;
         _infoRenderedSequence = -1;
@@ -1908,7 +1909,7 @@ public sealed partial class MainWindow : Window
             _fitsRenditionSequence = -1;
             _fitsCancel?.Cancel();
         }
-        if (_imageIsFits && _fitsLinear && !playback && _fitsRenditionSequence != _shownSequence)
+        if (ImageIsAstronomical && _fitsLinear && !playback && _fitsRenditionSequence != _shownSequence)
         {
             ApplyFitsRendition(path);  // session is in linear mode: replace the Auto-STF cache frame
         }
@@ -1932,7 +1933,7 @@ public sealed partial class MainWindow : Window
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
-        bool fits = _imageIsFits && Viewer.HasImage;
+        bool fits = ImageIsAstronomical && Viewer.HasImage;
         AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
         HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
@@ -1944,8 +1945,8 @@ public sealed partial class MainWindow : Window
         {
             FitsButtonText.Text = _fitsLinear ? "原亮度" : "自动拉伸";
             Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(FitsButton, _fitsLinear
-                ? "FITS：原始线性亮度，点击恢复自动拉伸（Auto-STF）"
-                : "FITS：自动拉伸（Auto-STF），点击切换原始线性亮度");
+                ? $"{_astroImageFormat}：原始线性亮度，点击恢复自动拉伸（Auto-STF）"
+                : $"{_astroImageFormat}：自动拉伸（Auto-STF），点击切换原始线性亮度");
         }
 
         if (hdr)
@@ -1990,7 +1991,7 @@ public sealed partial class MainWindow : Window
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
-        bool fits = _imageIsFits && Viewer.HasImage;
+        bool fits = ImageIsAstronomical && Viewer.HasImage;
         bool hasTools = anim || ico || hdr || alpha || fits;
 
         double formatW = Math.Max(34.0, (FormatText.Text?.Length ?? 3) * 7.2 + 6.0);
@@ -2120,22 +2121,22 @@ public sealed partial class MainWindow : Window
         UpdateImageTools();
     }
 
-    // ---- Phase 3B: FITS Auto-STF / linear toggle -------------------------------------
+    // ---- FITS / XISF Auto-STF and linear toggle --------------------------------------
 
     private void FitsButton_Click(object sender, RoutedEventArgs e)
     {
-        if (_currentPath is null || !_imageIsFits || _shownSequence != _sequence)
+        if (_currentPath is null || !ImageIsAstronomical || _shownSequence != _sequence)
         {
             return;
         }
         _fitsLinear = !_fitsLinear;
-        ShowHint(_fitsLinear ? "FITS：原始线性亮度" : "FITS：自动拉伸（Auto-STF）");
+        ShowHint(_fitsLinear ? $"{_astroImageFormat}：原始线性亮度" : $"{_astroImageFormat}：自动拉伸（Auto-STF）");
         UpdateImageTools();
         ApplyFitsRendition(_currentPath);
     }
 
     /// <summary>
-    /// Re-decodes the FITS on screen with the session stretch mode — screen-sized preview first,
+    /// Re-decodes the astronomical image using the session stretch mode — screen-sized preview first,
     /// then full resolution — and swaps the pixels in place, so zoom and pan are kept.
     /// </summary>
     private async void ApplyFitsRendition(string path)
@@ -2915,7 +2916,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                NativeDecodeFlags flags = _imageIsFits && _fitsLinear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
+                NativeDecodeFlags flags = ImageIsAstronomical && _fitsLinear ? NativeDecodeFlags.FitsLinear : NativeDecodeFlags.None;
                 (status, source) = await Task.Run(() =>
                 {
                     int st = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null, out NativeImage? img,
@@ -3317,7 +3318,7 @@ public sealed partial class MainWindow : Window
         ImageMetadataInfo? known = string.Equals(_shownMetadataPath, path, StringComparison.OrdinalIgnoreCase) ? _shownMetadata : null;
         uint width = image is not null ? info.SourceWidth : (uint)Viewer.SourceWidth;
         uint height = image is not null ? info.SourceHeight : (uint)Viewer.SourceHeight;
-        NativeImageFlags flags = info.Flags | (_imageIsFits ? NativeImageFlags.Fits : 0) |
+        NativeImageFlags flags = info.Flags | (_astroImageFormat == "FITS" ? NativeImageFlags.Fits : 0) |
                                  (Viewer.ImageIsHdr ? NativeImageFlags.Hdr : 0);
         float peak = info.ContentPeakNits;
         _info.SetHistogram(null);

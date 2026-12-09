@@ -378,10 +378,15 @@ FitsRenderResult RenderFits(FitsPlanes&& input, const FitsRenderOptions& o) {
     // Normalisation range from the original (pre-demosaic) data.
     float lo = std::numeric_limits<float>::max();
     float hi = std::numeric_limits<float>::lowest();
-    for (float v : planes.data) {
-        if (std::isfinite(v)) {
-            lo = std::min(lo, v);
-            hi = std::max(hi, v);
+    if (o.originalRange) {
+        lo = (*o.originalRange)[0];
+        hi = (*o.originalRange)[1];
+    } else {
+        for (float v : planes.data) {
+            if (std::isfinite(v)) {
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
         }
     }
     if (lo > hi) {

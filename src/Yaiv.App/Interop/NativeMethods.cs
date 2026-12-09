@@ -72,6 +72,7 @@ internal enum NativeImageFlags : uint
     /// <summary>Phase 6: thumbnail served by the on-disk thumbnail cache.</summary>
     ThumbCache = 1u << 9,
     DocumentPreview = 1u << 10,
+    Xisf = 1u << 11,
 }
 
 [Flags]

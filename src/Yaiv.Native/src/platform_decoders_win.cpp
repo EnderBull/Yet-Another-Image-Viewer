@@ -9,6 +9,7 @@
 // included), because a specialised decoder returns Unsupported on failure.
 #include <memory>
 
+#include "codecs/phase11_decoders.h"
 #include "codecs/psd_native_decoder.h"
 #include "platform_decoders.h"
 #include "raw/raw_decoder.h"
@@ -48,6 +49,16 @@ void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
     registry.Register(std::make_shared<svg::SvgDecoder>());
     // Phase 3B ---------------------------------------------------------------
     registry.Register(std::make_shared<codecs::PsdNativeDecoder>());
+    registry.Register(std::make_shared<codecs::RadianceDecoder>());
+#if defined(YAIV_HAVE_OPENEXR)
+    registry.Register(std::make_shared<codecs::ExrDecoder>());
+#endif
+#if defined(YAIV_HAVE_OPENJPEG)
+    registry.Register(std::make_shared<codecs::Jpeg2000Decoder>());
+#endif
+#if defined(YAIV_HAVE_XISF)
+    registry.Register(std::make_shared<codecs::XisfDecoder>());
+#endif
 #if defined(YAIV_HAVE_TURBOJPEG)
     registry.Register(std::make_shared<codecs::JpegDecoder>());
 #endif

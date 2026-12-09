@@ -301,6 +301,19 @@ TEST_CASE("RenderFits: Bayer data is debayered (unlinked), RGB planes linked, pr
     CHECK(r.linked);
 }
 
+TEST_CASE("RenderFits preserves the original linear range when the decoder bins pixels") {
+    FitsPlanes preview{2, 1, 1, {250.0f, 500.0f}};
+    FitsRenderOptions options;
+    options.linear = true;
+    options.originalRange = {0.0f, 1000.0f};
+    const auto result = RenderFits(std::move(preview), options);
+    REQUIRE(result.status == FitsRenderStatus::Ok);
+    CHECK_EQ(result.normalizationLow, 0.0f);
+    CHECK_EQ(result.normalizationHigh, 1000.0f);
+    CHECK_EQ(Px(result.frame, 0, 0)[0], 64);
+    CHECK_EQ(Px(result.frame, 1, 0)[0], 128);
+}
+
 TEST_CASE("RenderFits: invalid input and cancellation") {
     FitsRenderOptions o;
     CHECK(RenderFits(FitsPlanes{}, o).status == FitsRenderStatus::Invalid);
