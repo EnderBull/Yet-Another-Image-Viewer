@@ -385,7 +385,8 @@ public sealed partial class MainWindow
             ApplyDockedTreeLayout();
         }
         SetDropFeedback(false);
-        HideWelcomePanel();
+        WelcomePanel.Visibility = Visibility.Collapsed;
+        WelcomeError.Visibility = Visibility.Collapsed;
         _gallery!.Visibility = Visibility.Visible;
         GalleryHost.Opacity = 1.0;
         GalleryHost.Visibility = Visibility.Visible;

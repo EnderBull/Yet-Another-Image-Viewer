@@ -65,11 +65,12 @@ internal sealed class AppSettings
         return Path.Combine(localData, "YetAnotherImageViewer");
     }
 
-    public static AppSettings Load() => ReadSettings();
-
-    // Capture before the dispatcher accepts user input. Until then the window
-    // reads these settings without changing the values used for save merging.
-    internal void CaptureLoadedSnapshot() => _savedSnapshot = Snapshot();
+    public static AppSettings Load()
+    {
+        AppSettings settings = ReadSettings();
+        settings._savedSnapshot = settings.Snapshot();
+        return settings;
+    }
 
     public bool RefreshWindowMode()
     {

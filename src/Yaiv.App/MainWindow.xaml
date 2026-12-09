@@ -5,6 +5,7 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Yaiv.App.Controls"
+    xmlns:local="using:Yaiv.App"
     Title="盯帧">
 
     <Window.SystemBackdrop>
@@ -133,7 +134,190 @@
                         Background="{ThemeResource LayerFillColorDefaultBrush}"
                         BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                         BorderThickness="0,1,0,0">
-                    <Grid x:Name="GalleryCanvas" />
+                    <Grid x:Name="GalleryCanvas">
+                        <ScrollViewer x:Name="WelcomePanel"
+                                      HorizontalScrollMode="Disabled"
+                                      VerticalScrollBarVisibility="Auto"
+                                      HorizontalContentAlignment="Stretch"
+                                      SizeChanged="WelcomePanel_SizeChanged">
+                            <!-- Rows: top air (30*) / brand block (Auto) / flexible breathing gap (16*, 56–104 DIP)
+                                 / action & quick-start block (Auto) / bottom air (38*) / footer (Auto). -->
+                            <Grid x:Name="WelcomeScrollContent">
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="30*" MinHeight="22" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="16*" MinHeight="56" MaxHeight="104" />
+                                    <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="38*" MinHeight="28" />
+                                    <RowDefinition Height="Auto" />
+                                </Grid.RowDefinitions>
+
+                                <!-- Brand stage: lifted slightly above optical centre -->
+                                <StackPanel x:Name="WelcomeHero" Grid.Row="1" Padding="24,0" HorizontalAlignment="Center">
+                                    <!-- Icon stage: 132 × 132 icon over a 360 × 360 TPDF-dithered Gaussian halo
+                                         (zero 8-bit banding, sits in a Canvas so it never clips or inflates layout). -->
+                                    <Grid Width="132" Height="132" HorizontalAlignment="Center">
+                                        <Canvas IsHitTestVisible="False">
+                                            <Image x:Name="WelcomeHalo" Width="360" Height="360"
+                                                   Canvas.Left="-114" Canvas.Top="-114"
+                                                   Stretch="Fill" IsHitTestVisible="False" />
+                                        </Canvas>
+                                        <!-- Soft drop shadow following the icon's alpha (composition, set up in code) -->
+                                        <Grid x:Name="WelcomeIconShadowHost" IsHitTestVisible="False" />
+                                        <FontIcon x:Name="WelcomeIconFallback"
+                                                  VerticalAlignment="Center"
+                                                  FontSize="64"
+                                                  Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                  Glyph="&#xEB9F;" />
+                                        <Image x:Name="WelcomeIcon" Width="132" Height="132" />
+                                    </Grid>
+
+                                    <TextBlock Margin="0,22,0,0" HorizontalAlignment="Center"
+                                               FontSize="32" FontWeight="SemiBold" Text="盯帧" />
+                                    <TextBlock Margin="0,6,0,0" HorizontalAlignment="Center"
+                                               FontSize="13.5" CharacterSpacing="40"
+                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                               Text="极速 · 全格式 · 真 HDR 看图" />
+                                </StackPanel>
+
+                                <!-- Actions & Quick Start: separated below the brand stage for clear hierarchy -->
+                                <StackPanel Grid.Row="3" Padding="24,0" HorizontalAlignment="Center">
+                                    <!-- Two buttons straight on the canvas: no card, no drop strip, no magnet -->
+                                    <StackPanel HorizontalAlignment="Center"
+                                                Orientation="Horizontal" Spacing="14">
+                                        <Button x:Name="WelcomeOpenImageButton" Click="OpenFile_Click"
+                                                Style="{StaticResource AccentButtonStyle}"
+                                                Height="40" MinWidth="136" CornerRadius="10" Padding="22,0"
+                                                AutomationProperties.Name="打开图片">
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon FontSize="15" Glyph="&#xEB9F;" />
+                                                <TextBlock Text="打开图片" />
+                                            </StackPanel>
+                                        </Button>
+                                        <Button x:Name="WelcomeOpenFolderButton" Click="OpenFolder_Click"
+                                                Height="40" MinWidth="136" CornerRadius="10" Padding="22,0"
+                                                AutomationProperties.Name="打开文件夹">
+                                            <Button.Resources>
+                                                <!-- Airy translucent secondary button (lightweight styling, this button only) -->
+                                                <ResourceDictionary>
+                                                    <ResourceDictionary.ThemeDictionaries>
+                                                        <ResourceDictionary x:Key="Default">
+                                                            <SolidColorBrush x:Key="ButtonBackground" Color="#0FFFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#1CFFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#0AFFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#24FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#3DFFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#24FFFFFF" />
+                                                        </ResourceDictionary>
+                                                        <ResourceDictionary x:Key="Light">
+                                                            <SolidColorBrush x:Key="ButtonBackground" Color="#B3FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#E6FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#80FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#14000000" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#24000000" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#14000000" />
+                                                        </ResourceDictionary>
+                                                        <ResourceDictionary x:Key="HighContrast">
+                                                            <SolidColorBrush x:Key="ButtonBackground" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+                                                        </ResourceDictionary>
+                                                    </ResourceDictionary.ThemeDictionaries>
+                                                </ResourceDictionary>
+                                            </Button.Resources>
+                                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                                <FontIcon FontSize="15" Glyph="&#xE8B7;" />
+                                                <TextBlock Text="打开文件夹" />
+                                            </StackPanel>
+                                        </Button>
+                                    </StackPanel>
+
+                                    <TextBlock x:Name="WelcomeError" Margin="0,14,0,0" HorizontalAlignment="Center" MaxWidth="480"
+                                               TextAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"
+                                               Foreground="{ThemeResource SystemFillColorCriticalBrush}" />
+
+                                    <!-- Quick start: centred minimal pills (icon + folder name; full path in the tooltip) -->
+                                    <StackPanel x:Name="WelcomeQuickStart" Margin="0,44,0,0" MaxWidth="640"
+                                                Spacing="12" Visibility="Collapsed">
+                                        <TextBlock HorizontalAlignment="Center" FontSize="11.5"
+                                                   Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                                   Text="快速开始" />
+                                        <ItemsControl x:Name="WelcomeShortcuts" HorizontalAlignment="Center" IsTabStop="False">
+                                            <ItemsControl.Resources>
+                                                <!-- Near-invisible glass pills that softly light up (and show a faint azure hairline) on hover -->
+                                                <ResourceDictionary>
+                                                    <ResourceDictionary.ThemeDictionaries>
+                                                        <ResourceDictionary x:Key="Default">
+                                                            <SolidColorBrush x:Key="ButtonBackground" Color="#08FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#14FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#05FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#12FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#5C6FA8FF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#12FFFFFF" />
+                                                        </ResourceDictionary>
+                                                        <ResourceDictionary x:Key="Light">
+                                                            <SolidColorBrush x:Key="ButtonBackground" Color="#66FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="#D9FFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="#4DFFFFFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="#0F000000" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="#592B6BFF" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="#0F000000" />
+                                                        </ResourceDictionary>
+                                                        <ResourceDictionary x:Key="HighContrast">
+                                                            <SolidColorBrush x:Key="ButtonBackground" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPointerOver" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBackgroundPressed" Color="{ThemeResource SystemColorButtonFaceColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrush" Color="{ThemeResource SystemColorButtonTextColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPointerOver" Color="{ThemeResource SystemColorHighlightColor}" />
+                                                            <SolidColorBrush x:Key="ButtonBorderBrushPressed" Color="{ThemeResource SystemColorHighlightColor}" />
+                                                        </ResourceDictionary>
+                                                    </ResourceDictionary.ThemeDictionaries>
+                                                </ResourceDictionary>
+                                            </ItemsControl.Resources>
+                                            <ItemsControl.ItemsPanel>
+                                                <ItemsPanelTemplate>
+                                                    <controls:CenteredWrapPanel HorizontalSpacing="10" VerticalSpacing="10" />
+                                                </ItemsPanelTemplate>
+                                            </ItemsControl.ItemsPanel>
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate x:DataType="local:WelcomeFolderShortcut">
+                                                    <Button Click="WelcomeShortcut_Click" Tag="{x:Bind FullPath}"
+                                                            CornerRadius="18" Padding="14,7" BorderThickness="1"
+                                                            ToolTipService.ToolTip="{x:Bind FullPath}"
+                                                            AutomationProperties.Name="{x:Bind DisplayName}">
+                                                        <StackPanel Orientation="Horizontal" Spacing="7">
+                                                            <Grid VerticalAlignment="Center">
+                                                                <FontIcon FontSize="13" Glyph="&#xE8B7;"
+                                                                          Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                                                          Visibility="{x:Bind FolderIconVisibility}" />
+                                                                <FontIcon FontSize="13" Glyph="&#xE734;"
+                                                                          Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
+                                                                          Visibility="{x:Bind PinnedIconVisibility}" />
+                                                            </Grid>
+                                                            <TextBlock MaxWidth="180" VerticalAlignment="Center"
+                                                                       FontSize="13" FontWeight="Medium"
+                                                                       Text="{x:Bind DisplayName}"
+                                                                       TextTrimming="CharacterEllipsis" />
+                                                        </StackPanel>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                    </StackPanel>
+                                </StackPanel>
+
+                                <!-- Footer pinned to the bottom edge of the welcome page -->
+                                <TextBlock Grid.Row="5" Margin="24,0,24,22" VerticalAlignment="Bottom"
+                                           HorizontalAlignment="Center" TextAlignment="Center" TextWrapping="Wrap"
+                                           Style="{StaticResource CaptionTextBlockStyle}"
+                                           Foreground="{ThemeResource TextFillColorTertiaryBrush}"
+                                           Text="支持 RAW · HDR · PSD / PSB · FITS   ·   Ctrl+O 打开   ·   Ctrl+B 目录树   ·   Ctrl+, 设置" />
+                            </Grid>
+                        </ScrollViewer>
+                    </Grid>
                 </Border>
                 <!-- Zero-gap invisible drag handle straddling the 1px sidebar divider -->
                 <controls:ColumnSplitter x:Name="TreeSplitter"
