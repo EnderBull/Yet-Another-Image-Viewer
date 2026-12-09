@@ -847,8 +847,29 @@ public sealed partial class ThumbnailGalleryView : UserControl
         return found;
     }
 
+    private bool _imagesSuspended;
+
+    internal void SuspendImages()
+    {
+        _imagesSuspended = true;
+        RecycleAll();
+    }
+
+    internal void ResumeImages()
+    {
+        if (_imagesSuspended)
+        {
+            _imagesSuspended = false;
+            UpdateRealized();
+        }
+    }
+
     private void UpdateRealized()
     {
+        if (_imagesSuspended)
+        {
+            return;
+        }
         if (_rows.Count == 0)
         {
             RecycleAll();
@@ -857,8 +878,13 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
         double top = Scroller.VerticalOffset;
         double viewport = Math.Max(Scroller.ViewportHeight, 1);
+        _thumbs?.UpdateCardSize(_tile * (XamlRoot?.RasterizationScale ?? 1));
         double from = top - viewport;
         double to = top + viewport * 2;
+        // Decode a full buffer screen, but only materialize card elements near the viewport.
+        double overscan = CardHeight + Gap;
+        double realizeFrom = top - overscan;
+        double realizeTo = top + viewport + overscan;
         double visibleCenter = top + viewport / 2;
 
         var neededCards = new HashSet<int>();
@@ -867,9 +893,13 @@ public sealed partial class ThumbnailGalleryView : UserControl
         for (int r = FirstRowAtOrBelow(Math.Max(0, from)); r < _rows.Count && _rows[r].Top < to; r++)
         {
             LayoutRow row = _rows[r];
+            bool realize = row.Top + row.Height >= realizeFrom && row.Top < realizeTo;
             if (row.IsHeader)
             {
-                neededHeaders.Add(r);
+                if (realize)
+                {
+                    neededHeaders.Add(r);
+                }
                 continue;
             }
             bool visible = row.Top + row.Height >= top && row.Top <= top + viewport;
@@ -877,7 +907,10 @@ public sealed partial class ThumbnailGalleryView : UserControl
             for (int c = 0; c < row.Count; c++)
             {
                 int entry = row.FirstEntry + c;
-                neededCards.Add(entry);
+                if (realize)
+                {
+                    neededCards.Add(entry);
+                }
                 // Visible rows first (by distance to the centre), then the buffer screens.
                 wanted.Add((_snapshot.Entries[entry].ThumbnailPath, (visible ? 0 : 1_000_000) + distance * 16 + c));
             }

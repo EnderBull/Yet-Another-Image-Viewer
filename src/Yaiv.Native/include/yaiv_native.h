@@ -88,7 +88,8 @@ enum {
     /* Phase 5 */
     YAIV_E_PROTECTED_SOURCE = 13, /* export: would overwrite a read-only professional source (RAW, PSD, ...) */
     YAIV_E_FILE_EXISTS = 14,      /* export: destination exists and allow_overwrite is 0 */
-    YAIV_E_NO_COMPOSITE = 15      /* Photoshop document has no displayable composite or preview */
+    YAIV_E_NO_COMPOSITE = 15,     /* Photoshop document has no displayable composite or preview */
+    YAIV_E_ANIMATION_TOO_LARGE = 16  /* decoded frames exceed the configured playback budget */
 };
 
 YAIV_API uint32_t YAIV_CALL yaiv_native_abi_version(void);

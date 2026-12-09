@@ -972,7 +972,8 @@ public sealed partial class MainWindow : Window
 
             var list = new NativeImageList();
             list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);  // Phase 4: persisted order
-            int status = await Task.Run(() => list.Open(path));
+            GalleryBuildOptions? galleryOptions = isFile ? null : GalleryBuildOptions.Capture(AppConfig.Gallery);
+            var (status, galleryModel) = await Task.Run(() => OpenGalleryModel(list, path, galleryOptions));
             if (generation != _openGeneration)
             {
                 list.Dispose();  // a newer open superseded this one
@@ -1019,7 +1020,8 @@ public sealed partial class MainWindow : Window
                 // cache gets the list only when a picture is opened from the grid.
                 _cacheListBound = false;
                 RefreshFilmstripSource();
-                EnterGalleryForList(focusPath: null);
+                ReleaseGalleryImages();
+                EnterGalleryForList(focusPath: null, galleryOptions, galleryModel);
                 RememberBrowseFolder(path);
                 return;
             }
@@ -2222,7 +2224,8 @@ public sealed partial class MainWindow : Window
             status = NativeStatus.Failed;
             animation = null;
         }
-        bool stale = cancellation.IsCancelled || sequence != _shownSequence || _playing || !ReferenceEquals(_animationCancel, cancellation);
+        bool stale = cancellation.IsCancelled || sequence != _shownSequence || sequence != _sequence ||
+            _playing || !ReferenceEquals(_animationCancel, cancellation);
         if (ReferenceEquals(_animationCancel, cancellation))
         {
             _animationCancel = null;
@@ -2231,7 +2234,17 @@ public sealed partial class MainWindow : Window
         if (stale || status != NativeStatus.Ok || animation is null)
         {
             animation?.Dispose();
-            return;  // keeps showing the still first frame (e.g. larger than 1 GiB of frames)
+            if (!stale && status != NativeStatus.Cancelled)
+            {
+                ShowHint(status switch
+                {
+                    NativeStatus.AnimationTooLarge => "动图超过播放内存上限，仅显示首帧",
+                    NativeStatus.Corrupt => "动图帧数据不完整或损坏，仅显示首帧",
+                    NativeStatus.OutOfMemory => "内存不足，暂时只显示首帧",
+                    _ => "无法播放这张动图，仅显示首帧",
+                });
+            }
+            return;
         }
 
         _animation = animation;

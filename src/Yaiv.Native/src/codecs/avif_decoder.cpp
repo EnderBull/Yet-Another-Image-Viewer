@@ -144,7 +144,10 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
     if (!decoder) {
         return {DecodeStatus::OutOfMemory, {}, "libavif: cannot create decoder"};
     }
-    if (Parse(*decoder, file) != AVIF_RESULT_OK || decoder->imageCount < 2) {
+    if (Parse(*decoder, file) != AVIF_RESULT_OK) {
+        return {DecodeStatus::Corrupt, {}, "AVIF: cannot read animation header"};
+    }
+    if (decoder->imageCount < 2) {
         return {DecodeStatus::Unsupported, {}, {}};
     }
     core::DecodeRequest frameRequest;
@@ -170,8 +173,11 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
             return {DecodeStatus::Unsupported, {}, "AVIF: animation changes dynamic range between frames"};
         }
         const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
-        if (img->height == 0 || img->width > remaining / core::BytesPerPixel(format) / img->height) {
-            return {DecodeStatus::OutOfMemory, {}, "AVIF: animation exceeds the frame memory limit"};
+        if (img->height == 0 || img->width == 0) {
+            return {DecodeStatus::Corrupt, {}, "AVIF: invalid frame size"};
+        }
+        if (img->width > remaining / core::BytesPerPixel(format) / img->height) {
+            return {DecodeStatus::AnimationTooLarge, {}, "AVIF: animation exceeds the frame memory limit"};
         }
         DecodeResult decoded = DecodeFrame(img, frameRequest);
         if (decoded.status != DecodeStatus::Ok) {

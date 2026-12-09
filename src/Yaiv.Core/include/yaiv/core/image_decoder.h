@@ -99,6 +99,7 @@ enum class DecodeStatus : std::int32_t {
     OutOfMemory = 5,
     Failed = 6,
     NoComposite = 7,  // Photoshop document without a usable composite or preview
+    AnimationTooLarge = 8,  // decoded frames exceed the configured playback budget
 };
 
 enum ImageFlags : std::uint32_t {

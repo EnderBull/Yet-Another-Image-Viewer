@@ -10,6 +10,12 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     IsTabStop="False">
 
+    <UserControl.Resources>
+        <DataTemplate x:Key="RecoveryResult">
+            <TextBlock Text="{Binding}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+        </DataTemplate>
+    </UserControl.Resources>
+
     <Border x:Name="Card"
             MinWidth="380"
             MaxWidth="520"
@@ -35,6 +41,7 @@
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
@@ -81,8 +88,15 @@
                         </FontIcon>
                     </StackPanel>
                 </Button>
-                <Button x:Name="SummaryCancel"
+                <Button x:Name="SummaryRecovery"
                         Grid.Column="3"
+                        VerticalAlignment="Center"
+                        Click="SummaryRecovery_Click"
+                        Content="详情"
+                        Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}" />
+                <Button x:Name="SummaryCancel"
+                        Grid.Column="4"
                         VerticalAlignment="Center"
                         Click="SummaryCancel_Click"
                         Style="{StaticResource StatusBarButtonStyle}"

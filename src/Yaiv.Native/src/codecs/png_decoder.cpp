@@ -319,9 +319,12 @@ core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Pat
     const bool hdr = header->cicp && core::IsHdrCicp(*header->cicp);
     const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
     const auto bpp = core::BytesPerPixel(format);
-    if (header->width > PNG_UINT_31_MAX || header->height > PNG_UINT_31_MAX ||
-        header->width > request.maxRawBytes / bpp / header->height) {
-        return {DecodeStatus::OutOfMemory, {}, "APNG: canvas exceeds the memory limit"};
+    if (header->width == 0 || header->height == 0 ||
+        header->width > PNG_UINT_31_MAX || header->height > PNG_UINT_31_MAX) {
+        return {DecodeStatus::Corrupt, {}, "APNG: invalid canvas size"};
+    }
+    if (header->width > request.maxRawBytes / bpp / header->height) {
+        return {DecodeStatus::AnimationTooLarge, {}, "APNG: canvas exceeds the memory limit"};
     }
 
     const ByteSpan bytes(file.bytes);
@@ -418,7 +421,7 @@ core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Pat
                 break;
             }
             if (frame.width > remaining / bpp / frame.height) {
-                return {DecodeStatus::OutOfMemory, {}, "APNG: animation exceeds the frame memory limit"};
+                return {DecodeStatus::AnimationTooLarge, {}, "APNG: animation exceeds the frame memory limit"};
             }
             remaining -= static_cast<std::uint64_t>(bpp) * frame.width * frame.height;
             frame.png.assign(bytes.begin(), bytes.begin() + signatureSize);

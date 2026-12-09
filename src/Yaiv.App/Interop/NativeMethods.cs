@@ -24,6 +24,7 @@ internal static class NativeStatus
     /// <summary>Phase 5: export destination exists and overwriting was not allowed.</summary>
     public const int FileExists = 14;
     public const int NoComposite = 15;
+    public const int AnimationTooLarge = 16;
 }
 
 internal enum NavCommand : int

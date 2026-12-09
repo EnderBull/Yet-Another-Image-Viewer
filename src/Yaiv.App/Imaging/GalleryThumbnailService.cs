@@ -12,7 +12,7 @@ namespace Yaiv.App.Imaging;
 /// the UI thread, scrolling and clicks always win; the CPU is never saturated.</item>
 /// <item>The grid hands over its wanted set (visible cards first, then one screen of buffer)
 /// on every scroll; jobs that dropped out are cancelled through the native cancellation flag.</item>
-/// <item>Decodes go through <c>yaiv_decode_thumbnail</c> (360 px box): fixed local disks hit the
+/// <item>Decodes go through <c>yaiv_decode_thumbnail</c> with a box sized for the displayed card. Fixed local disks hit the
 /// on-disk cache, SD cards / USB / network drives are memory-only (<see cref="UseDiskCache"/>).</item>
 /// <item>Bitmaps live in a bounded LRU on the UI thread (256 MB / 1500 entries).</item>
 /// </list>
@@ -20,7 +20,6 @@ namespace Yaiv.App.Imaging;
 /// </summary>
 internal sealed class GalleryThumbnailService : IDisposable
 {
-    public const uint DecodeEdge = 360;
     private const long MaxBytes = 256L * 1024 * 1024;
     private const int MaxEntries = 1500;
     private const int MaxFailures = 8192;
@@ -38,10 +37,14 @@ internal sealed class GalleryThumbnailService : IDisposable
     private readonly LinkedList<Entry> _lru = new();
     private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
     private long _bytes;
+    private int _memoryGeneration;
+    private uint _decodeEdge = 360;
 
     private sealed class Job
     {
         public required string Path { get; init; }
+        public required int MemoryGeneration { get; init; }
+        public required uint DecodeEdge { get; init; }
         public int Priority { get; set; }
         public bool Running { get; set; }
         public DecodeCancellation Cancellation { get; } = new();
@@ -97,6 +100,25 @@ internal sealed class GalleryThumbnailService : IDisposable
 
     public bool HasFailed(string path) => _failed.Contains(path);
 
+    /// <summary>UI thread. Quantize to a few sizes so nearby tile sizes share thumbnails.</summary>
+    public void UpdateCardSize(double displayedPixels)
+    {
+        uint edge = displayedPixels switch
+        {
+            <= 160 => 160,
+            <= 240 => 240,
+            <= 360 => 360,
+            <= 480 => 480,
+            <= 720 => 720,
+            _ => (uint)Math.Min(Math.Ceiling(displayedPixels), 1280),
+        };
+        if (edge != _decodeEdge)
+        {
+            _decodeEdge = edge;
+            ClearMemory();
+        }
+    }
+
     /// <summary>
     /// UI thread: the paths the grid wants now, lowest priority value first (visible cards
     /// before the buffer). Jobs not in the list are cancelled; cached / failed paths are skipped.
@@ -151,7 +173,10 @@ internal sealed class GalleryThumbnailService : IDisposable
             }
             foreach ((string path, int priority) in keep)
             {
-                _jobs[path] = new Job { Path = path, Priority = priority };
+                _jobs[path] = new Job
+                {
+                    Path = path, Priority = priority, MemoryGeneration = _memoryGeneration, DecodeEdge = _decodeEdge,
+                };
             }
             EnsureWorkersLocked();
             Monitor.PulseAll(_gate);
@@ -182,6 +207,7 @@ internal sealed class GalleryThumbnailService : IDisposable
     /// <summary>UI thread: drops the memory cache (e.g. the disk cache was cleared in the settings).</summary>
     public void ClearMemory()
     {
+        _memoryGeneration++;
         CancelAll();
         _entries.Clear();
         _lru.Clear();
@@ -248,7 +274,7 @@ internal sealed class GalleryThumbnailService : IDisposable
             NativeImage? image = null;
             try
             {
-                status = NativeGallery.DecodeThumbnail(job.Path, DecodeEdge, _useDiskCache, job.Cancellation, out image);
+                status = NativeGallery.DecodeThumbnail(job.Path, job.DecodeEdge, _useDiskCache, job.Cancellation, out image);
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
@@ -272,7 +298,7 @@ internal sealed class GalleryThumbnailService : IDisposable
             }
             NativeImage? delivered = image;
             string path = job.Path;
-            if (!_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Deliver(path, delivered)))
+            if (!_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Deliver(path, delivered, job.MemoryGeneration)))
             {
                 delivered?.Dispose();
             }
@@ -293,11 +319,11 @@ internal sealed class GalleryThumbnailService : IDisposable
     }
 
     /// <summary>UI thread: native frame -> WriteableBitmap, LRU insert / evict, notify.</summary>
-    private void Deliver(string path, NativeImage? image)
+    private void Deliver(string path, NativeImage? image, int memoryGeneration)
     {
         using (image)
         {
-            if (_disposed)
+            if (_disposed || memoryGeneration != _memoryGeneration)
             {
                 return;
             }

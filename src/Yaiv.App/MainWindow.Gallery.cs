@@ -44,6 +44,19 @@ public sealed partial class MainWindow
     private bool _galleryMode;
     private ThumbnailGalleryView? _gallery;
     private GalleryThumbnailService? _galleryThumbs;
+    private NativeImageList? _galleryModelList;
+    private (int Count, SortKey Key, bool Descending) _galleryModelOrder;
+    private GalleryBuildOptions? _galleryModelOptions;
+    private GallerySnapshot? _galleryModel;
+
+    private sealed record GalleryBuildOptions(bool Combine, bool Group, string Collapsed)
+    {
+        public static GalleryBuildOptions Capture(GallerySettings settings) =>
+            new(settings.CombineRawJpg, settings.GroupByFormat, string.Join(';', settings.CollapsedGroups));
+
+        public GallerySnapshot Build(NativeImageList list) =>
+            NativeGallery.Build(list, Combine, Group, Collapsed.Split(';', StringSplitOptions.RemoveEmptyEntries));
+    }
     private FolderTreePanel? _dockedTree;
     private bool? _welcomeTreeCollapsed;
     private string? _emptyGalleryDirectory;
@@ -343,7 +356,8 @@ public sealed partial class MainWindow
     // ================================================================== mode switches
 
     /// <summary>A folder was opened: show its grid (decision Q17).</summary>
-    private void EnterGalleryForList(string? focusPath)
+    private void EnterGalleryForList(string? focusPath, GalleryBuildOptions? preparedOptions = null,
+                                     GallerySnapshot? preparedModel = null)
     {
         if (_list is null)
         {
@@ -355,7 +369,7 @@ public sealed partial class MainWindow
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
         ShowGalleryVisuals();
-        RebuildGallery(focusPath, resetScroll: focusPath is null);
+        RebuildGallery(focusPath, resetScroll: focusPath is null, preparedOptions, preparedModel);
         if (focusPath is not null)
         {
             int index = gallery.IndexOfPath(focusPath);
@@ -441,8 +455,17 @@ public sealed partial class MainWindow
     private void HideGalleryVisuals()
     {
         _galleryMode = false;
-        _galleryThumbs?.CancelAll();
+        ReleaseGalleryImages();
+        _gallery?.Clear();
+        _galleryModel = null;
+        _galleryModelList = null;
         GalleryHost.Visibility = Visibility.Collapsed;
+    }
+
+    private void ReleaseGalleryImages()
+    {
+        _gallery?.SuspendImages();
+        _galleryThumbs?.ClearMemory();
     }
 
     private void UpdateBackButton()
@@ -453,7 +476,8 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Rebuilds the cards from the current list (sort / group / RAW+JPG settings).</summary>
-    private void RebuildGallery(string? focusPath, bool resetScroll)
+    private void RebuildGallery(string? focusPath, bool resetScroll, GalleryBuildOptions? preparedOptions = null,
+                                GallerySnapshot? preparedModel = null, bool allowReuse = false)
     {
         if (_gallery is null || _galleryThumbs is null)
         {
@@ -462,20 +486,34 @@ public sealed partial class MainWindow
         if (_list is null)
         {
             _gallery.SetData(GallerySnapshot.Empty, _galleryThumbs, resetScroll: true);
+            _gallery.ResumeImages();
             return;
         }
         GallerySnapshot snapshot;
+        GalleryBuildOptions options = GalleryBuildOptions.Capture(AppConfig.Gallery);
+        var (key, descending) = _list.GetSort();
+        var order = (_list.Count, key, descending);
+        bool reused = allowReuse && ReferenceEquals(_galleryModelList, _list) &&
+            order == _galleryModelOrder && options == _galleryModelOptions && _galleryModel is not null;
         try
         {
-            GallerySettings g = AppConfig.Gallery;
-            snapshot = NativeGallery.Build(_list, g.CombineRawJpg, g.GroupByFormat, g.CollapsedGroups);
+            snapshot = reused ? _galleryModel! :
+                preparedOptions == options && preparedModel is not null ? preparedModel : options.Build(_list);
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
             ShowHint("当前 Yaiv.Native.dll 不支持缩略图网格，请重新编译原生模块");
             snapshot = GallerySnapshot.Empty;
         }
-        _gallery.SetData(snapshot, _galleryThumbs, focusPath, resetScroll);
+        if (!reused)
+        {
+            _gallery.SetData(snapshot, _galleryThumbs, focusPath, resetScroll);
+        }
+        _galleryModelList = _list;
+        _galleryModelOrder = order;
+        _galleryModelOptions = options;
+        _galleryModel = snapshot;
+        _gallery.ResumeImages();
     }
 
     // ================================================================== grid -> viewer
@@ -517,6 +555,7 @@ public sealed partial class MainWindow
         if (!measured || bitmap is null || !sized)
         {
             GalleryHost.Visibility = Visibility.Collapsed;
+            ReleaseGalleryImages();
             return;
         }
         ContentHost.UpdateLayout();
@@ -527,6 +566,7 @@ public sealed partial class MainWindow
             onCompleted: () =>
             {
                 GalleryHost.Visibility = Visibility.Collapsed;
+                ReleaseGalleryImages();
                 GalleryHost.Opacity = 1.0;
                 Viewer.Opacity = 1.0;
                 if (_transitionFrameShown)
@@ -609,8 +649,7 @@ public sealed partial class MainWindow
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
         ShowGalleryVisuals();
-        // The list may have changed while viewing (delete, export, re-sort): always rebuild.
-        RebuildGallery(current, resetScroll: !galleryExisted);
+        RebuildGallery(current, resetScroll: !galleryExisted, allowReuse: true);
         int index = current is null ? -1 : gallery.IndexOfPath(current);
         GalleryHost.Opacity = 0.0;
         GalleryHost.UpdateLayout();
@@ -1565,7 +1604,8 @@ public sealed partial class MainWindow
         int openGeneration = _openGeneration;
         var list = new NativeImageList();
         list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
-        int status = await Task.Run(() => list.Open(directory));
+        GalleryBuildOptions? options = _galleryMode ? GalleryBuildOptions.Capture(AppConfig.Gallery) : null;
+        var (status, prepared) = await Task.Run(() => OpenGalleryModel(list, directory, options));
         if (generation != _galleryReloadGeneration || openGeneration != _openGeneration || _list is null)
         {
             list.Dispose();
@@ -1588,7 +1628,7 @@ public sealed partial class MainWindow
         RefreshFilmstripSource();
         if (_galleryMode)
         {
-            RebuildGallery(focusPath, resetScroll: false);
+            RebuildGallery(focusPath, resetScroll: false, options, prepared);
             return;
         }
         if (_viewerMode)
@@ -1611,6 +1651,25 @@ public sealed partial class MainWindow
             {
                 ShowIndex(Math.Clamp(_currentIndex, 0, list.Count - 1));
             }
+        }
+    }
+
+    private static (int Status, GallerySnapshot? Model) OpenGalleryModel(
+        NativeImageList list, string path, GalleryBuildOptions? options)
+    {
+        int status = list.Open(path);
+        if (status != NativeStatus.Ok || options is null)
+        {
+            return (status, null);
+        }
+        try
+        {
+            return (status, options.Build(list));
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            // The UI rebuild reports an unavailable gallery ABI.
+            return (status, null);
         }
     }
 }

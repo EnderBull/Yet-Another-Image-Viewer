@@ -36,6 +36,17 @@ internal sealed record ConflictRequest(TransferKind Kind, string SourcePath, str
 
 internal sealed record ConflictAnswer(ConflictChoice Choice, bool ApplyToAll);
 
+internal enum TransferOutcome { Pending, Done, Skipped, SourceRetained }
+
+internal sealed class TransferItem(string source, string? target = null)
+{
+    public string Source { get; } = source;
+    public string? Target { get; set; } = target;
+    public TransferOutcome Outcome { get; set; }
+    public string? Error { get; set; }
+    public bool KeepTargetName { get; init; }
+}
+
 /// <summary>One copy / move job; properties change on the UI thread only.</summary>
 internal sealed class TransferTask : INotifyPropertyChanged
 {
@@ -122,7 +133,10 @@ internal sealed class TransferTask : INotifyPropertyChanged
         internal set => Set(ref _error, value);
     }
 
-    public string? FailureDetails { get; internal set; }
+    public IReadOnlyList<string>? FailureDetails { get; internal set; }
+
+    internal IReadOnlyList<IReadOnlyList<TransferItem>>? Remaining { get; set; }
+    internal bool CanRetry => !IsRunning && Remaining is { Count: > 0 };
 
     public string CurrentName
     {
@@ -275,13 +289,17 @@ internal sealed partial class FileTransferManager : IDisposable
     /// pair is one group and is renamed consistently on conflicts).
     /// </summary>
     public TransferTask Start(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string destination)
+        => StartWork(kind, groups.Select(g => (IReadOnlyList<TransferItem>)g.Select(f => new TransferItem(f)).ToArray())
+                                 .ToArray(), destination);
+
+    private TransferTask StartWork(TransferKind kind, IReadOnlyList<IReadOnlyList<TransferItem>> groups, string destination)
     {
         var folders = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (IReadOnlyList<string> g in groups)
+        foreach (IReadOnlyList<TransferItem> g in groups)
         {
-            foreach (string f in g)
+            foreach (TransferItem item in g)
             {
-                if (Path.GetDirectoryName(f) is string d)
+                if (Path.GetDirectoryName(item.Source) is string d)
                 {
                     folders.Add(Path.TrimEndingDirectorySeparator(d));
                 }
@@ -294,6 +312,17 @@ internal sealed partial class FileTransferManager : IDisposable
     }
 
     public void Cancel(TransferTask task) => task.Cancellation.Cancel();
+
+    public bool Retry(TransferTask task)
+    {
+        if (!Tasks.Contains(task) || !task.CanRetry || task.Remaining is not { } groups)
+        {
+            return false;
+        }
+        StartWork(task.Kind, groups, task.Destination);
+        Dismiss(task);
+        return true;
+    }
 
     /// <summary>UI thread: removes a finished task from the list.</summary>
     public void Dismiss(TransferTask task)
@@ -326,7 +355,6 @@ internal sealed partial class FileTransferManager : IDisposable
         public int Skipped;
         public int Failed;
         public string? FirstError;
-        public List<string> Failures { get; } = [];
         public string Current = string.Empty;
         public long LastReport;
         public long WindowStartTicks = Stopwatch.GetTimestamp();
@@ -334,7 +362,7 @@ internal sealed partial class FileTransferManager : IDisposable
         public double Speed;
     }
 
-    private async Task RunAsync(TransferTask task, IReadOnlyList<IReadOnlyList<string>> groups)
+    private async Task RunAsync(TransferTask task, IReadOnlyList<IReadOnlyList<TransferItem>> groups)
     {
         CancellationToken token = task.Cancellation.Token;
         var meter = new Meter();
@@ -342,13 +370,14 @@ internal sealed partial class FileTransferManager : IDisposable
         try
         {
             long total = 0;
-            foreach (IReadOnlyList<string> g in groups)
+            foreach (IReadOnlyList<TransferItem> g in groups)
             {
-                foreach (string f in g)
+                foreach (TransferItem item in g)
                 {
+                    token.ThrowIfCancellationRequested();
                     try
                     {
-                        total += new FileInfo(f).Length;
+                        total += new FileInfo(item.Source).Length;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
                     {
@@ -361,7 +390,7 @@ internal sealed partial class FileTransferManager : IDisposable
             for (int gi = 0; gi < groups.Count; gi++)
             {
                 token.ThrowIfCancellationRequested();
-                IReadOnlyList<string> group = groups[gi];
+                IReadOnlyList<TransferItem> group = groups[gi];
                 await TransferGroupAsync(task, group, groups.Count - gi - 1, meter, token).ConfigureAwait(false);
                 Report(task, meter, force: false);
             }
@@ -374,32 +403,64 @@ internal sealed partial class FileTransferManager : IDisposable
             fatal = ex.Message;
         }
 
+        bool cancelled = token.IsCancellationRequested;
+        bool incomplete = cancelled || fatal is not null || meter.Failed > 0;
+        IReadOnlyList<IReadOnlyList<TransferItem>>? remaining = incomplete ? groups
+            .Select(g =>
+            {
+                bool partialPair = g.Count > 1 && g.Any(f => f.Outcome is TransferOutcome.Done or TransferOutcome.SourceRetained);
+                return (IReadOnlyList<TransferItem>)g.Where(f => f.Outcome == TransferOutcome.Pending)
+                    .Select(f => new TransferItem(f.Source, f.Target) { KeepTargetName = f.KeepTargetName || partialPair })
+                    .ToArray();
+            })
+            .Where(g => g.Count != 0).ToArray() : null;
+        List<string>? details = incomplete ? groups.SelectMany(g => g).Select(item =>
+        {
+            string target = item.Target ?? Path.Combine(task.Destination, Path.GetFileName(item.Source));
+            return item.Outcome switch
+            {
+                TransferOutcome.Done => $"已完成 · {target}",
+                TransferOutcome.Skipped => $"已跳过 · {item.Source}",
+                TransferOutcome.SourceRetained => $"副本已保存 · {target}\n原片已保留 · {item.Source}\n{item.Error}",
+                _ => $"未完成 · {item.Source}" + (item.Error is null ? "" : $"\n{item.Error}"),
+            };
+        }).ToList() : null;
+        if (fatal is not null)
+        {
+            details?.Insert(0, fatal);
+        }
         Report(task, meter, force: true);
         Post(() =>
         {
             task.BytesPerSecond = 0;
             task.Error = fatal ?? meter.FirstError;
-            task.FailureDetails = meter.Failures.Count > 0 ? string.Join("\n\n", meter.Failures) : fatal;
-            task.State = token.IsCancellationRequested ? TransferState.Cancelled
+            task.Remaining = remaining;
+            task.FailureDetails = details;
+            task.State = cancelled ? TransferState.Cancelled
                 : fatal is not null || meter.Failed > 0 ? TransferState.Failed
                 : TransferState.Completed;
             TaskFinished?.Invoke(task);
         });
     }
 
-    private async Task TransferGroupAsync(TransferTask task, IReadOnlyList<string> group, int remaining, Meter meter,
+    private async Task TransferGroupAsync(TransferTask task, IReadOnlyList<TransferItem> group, int remaining, Meter meter,
                                           CancellationToken token)
     {
         string destination = task.Destination;
-        var targets = group.Select(f => Path.Combine(destination, Path.GetFileName(f))).ToArray();
+        var targets = group.Select(f => f.Target ?? Path.Combine(destination, Path.GetFileName(f.Source))).ToArray();
+        bool planned = group.Any(f => f.Target is not null);
 
         bool sameFolder = group.Count > 0 && string.Equals(
-            Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(group[0]) ?? string.Empty),
+            Path.TrimEndingDirectorySeparator(Path.GetDirectoryName(group[0].Source) ?? string.Empty),
             Path.TrimEndingDirectorySeparator(destination), StringComparison.Ordinal);
         if (sameFolder && task.Kind == TransferKind.Move)
         {
             meter.Skipped += group.Count;
-            meter.Bytes += group.Sum(SafeLength);
+            meter.Bytes += group.Sum(f => SafeLength(f.Source));
+            foreach (TransferItem item in group)
+            {
+                item.Outcome = TransferOutcome.Skipped;
+            }
             return;
         }
 
@@ -416,7 +477,7 @@ internal sealed partial class FileTransferManager : IDisposable
             {
                 try
                 {
-                    selfMoves[i] = PathsAreSameFile(group[i], targets[i]);
+                    selfMoves[i] = PathsAreSameFile(group[i].Source, targets[i]);
                 }
                 catch (IOException)
                 {
@@ -426,7 +487,8 @@ internal sealed partial class FileTransferManager : IDisposable
             if (selfMoves[i])
             {
                 meter.Skipped++;
-                meter.Bytes += SafeLength(group[i]);
+                meter.Bytes += SafeLength(group[i].Source);
+                group[i].Outcome = TransferOutcome.Skipped;
             }
             else
             {
@@ -446,10 +508,10 @@ internal sealed partial class FileTransferManager : IDisposable
         }
 
         bool overwrite = false;
-        if (sameFolder || conflict >= 0)
+        if ((sameFolder && !planned) || conflict >= 0)
         {
             ConflictAnswer answer;
-            if (sameFolder)
+            if (sameFolder && !planned)
             {
                 answer = new ConflictAnswer(ConflictChoice.AutoRename, false);  // a copy beside the original
             }
@@ -459,7 +521,7 @@ internal sealed partial class FileTransferManager : IDisposable
             }
             else
             {
-                answer = await AskAsync(new ConflictRequest(task.Kind, group[conflict],
+                answer = await AskAsync(new ConflictRequest(task.Kind, group[conflict].Source,
                                                             targets[conflict], remaining), token).ConfigureAwait(false);
                 if (answer.ApplyToAll)
                 {
@@ -474,7 +536,8 @@ internal sealed partial class FileTransferManager : IDisposable
                         if (!selfMoves[i])
                         {
                             meter.Skipped++;
-                            meter.Bytes += SafeLength(group[i]);
+                            meter.Bytes += SafeLength(group[i].Source);
+                            group[i].Outcome = TransferOutcome.Skipped;
                         }
                     }
                     return;
@@ -482,6 +545,17 @@ internal sealed partial class FileTransferManager : IDisposable
                     overwrite = true;
                     break;
                 default:
+                    if (group.Any(f => f.KeepTargetName))
+                    {
+                        const string error = "配对文件的目标名称已被占用。请处理目标冲突后重试。";
+                        foreach (TransferItem item in group.Where(f => f.Outcome == TransferOutcome.Pending))
+                        {
+                            item.Error = error;
+                            meter.Failed++;
+                        }
+                        meter.FirstError ??= error;
+                        return;
+                    }
                     targets = FreeNames(targets);
                     break;
             }
@@ -489,22 +563,29 @@ internal sealed partial class FileTransferManager : IDisposable
 
         for (int i = 0; i < group.Count; i++)
         {
+            group[i].Target = targets[i];
+        }
+        for (int i = 0; i < group.Count; i++)
+        {
             token.ThrowIfCancellationRequested();
             if (selfMoves[i])
             {
                 continue;
             }
-            meter.Current = Path.GetFileName(group[i]);
+            TransferItem item = group[i];
+            meter.Current = Path.GetFileName(item.Source);
             try
             {
-                if (TransferFile(task, group[i], targets[i], overwrite ? originalTargets[i] : null, meter, token))
+                if (TransferFile(task, item.Source, targets[i], overwrite ? originalTargets[i] : null, meter, token))
                 {
                     meter.Done++;
+                    item.Outcome = TransferOutcome.Done;
                 }
                 else
                 {
                     meter.Skipped++;
-                    meter.Bytes += SafeLength(group[i]);
+                    meter.Bytes += SafeLength(item.Source);
+                    item.Outcome = TransferOutcome.Skipped;
                 }
             }
             catch (OperationCanceledException)
@@ -514,11 +595,18 @@ internal sealed partial class FileTransferManager : IDisposable
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
             {
                 meter.Failed++;
-                meter.FirstError ??= $"{Path.GetFileName(group[i])}：{ex.Message}";
-                meter.Failures.Add($"源：{group[i]}\n目标：{targets[i]}\n{ex.Message}");
+                meter.FirstError ??= $"{Path.GetFileName(item.Source)}：{ex.Message}";
+                item.Error = ex.Message;
+                if (ex is SourceRetainedException)
+                {
+                    item.Outcome = TransferOutcome.SourceRetained;
+                    item.Error = ex.InnerException?.Message ?? ex.Message;
+                }
             }
         }
     }
+
+    private sealed class SourceRetainedException(Exception inner) : IOException("目标副本已保存，源文件已保留。", inner);
 
     private bool TransferFile(TransferTask task, string source, string target, FileSnapshot? overwriteTarget, Meter meter,
                               CancellationToken token)
@@ -650,7 +738,7 @@ internal sealed partial class FileTransferManager : IDisposable
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                throw new IOException($"目标副本已保存，源文件已保留。{ex.Message}", ex);
+                throw new SourceRetainedException(ex);
             }
         }
         return true;

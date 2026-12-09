@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.Globalization;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Yaiv.App.Transfers;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
@@ -78,7 +79,7 @@ public sealed partial class TransferProgressTray : UserControl
             {
                 continue;
             }
-            var row = new TaskRow(task, () => OnRowButton(task));
+            var row = new TaskRow(task, () => OnRowButton(task), button => ShowRecovery(task, button));
             _rows[task] = row;
             TaskList.Children.Add(row.Root);
             task.PropertyChanged += OnTaskPropertyChanged;
@@ -134,7 +135,8 @@ public sealed partial class TransferProgressTray : UserControl
         SummaryProgress.ShowError = main.State == TransferState.Failed;
         SummaryProgress.ShowPaused = main.State == TransferState.Cancelled;
         SummaryDetail.Text = main.DetailText;
-        ToolTipService.SetToolTip(SummaryDetail, main.FailureDetails);
+        ToolTipService.SetToolTip(SummaryDetail, main.Error);
+        SummaryRecovery.Visibility = main.FailureDetails is null ? Visibility.Collapsed : Visibility.Visible;
         SummaryCancelIcon.Glyph = main.IsRunning ? "\uE711" : "\uE8BB";
         ToolTipService.SetToolTip(SummaryCancel, main.IsRunning ? "取消该任务" : "关闭");
         int count = _manager.Tasks.Count;
@@ -188,6 +190,42 @@ public sealed partial class TransferProgressTray : UserControl
         {
             OnRowButton(main);
         }
+    }
+
+    private void SummaryRecovery_Click(object sender, RoutedEventArgs e)
+    {
+        if (MainTask is TransferTask task && sender is Button button)
+        {
+            ShowRecovery(task, button);
+        }
+    }
+
+    private void ShowRecovery(TransferTask task, Button anchor)
+    {
+        if (_manager is null || task.FailureDetails is not { } details)
+        {
+            return;
+        }
+        var content = new StackPanel { Spacing = 10, Width = 360 };
+        content.Children.Add(new ListView
+        {
+            MaxHeight = 250,
+            ItemsSource = details,
+            ItemTemplate = (DataTemplate)Resources["RecoveryResult"],
+            SelectionMode = ListViewSelectionMode.None,
+        });
+        var flyout = new Flyout { Content = content, Placement = FlyoutPlacementMode.Top };
+        if (task.CanRetry)
+        {
+            var retry = new Button { Content = "重试未完成的文件" };
+            retry.Click += (_, _) =>
+            {
+                flyout.Hide();
+                _manager.Retry(task);
+            };
+            content.Children.Add(retry);
+        }
+        flyout.ShowAt(anchor);
     }
 
     // ------------------------------------------------------------------ expand / collapse animation
@@ -248,8 +286,9 @@ public sealed partial class TransferProgressTray : UserControl
         private readonly TextBlock _detail = new() { FontSize = 11, Opacity = 0.75, TextTrimming = TextTrimming.CharacterEllipsis };
         private readonly FontIcon _buttonIcon = new() { FontSize = 11, Glyph = "\uE711" };
         private readonly Button _button;
+        private readonly Button _recovery = new() { Content = "详情", Padding = new Thickness(6) };
 
-        public TaskRow(TransferTask task, Action onButton)
+        public TaskRow(TransferTask task, Action onButton, Action<Button> onRecovery)
         {
             _task = task;
             _button = new Button
@@ -261,6 +300,7 @@ public sealed partial class TransferProgressTray : UserControl
                 BorderThickness = new Thickness(0),
             };
             _button.Click += (_, _) => onButton();
+            _recovery.Click += (_, _) => onRecovery(_recovery);
             var text = new StackPanel { Spacing = 3 };
             text.Children.Add(_title);
             text.Children.Add(_progress);
@@ -268,8 +308,11 @@ public sealed partial class TransferProgressTray : UserControl
             var grid = new Grid { ColumnSpacing = 8 };
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             grid.Children.Add(text);
-            Grid.SetColumn(_button, 1);
+            Grid.SetColumn(_recovery, 1);
+            grid.Children.Add(_recovery);
+            Grid.SetColumn(_button, 2);
             grid.Children.Add(_button);
             Root = grid;
         }
@@ -287,7 +330,8 @@ public sealed partial class TransferProgressTray : UserControl
             _detail.Text = string.IsNullOrEmpty(_task.CurrentName) || !_task.IsRunning
                 ? _task.DetailText
                 : $"{_task.DetailText} · {_task.CurrentName}";
-            ToolTipService.SetToolTip(_detail, _task.FailureDetails);
+            ToolTipService.SetToolTip(_detail, _task.Error);
+            _recovery.Visibility = _task.FailureDetails is null ? Visibility.Collapsed : Visibility.Visible;
             _buttonIcon.Glyph = _task.IsRunning ? "\uE711" : "\uE8BB";
             ToolTipService.SetToolTip(_button, _task.IsRunning ? "取消" : "关闭");
             if (!_task.IsRunning && FinishedAt is null)
