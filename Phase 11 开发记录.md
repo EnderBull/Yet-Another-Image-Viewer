@@ -30,3 +30,9 @@ Windows 11 x64（26300.9974）完整编解码 Release 构建与 26/26 组 CTest 
 ## 2026-12-09 用户验收
 
 用户安装 Phase 11 测试包（源码 `541ed27`）后确认 OpenEXR、XISF、JPEG 2000 和 Radiance HDR 均能正常打开，FITS 预览明显加快。验收反馈覆盖安装、四种格式的开图和 FITS 预览体感。用户授权推送 GitHub 并发布 `v1.2.0`。
+
+## 2026-12-09 正式发布
+
+- Windows x64 完整编解码 Release 构建及 CTest 26/26 通过。已核对正式包内程序版本 `1.2.0` 对应源码 `9e26ccb`，并从打包目录启动后显示真实 FITS 样张。
+- 本地正式安装包为 `.cache/dist/Yaiv-Setup-1.2.0-x64.exe`（75,766,315 字节），SHA-256 为 `e5c9af8ecd280f7e184a0fe268478bcbaa923a4ec690f3ed68f7f1b40b8ec111`。
+- 已将源码和 `v1.2.0` 标签推送 GitHub。发布页已确认为最新正式版，安装包及校验文件的 SHA-256 均与本机一致。[GitHub Release](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.2.0)
