@@ -5,7 +5,7 @@
 <h1 align="center">盯帧 · Yet Another Image Viewer</h1>
 
 <p align="center">
-  专为 <strong>Windows 11</strong> 打造的极速看图工具，支持 39 个文件后缀与原生 HDR 显示
+  专为 <strong>Windows 11</strong> 打造的极速看图工具，支持超多图片格式与原生 HDR 显示
 </p>
 
 <p align="center">
