@@ -85,8 +85,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherQueueTimer _holdTimer;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private int _welcomeShortcutsGeneration;
-    private Microsoft.UI.Composition.DropShadow? _welcomeIconShadow;
-    private bool _welcomeArtworkLoaded;
+    private WelcomeView? _welcomeView;
 
     // Phase 2 prefetch cache + frame stepper state (UI thread only).
     private AppSettings AppConfig { get; }
@@ -174,6 +173,7 @@ public sealed partial class MainWindow : Window
     {
         AppConfig = settings;
         _singleInstanceHost = singleInstanceHost;
+        bool opensWelcome = string.IsNullOrWhiteSpace(initialPath);
         InitializeComponent();
 
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
@@ -187,16 +187,26 @@ public sealed partial class MainWindow : Window
         SetupWindowChrome();
         ApplyAppearance();
         InitializeDockedTreeLayout();
-        if (string.IsNullOrWhiteSpace(initialPath))
+        if (opensWelcome)
         {
-            RefreshWelcomeShortcuts();
+            EnsureWelcomePanel();
+        }
+        else
+        {
+            GalleryHost.Visibility = Visibility.Collapsed;
+            DockedTreeToggleButton.Visibility = Visibility.Collapsed;
+            Viewer.Visibility = Visibility.Visible;
+            UpdateTitle(initialPath!.Trim().Trim('"'));
         }
         RootGrid.Loaded += (_, _) =>
         {
-            if (IsWelcomeMode)
+            if (IsWelcomeMode && _welcomeView is { } welcome)
             {
-                WelcomeOpenImageButton.Focus(FocusState.Programmatic);
-                DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, LoadWelcomeArtwork);
+                welcome.FocusOpenImage();
+                if (_welcomeShortcutsGeneration == 0)
+                {
+                    RefreshWelcomeShortcuts();
+                }
             }
         };
 
@@ -298,10 +308,6 @@ public sealed partial class MainWindow : Window
         };
 
         SyncSingleInstanceHost();
-        if (!string.IsNullOrWhiteSpace(initialPath))
-        {
-            OpenPath(initialPath);
-        }
     }
 
     private void SyncSingleInstanceHost()
@@ -454,152 +460,6 @@ public sealed partial class MainWindow : Window
         bool dark = RootGrid.ActualTheme == ElementTheme.Dark;
         WindowChrome.ApplyCaptionButtonColors(AppWindow.TitleBar, dark);
         WindowChrome.SetImmersiveDarkMode(WindowNative.GetWindowHandle(this), dark);
-        ApplyWelcomeTheme(dark);
-    }
-
-    /// <summary>
-    /// Welcome icon halo and shadow: dreamy but never glaring in dark mode, much fainter in light
-    /// mode so the cyan / violet feathering never looks muddy on the bright Mica.
-    /// </summary>
-    private void ApplyWelcomeTheme(bool dark)
-    {
-        WelcomeHalo.Opacity = dark ? 1.0 : 0.42;
-        if (_welcomeIconShadow is not null)
-        {
-            _welcomeIconShadow.Opacity = dark ? 0.50f : 0.20f;
-        }
-    }
-
-    private void LoadWelcomeArtwork()
-    {
-        if (!IsWelcomeMode || _welcomeArtworkLoaded || !RootGrid.IsLoaded)
-        {
-            return;
-        }
-        _welcomeArtworkLoaded = true;
-        WelcomeIcon.ImageOpened += (_, _) => RefreshWelcomeIconShadowMask();
-        WelcomeIcon.Source = SettingsDialog.LoadAppIcon();
-        WelcomeHalo.Source = CreateDitheredHaloBitmap(360);
-        WelcomeIconFallback.Visibility = WelcomeIcon.Source is null ? Visibility.Visible : Visibility.Collapsed;
-        AttachWelcomeIconShadow();
-    }
-
-    /// <summary>
-    /// Restrained floating depth for the welcome icon: a soft composition drop shadow that follows
-    /// the icon's own alpha (rounded corners included), hosted on a sibling just behind it.
-    /// </summary>
-    private void AttachWelcomeIconShadow()
-    {
-        if (_welcomeIconShadow is not null || WelcomeIcon.Source is null)
-        {
-            return;
-        }
-        try
-        {
-            Microsoft.UI.Composition.Compositor compositor =
-                Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.GetElementVisual(WelcomeIconShadowHost).Compositor;
-            Microsoft.UI.Composition.DropShadow shadow = compositor.CreateDropShadow();
-            shadow.Mask = WelcomeIcon.GetAlphaMask();
-            shadow.BlurRadius = 32f;
-            shadow.Offset = new System.Numerics.Vector3(0f, 12f, 0f);
-            shadow.Color = Color.FromArgb(0xFF, 0x0A, 0x0E, 0x30);
-            Microsoft.UI.Composition.SpriteVisual visual = compositor.CreateSpriteVisual();
-            visual.Size = new System.Numerics.Vector2((float)WelcomeIcon.Width, (float)WelcomeIcon.Height);
-            visual.Shadow = shadow;
-            Microsoft.UI.Xaml.Hosting.ElementCompositionPreview.SetElementChildVisual(WelcomeIconShadowHost, visual);
-            _welcomeIconShadow = shadow;
-            ApplyWelcomeTheme(RootGrid.ActualTheme != ElementTheme.Light);
-        }
-        catch (Exception)
-        {
-            _welcomeIconShadow = null;  // purely decorative: the icon still shows without it
-        }
-    }
-
-    private void RefreshWelcomeIconShadowMask()
-    {
-        if (_welcomeIconShadow is not null)
-        {
-            _welcomeIconShadow.Mask = WelcomeIcon.GetAlphaMask();  // the decoded pixels are now in
-        }
-    }
-
-    /// <summary>
-    /// Pre-renders a 3-lobe smooth Gaussian cyan-sapphire-violet ambient halo into a premultiplied
-    /// BGRA8 bitmap with triangular-PDF (TPDF) dithering so dark/HDR displays show zero 8-bit banding.
-    /// </summary>
-    private static Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap CreateDitheredHaloBitmap(int size)
-    {
-        var bmp = new Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap(size, size);
-        byte[] pixels = new byte[size * size * 4];
-
-        // Lobe centres in normalized [0..1] coordinates matching the 5C-1 icon gradient direction.
-        const double inv2SigmaSide = 1.0 / (2.0 * 0.148 * 0.148);
-        const double inv2SigmaCore = 1.0 / (2.0 * 0.115 * 0.115);
-        double invSize = 1.0 / (size - 1);
-        uint rng = 0x9E3779B9u;
-
-        static double NextUnit(ref uint state)
-        {
-            state ^= state << 13;
-            state ^= state >> 17;
-            state ^= state << 5;
-            return (state & 0x00FFFFFFu) * (1.0 / 16777216.0);
-        }
-
-        int offset = 0;
-        for (int y = 0; y < size; y++)
-        {
-            double ny = y * invSize;
-            double dyTL = ny - 0.42;
-            double dyBR = ny - 0.58;
-            double dyC = ny - 0.50;
-            for (int x = 0; x < size; x++)
-            {
-                double nx = x * invSize;
-                double dxTL = nx - 0.42;
-                double dxBR = nx - 0.58;
-                double dxC = nx - 0.50;
-
-                // Soft circular vignette reaching 0 cleanly before the square boundary.
-                double r2 = dxC * dxC + dyC * dyC;
-                double edgeFade = r2 >= 0.24 ? 0.0 : 1.0 - (r2 / 0.24) * (r2 / 0.24);
-
-                double gTL = Math.Exp(-(dxTL * dxTL + dyTL * dyTL) * inv2SigmaSide) * 0.25 * edgeFade;
-                double gBR = Math.Exp(-(dxBR * dxBR + dyBR * dyBR) * inv2SigmaSide) * 0.25 * edgeFade;
-                double gC = Math.Exp(-r2 * inv2SigmaCore) * 0.16 * edgeFade;
-
-                // Screen-like additive premultiplied blend of the 3 soft Gaussian lobes:
-                // TL cyan-azure (#14BAFA), BR royal-violet (#8B46FF), center sapphire (#2B6BFF).
-                double a = 1.0 - (1.0 - gTL) * (1.0 - gBR) * (1.0 - gC);
-                if (a <= 1e-5)
-                {
-                    offset += 4;
-                    continue;
-                }
-
-                double pr = gTL * (20.0 / 255.0) + gBR * (139.0 / 255.0) + gC * (43.0 / 255.0);
-                double pg = gTL * (186.0 / 255.0) + gBR * (70.0 / 255.0) + gC * (107.0 / 255.0);
-                double pb = gTL * (250.0 / 255.0) + gBR * (255.0 / 255.0) + gC * (255.0 / 255.0);
-
-                // Clamp premultiplied channels to alpha and apply ±1 LSB TPDF dithering.
-                double tpdf = (NextUnit(ref rng) + NextUnit(ref rng) - 1.0) / 255.0;
-                byte ba = (byte)Math.Clamp((int)Math.Floor((a + tpdf) * 255.0 + 0.5), 0, 255);
-                byte bb = (byte)Math.Clamp((int)Math.Floor((Math.Min(pb, a) + tpdf) * 255.0 + 0.5), 0, ba);
-                byte bg = (byte)Math.Clamp((int)Math.Floor((Math.Min(pg, a) + tpdf) * 255.0 + 0.5), 0, ba);
-                byte br = (byte)Math.Clamp((int)Math.Floor((Math.Min(pr, a) + tpdf) * 255.0 + 0.5), 0, ba);
-
-                pixels[offset++] = bb;
-                pixels[offset++] = bg;
-                pixels[offset++] = br;
-                pixels[offset++] = ba;
-            }
-        }
-
-        using Stream stream = System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsStream(bmp.PixelBuffer);
-        stream.Write(pixels, 0, pixels.Length);
-        bmp.Invalidate();
-        return bmp;
     }
 
     private void UpdateTitleBarInsets()
@@ -809,10 +669,38 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== open
 
-    private void WelcomePanel_SizeChanged(object sender, SizeChangedEventArgs e)
+    private WelcomeView EnsureWelcomePanel()
     {
-        // Fill the viewport on tall windows while still letting taller content scroll.
-        WelcomeScrollContent.MinHeight = e.NewSize.Height;
+        if (_welcomeView is null)
+        {
+            _welcomeView = new WelcomeView();
+            _welcomeView.OpenFileRequested += OpenFile_Click;
+            _welcomeView.OpenFolderRequested += OpenFolder_Click;
+            _welcomeView.ShortcutInvoked += WelcomeShortcut_Click;
+            GalleryCanvas.Children.Insert(0, _welcomeView);
+        }
+        return _welcomeView;
+    }
+
+    private WelcomeView ShowWelcomePanel()
+    {
+        WelcomeView welcome = EnsureWelcomePanel();
+        Viewer.Visibility = Visibility.Collapsed;
+        DockedTreeToggleButton.Visibility = Visibility.Visible;
+        GalleryHost.Opacity = 1;
+        GalleryHost.Visibility = Visibility.Visible;
+        welcome.Visibility = Visibility.Visible;
+        welcome.QueueArtwork();
+        return welcome;
+    }
+
+    private void HideWelcomePanel()
+    {
+        if (_welcomeView is { } welcome)
+        {
+            welcome.Visibility = Visibility.Collapsed;
+            welcome.SetError(null);
+        }
     }
 
     private async void RefreshWelcomeShortcuts()
@@ -876,8 +764,7 @@ public sealed partial class MainWindow : Window
         });
         if (IsWelcomeMode && generation == _welcomeShortcutsGeneration)
         {
-            WelcomeShortcuts.ItemsSource = shortcuts;
-            WelcomeQuickStart.Visibility = shortcuts.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            _welcomeView?.SetShortcuts(shortcuts);
         }
     }
 
@@ -900,11 +787,12 @@ public sealed partial class MainWindow : Window
 
     private async void OpenPath(string rawPath) => await OpenPathAsync(rawPath, fromTree: false);
 
-    /// <param name="fromTree">
-    /// A folder clicked in the tree. In the viewer, a folder without pictures shows a hint and
-    /// keeps the current picture.
-    /// </param>
-    private async Task OpenPathAsync(string rawPath, bool fromTree)
+    internal async void OpenInitialPath(string rawPath, Task<OpenTarget> target) =>
+        await OpenPathAsync(rawPath, fromTree: false, initialTarget: target);
+
+    internal readonly record struct OpenTarget(string? Path, bool Exists, bool IsFile, uint? NativeAbi, bool Supported);
+
+    internal static OpenTarget InspectOpenTarget(string rawPath, bool checkNative)
     {
         string path;
         try
@@ -913,32 +801,61 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception)
         {
-            ShowOpenError($"路径无效：{rawPath}");
-            return;
+            return default;
         }
 
-        int generation = ++_openGeneration;
-        _openingPreview?.TrySetResult(null);
         bool isFile = File.Exists(path);
         if (!isFile && !Directory.Exists(path))
         {
-            if (fromTree)
-            {
-                ShowHint($"找不到：{path}");
-                return;
-            }
-            ShowOpenError($"找不到：{path}");
-            return;
+            return new(path, false, false, null, false);
         }
+        uint? abi = checkNative ? NativeMethods.AbiVersion() : null;
+        bool compatible = abi is null || abi == NativeMethods.ExpectedAbiVersion;
+        bool supported = compatible && (!isFile || NativeMethods.IsSupportedPath(path) != 0);
+        return new(path, true, isFile, abi, supported);
+    }
 
+    /// <param name="fromTree">
+    /// A folder clicked in the tree. In the viewer, a folder without pictures shows a hint and
+    /// keeps the current picture.
+    /// </param>
+    private async Task OpenPathAsync(string rawPath, bool fromTree, Task<OpenTarget>? initialTarget = null)
+    {
+        int generation = ++_openGeneration;
+        _openingPreview?.TrySetResult(null);
         TaskCompletionSource<NativeImage?>? openingPreview = null;
         (uint Width, uint Height) openingBox = default;
         try
         {
-            if (!VerifyNative())
+            OpenTarget target = initialTarget is null ? InspectOpenTarget(rawPath, checkNative: !_nativeVerified) : await initialTarget;
+            if (generation != _openGeneration)
             {
                 return;
             }
+            if (target.Path is not string path)
+            {
+                ShowOpenError($"路径无效：{rawPath}");
+                return;
+            }
+            if (!target.Exists)
+            {
+                if (fromTree)
+                {
+                    ShowHint($"找不到：{path}");
+                }
+                else
+                {
+                    ShowOpenError($"找不到：{path}");
+                }
+                return;
+            }
+            if (target.NativeAbi is uint abi && abi != NativeMethods.ExpectedAbiVersion)
+            {
+                ShowOpenError($"Yaiv.Native.dll 版本不匹配（ABI {abi}，需要 {NativeMethods.ExpectedAbiVersion}）。");
+                return;
+            }
+            _nativeVerified = true;
+            bool isFile = target.IsFile;
 
             if (isFile)
             {
@@ -949,7 +866,7 @@ public sealed partial class MainWindow : Window
                 _awaitFullIndex = -1;
                 _cache?.Clear();
 
-                if (NativeMethods.IsSupportedPath(path) == 0)
+                if (!target.Supported)
                 {
                     ShowOpenError($"暂不支持此格式：{Path.GetFileName(path)}");
                     return;
@@ -1042,7 +959,10 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            ShowOpenError("无法加载 Yaiv.Native.dll，请先运行 scripts\\build-windows.ps1 编译原生模块。");
+            if (generation == _openGeneration)
+            {
+                ShowOpenError("无法加载 Yaiv.Native.dll，请先运行 scripts\\build-windows.ps1 编译原生模块。");
+            }
         }
         finally
         {
@@ -1058,22 +978,6 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private bool VerifyNative()
-    {
-        if (_nativeVerified)
-        {
-            return true;
-        }
-        uint abi = NativeMethods.AbiVersion();
-        if (abi != NativeMethods.ExpectedAbiVersion)
-        {
-            ShowOpenError($"Yaiv.Native.dll 版本不匹配（ABI {abi}，需要 {NativeMethods.ExpectedAbiVersion}）。");
-            return false;
-        }
-        _nativeVerified = true;
-        return true;
-    }
-
     private void ShowOpenError(string message)
     {
         if (!IsWelcomeMode)
@@ -1081,12 +985,12 @@ public sealed partial class MainWindow : Window
             ShowHint(message);
             return;
         }
-        WelcomeError.Text = message;
+        ShowWelcomePanel().SetError(message);
+        UpdateTitle(null);
         if (_welcomeShortcutsGeneration == 0)
         {
             RefreshWelcomeShortcuts();
         }
-        WelcomeError.Visibility = Visibility.Visible;
     }
 
     private void EnterViewerMode()
@@ -1099,8 +1003,7 @@ public sealed partial class MainWindow : Window
         SetDropFeedback(false);
         ApplyViewerSettings();
         Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
-        WelcomePanel.Visibility = Visibility.Collapsed;
-        WelcomeError.Visibility = Visibility.Collapsed;
+        HideWelcomePanel();
         DockedTreeToggleButton.Visibility = Visibility.Collapsed;
         TreeGlassButton.Visibility = Visibility.Visible;
         Viewer.Visibility = Visibility.Visible;
@@ -3746,13 +3649,10 @@ public sealed partial class MainWindow : Window
         _welcomeTreeCollapsed = null;
         ApplyDockedTreeLayout();
         SetDropFeedback(false);
-        GalleryHost.Opacity = 1;
-        GalleryHost.Visibility = Visibility.Visible;
-        WelcomePanel.Visibility = Visibility.Visible;
-        WelcomeError.Visibility = Visibility.Collapsed;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, LoadWelcomeArtwork);
+        WelcomeView welcome = ShowWelcomePanel();
+        welcome.SetError(null);
         RefreshWelcomeShortcuts();
-        WelcomeOpenImageButton.Focus(FocusState.Programmatic);
+        welcome.FocusOpenImage();
         UpdateTitle(null);
         UpdateFloatingBackdropMode();
         UpdateGlassSuppression();

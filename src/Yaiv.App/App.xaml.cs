@@ -40,7 +40,16 @@ public partial class App : Application
             }
         }
 
+        // Resolve the target and load the native library while the window is built.
+        Task<MainWindow.OpenTarget>? target = string.IsNullOrWhiteSpace(initialPath)
+            ? null
+            : Task.Run(() => MainWindow.InspectOpenTarget(initialPath, checkNative: true));
         _window = new MainWindow(initialPath, settings, host);
         _window.Activate();
+        settings.CaptureLoadedSnapshot();
+        if (target is not null)
+        {
+            _window.OpenInitialPath(initialPath!, target);
+        }
     }
 }
