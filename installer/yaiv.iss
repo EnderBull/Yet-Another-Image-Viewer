@@ -38,6 +38,8 @@ chinesesimplified.DesktopShortcut=创建桌面快捷方式
 chinesesimplified.RegisterAssociations=注册图片右键「打开方式」与 Windows 默认应用候选
 english.DesktopShortcut=Create a desktop shortcut
 english.RegisterAssociations=List Yaiv in Open with and Windows Default apps for supported images
+chinesesimplified.AssociatedImageType=%1 图像
+english.AssociatedImageType=%1 image
 english.InstallingDotNet10=Installing .NET 10 x64 Runtime...
 english.DotNet10InstallFailed=Unable to install the .NET 10 x64 Runtime (code %1).
 english.DotNet10RuntimeMissing=The .NET 10 x64 Runtime was still missing after installation (code %1).
@@ -61,6 +63,7 @@ Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Yaiv.exe
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "盯帧"; Tasks: assoc; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\DefaultIcon"; ValueType: string; ValueData: "{app}\Yaiv.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+; Existing Windows default choices can still point to this class after an upgrade.
 Root: HKA; Subkey: "Software\Classes\Yaiv.Image"; ValueType: string; ValueData: "盯帧 图像"; Tasks: assoc; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\Yaiv.Image\DefaultIcon"; ValueType: string; ValueData: "{app}\Yaiv.exe,0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Yaiv.Image\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
@@ -69,18 +72,36 @@ Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities"; ValueType: str
 Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "极速、全格式、真 HDR Windows 11 看图软件"; Tasks: assoc
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "YetAnotherImageViewer"; ValueData: "Software\YetAnotherImageViewer\Capabilities"; Tasks: assoc; Flags: uninsdeletevalue
 
-; Keep this list in sync with src/Yaiv.Core/src/extension_filter.cpp.
-#dim Extensions[39] { \
-  ".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".apng", ".webp", ".bmp", ".dib", ".gif", ".tif", ".tiff", ".ico", ".jxr", ".wdp", ".hdp", \
-  ".dng", ".arw", ".nef", ".cr2", ".cr3", ".orf", ".rw2", ".raf", ".pef", ".srw", ".3fr", ".iiq", ".svg", ".jxl", ".avif", ".heic", ".heif", ".hif", \
-  ".fit", ".fits", ".fts", ".psd", ".psb" }
-#define Index
+; The format name also identifies its stable ProgID. Keep the suffixes in sync
+; with src/Yaiv.Core/src/extension_filter.cpp.
+#dim Formats[28] { \
+  "JPEG|.jpg .jpeg .jpe .jfif", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
+  "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
+  "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
+  "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", \
+  "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts", \
+  "PSD|.psd", "PSB|.psb" }
+#define FormatIndex
+#define TypeName ""
+#define ProgId ""
+#define RemainingExtensions ""
+#define Extension ""
 #sub RegisterExt
-Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: "{#Extensions[Index]}"; ValueData: ""; Tasks: assoc
-Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: "{#Extensions[Index]}"; ValueData: "Yaiv.Image"; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\{#Extensions[Index]}\OpenWithProgids"; ValueType: string; ValueName: "Yaiv.Image"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
+#expr Extension = Copy(RemainingExtensions, 1, Pos(" ", RemainingExtensions) - 1)
+Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: "{#Extension}"; ValueData: ""; Tasks: assoc
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: "{#Extension}"; ValueData: "{#ProgId}"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\{#Extension}\OpenWithProgids"; ValueType: none; ValueName: "Yaiv.Image"; Tasks: assoc; Flags: deletevalue
+Root: HKA; Subkey: "Software\Classes\{#Extension}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
 #endsub
-#for {Index = 0; Index < DimOf(Extensions); Index++} RegisterExt
+#sub RegisterFormat
+#expr TypeName = Copy(Formats[FormatIndex], 1, Pos("|", Formats[FormatIndex]) - 1)
+#expr ProgId = "Yaiv.Image." + StringChange(TypeName, " ", "")
+Root: HKA; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueData: "{cm:AssociatedImageType,{#TypeName}}"; Tasks: assoc; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#ProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\Yaiv.exe,0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\{#ProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+#for {RemainingExtensions = Copy(Formats[FormatIndex], Pos("|", Formats[FormatIndex]) + 1, Len(Formats[FormatIndex])) + " "; Len(RemainingExtensions) > 0; RemainingExtensions = Copy(RemainingExtensions, Pos(" ", RemainingExtensions) + 1, Len(RemainingExtensions))} RegisterExt
+#endsub
+#for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} RegisterFormat
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime

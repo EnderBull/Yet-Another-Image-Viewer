@@ -39,11 +39,6 @@ internal static partial class SettingsDialog
         AddRadioOption(windowModeRadios, "单窗口复用（新打开的图片在已有窗口中切换并置顶）");
         windowModeRadios.SelectedIndex = browse.SingleInstance ? 1 : 0;
 
-        const string defaultAppsLabel = "打开 Windows 默认应用设置";
-        var defaultApps = new Button { Content = WrappedText(defaultAppsLabel) };
-        AutomationProperties.SetName(defaultApps, defaultAppsLabel);
-        defaultApps.Click += async (_, _) => await Windows.System.Launcher.LaunchUriAsync(new Uri("ms-settings:defaultapps"));
-
         var themeRadios = new RadioButtons { Header = "界面主题" };
         themeRadios.Items.Add("跟随 Windows 系统");
         themeRadios.Items.Add("深色");
@@ -113,9 +108,7 @@ internal static partial class SettingsDialog
         var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, window.Hwnd);
 
         Grid layout = CreateLayout(
-            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios),
-                CreateCard("系统文件关联与默认应用",
-                    WrappedText("安装后可在 Windows 默认应用中将《盯帧》设为图片默认查看器，或通过右键「打开方式」打开。"), defaultApps)]),
+            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios), CreateDefaultAppsCard(window)]),
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
