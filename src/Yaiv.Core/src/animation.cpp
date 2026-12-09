@@ -21,11 +21,10 @@ struct ClipRect {
     bool Empty() const noexcept { return x0 >= x1 || y0 >= y1; }
 };
 
-ClipRect FrameRect(const AnimationFrame& f, std::uint32_t canvasW, std::uint32_t canvasH) noexcept {
-    const std::int64_t l = f.left;
-    const std::int64_t t = f.top;
-    const std::int64_t r = l + f.pixels.Width();
-    const std::int64_t b = t + f.pixels.Height();
+ClipRect FrameRect(std::int64_t l, std::int64_t t, std::uint32_t width, std::uint32_t height,
+                   std::uint32_t canvasW, std::uint32_t canvasH) noexcept {
+    const std::int64_t r = l + width;
+    const std::int64_t b = t + height;
     ClipRect c;
     c.x0 = static_cast<std::uint32_t>(std::clamp<std::int64_t>(l, 0, canvasW));
     c.y0 = static_cast<std::uint32_t>(std::clamp<std::int64_t>(t, 0, canvasH));
@@ -152,13 +151,11 @@ bool GifCompositor::BeginFrame(std::size_t index) {
     return true;
 }
 
-void GifCompositor::DrawFrame(std::size_t index) noexcept {
-    const AnimationFrame& f = data_->frames[index];
-    ++framesDrawn_;
-    if (!f.pixels.Valid() || f.pixels.Format() != canvas_.Format()) {
+void DrawAnimationFrame(FrameBuffer& canvas, const AnimationFrame& f) noexcept {
+    if (!f.pixels.Valid() || f.pixels.Format() != canvas.Format()) {
         return;
     }
-    const ClipRect r = FrameRect(f, canvas_.Width(), canvas_.Height());
+    const ClipRect r = FrameRect(f.left, f.top, f.pixels.Width(), f.pixels.Height(), canvas.Width(), canvas.Height());
     if (r.Empty()) {
         return;
     }
@@ -166,15 +163,15 @@ void GifCompositor::DrawFrame(std::size_t index) noexcept {
     const auto sx0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(r.x0) - f.left);
     const auto sy0 = static_cast<std::uint32_t>(static_cast<std::int64_t>(r.y0) - f.top);
     const std::size_t width = r.x1 - r.x0;
-    const auto bpp = BytesPerPixel(canvas_.Format());
+    const auto bpp = BytesPerPixel(canvas.Format());
     for (std::uint32_t y = r.y0; y < r.y1; ++y) {
         const auto* source = f.pixels.Row(sy0 + y - r.y0) + static_cast<std::size_t>(sx0) * bpp;
-        auto* destination = canvas_.Row(y) + static_cast<std::size_t>(r.x0) * bpp;
+        auto* destination = canvas.Row(y) + static_cast<std::size_t>(r.x0) * bpp;
         if (f.blend == BlendMode::Replace) {
             std::memcpy(destination, source, width * bpp);
             continue;
         }
-        if (canvas_.Format() == PixelFormat::Rgba16FloatPremultiplied) {
+        if (canvas.Format() == PixelFormat::Rgba16FloatPremultiplied) {
             BlendScRgb(source, destination, width);
             continue;
         }
@@ -195,24 +192,36 @@ void GifCompositor::DrawFrame(std::size_t index) noexcept {
     }
 }
 
-void GifCompositor::DisposeFrame(std::size_t index) noexcept {
-    const AnimationFrame& f = data_->frames[index];
-    const ClipRect r = FrameRect(f, canvas_.Width(), canvas_.Height());
+void DisposeAnimationArea(FrameBuffer& canvas, std::int32_t left, std::int32_t top,
+                          std::uint32_t width, std::uint32_t height, DisposalMethod method,
+                          const FrameBuffer* previous) noexcept {
+    const ClipRect r = FrameRect(left, top, width, height, canvas.Width(), canvas.Height());
     if (r.Empty()) {
         return;
     }
-    const auto bpp = BytesPerPixel(canvas_.Format());
+    const auto bpp = BytesPerPixel(canvas.Format());
     const std::size_t bytes = static_cast<std::size_t>(r.x1 - r.x0) * bpp;
     const std::size_t offset = static_cast<std::size_t>(r.x0) * bpp;
-    if (f.disposal == DisposalMethod::RestoreBackground) {
+    if (method == DisposalMethod::RestoreBackground) {
         for (std::uint32_t y = r.y0; y < r.y1; ++y) {
-            std::memset(canvas_.Row(y) + offset, 0, bytes);
+            std::memset(canvas.Row(y) + offset, 0, bytes);
         }
-    } else if (f.disposal == DisposalMethod::RestorePrevious && previousValid_) {
+    } else if (method == DisposalMethod::RestorePrevious && previous != nullptr) {
         for (std::uint32_t y = r.y0; y < r.y1; ++y) {
-            std::memcpy(canvas_.Row(y) + offset, previous_.Row(y) + offset, bytes);
+            std::memcpy(canvas.Row(y) + offset, previous->Row(y) + offset, bytes);
         }
     }
+}
+
+void GifCompositor::DrawFrame(std::size_t index) noexcept {
+    ++framesDrawn_;
+    DrawAnimationFrame(canvas_, data_->frames[index]);
+}
+
+void GifCompositor::DisposeFrame(std::size_t index) noexcept {
+    const auto& f = data_->frames[index];
+    DisposeAnimationArea(canvas_, f.left, f.top, f.pixels.Width(), f.pixels.Height(), f.disposal,
+                         previousValid_ ? &previous_ : nullptr);
 }
 
 bool GifCompositor::Advance() {
@@ -298,25 +307,49 @@ bool AnimationPlayer::Advance(double elapsedMs) noexcept {
     bool changed = false;
     while (elapsed_ >= static_cast<double>(delays_[frame_])) {
         elapsed_ -= static_cast<double>(delays_[frame_]);
-        if (frame_ + 1 < delays_.size()) {
-            ++frame_;
-            changed = true;
-            continue;
+        changed = AdvanceFrame() || changed;
+        if (finished_) {
+            break;
         }
-        // End of one play.
-        if (completedPlays_ < std::numeric_limits<std::uint32_t>::max()) {
-            ++completedPlays_;
-        }
-        if (totalPlays_ != 0 && completedPlays_ >= totalPlays_) {
-            finished_ = true;
-            playing_ = false;
-            elapsed_ = 0.0;
-            return changed;  // rest on the last frame
-        }
-        frame_ = 0;
-        changed = true;
     }
     return changed;
+}
+
+bool AnimationPlayer::AdvancePrepared(double elapsedMs, bool nextReady) noexcept {
+    if (!playing_ || !(elapsedMs > 0.0)) {
+        return false;
+    }
+    const double delay = delays_[frame_];
+    elapsed_ += std::min(elapsedMs, timing_.maxCatchUpMs);
+    if (elapsed_ < delay) {
+        return false;
+    }
+    const bool finalFrame = frame_ + 1 == delays_.size() && totalPlays_ != 0 &&
+                            completedPlays_ >= totalPlays_ - 1;
+    if (!nextReady && !finalFrame) {
+        elapsed_ = delay;
+        return false;
+    }
+    elapsed_ = std::min(elapsed_ - delay, delay);
+    return AdvanceFrame();
+}
+
+bool AnimationPlayer::AdvanceFrame() noexcept {
+    if (frame_ + 1 < delays_.size()) {
+        ++frame_;
+        return true;
+    }
+    if (completedPlays_ < std::numeric_limits<std::uint32_t>::max()) {
+        ++completedPlays_;
+    }
+    if (totalPlays_ != 0 && completedPlays_ >= totalPlays_) {
+        finished_ = true;
+        playing_ = false;
+        elapsed_ = 0.0;
+        return false;
+    }
+    frame_ = 0;
+    return true;
 }
 
 void AnimationPlayer::Play() noexcept {

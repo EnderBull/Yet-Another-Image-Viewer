@@ -81,13 +81,13 @@
 
 OpenEXR 显示可识别的平面 RGB、RGBA 或灰度主画面。Radiance HDR 支持 RGBE 和 XYZE。XISF 支持单文件中的灰度与 RGB 图像，兼容 zlib、LZ4／LZ4HC 和 Zstandard 压缩。编辑这四种格式时可另存为。
 
-GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HDR APNG／AVIF 序列在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度。APNG 或 AVIF 动图超过播放内存上限时，保留首帧并说明原因。
+GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。APNG／AVIF 边解码边播放，自动调整预读帧缓存。HDR 序列在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度。
 
 ---
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.2.1-x64.exe`。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.2.2-x64.exe`。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。

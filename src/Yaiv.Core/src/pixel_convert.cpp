@@ -76,7 +76,7 @@ bool ConvertRgba16ToScRgb(const std::uint16_t* src, std::size_t srcStrideBytes, 
     return true;
 }
 
-float MeasureContentPeakNits(const FrameBuffer& frame) noexcept {
+float MeasureContentPeakNits(const FrameBuffer& frame, std::uint32_t sampleLimit) noexcept {
     if (!frame.Valid() || frame.Format() != PixelFormat::Rgba16FloatPremultiplied) {
         return 0.0f;
     }
@@ -90,14 +90,14 @@ float MeasureContentPeakNits(const FrameBuffer& frame) noexcept {
 
     // Sample at most ~4 M pixels (uniform stride) to bound the cost.
     const std::uint64_t pixels = static_cast<std::uint64_t>(frame.Width()) * frame.Height();
-    const std::uint32_t step = static_cast<std::uint32_t>(std::max<std::uint64_t>(1, pixels / (4u << 20)));
+    const auto step = sampleLimit == 0 ? std::max<std::uint64_t>(1, pixels / (4u << 20))
+                                      : ((pixels + sampleLimit - 1) / sampleLimit) | 1u;
     std::uint64_t index = 0;
     for (std::uint32_t y = 0; y < frame.Height(); ++y) {
         const std::byte* row = frame.Row(y);
-        for (std::uint32_t x = 0; x < frame.Width(); ++x, ++index) {
-            if (step > 1 && (index % step) != 0) {
-                continue;
-            }
+        const auto end = static_cast<std::uint64_t>(y + 1) * frame.Width();
+        for (; index < end; index += step) {
+            const auto x = index - (end - frame.Width());
             const std::array<float, 4> p = LoadHalf4(row + static_cast<std::size_t>(x) * 8u);
             if (!(p[3] > 0.0f)) {
                 continue;

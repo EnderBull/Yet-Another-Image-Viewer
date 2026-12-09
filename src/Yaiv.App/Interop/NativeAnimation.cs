@@ -4,16 +4,12 @@ using System.Runtime.InteropServices;
 namespace Yaiv.App.Interop;
 
 /// <summary>
-/// Owning handle of a <c>yaiv_anim</c> (ABI v3): every frame of a GIF / animated
-/// WebP decoded once, composited natively (disposal methods 0-3, blend modes)
-/// and timed by the native player (delays &lt; 20 ms play as 100 ms, loop counts).
+/// Owning handle of a native animation. APNG and AVIF decode into an automatic
+/// playback cache. GIF and WebP use the existing in-memory player.
 /// Internally synchronised; <see cref="Open"/> blocks (call it off the UI thread).
 /// </summary>
 internal sealed unsafe class NativeAnimation : SafeHandle
 {
-    /// <summary>Raw frame memory limit; larger animations stay a still first frame.</summary>
-    public const ulong MaxRawBytes = 1UL << 30;
-
     private NativeAnimation(nint handle) : base(nint.Zero, ownsHandle: true) => SetHandle(handle);
 
     public override bool IsInvalid => handle == nint.Zero;
@@ -22,14 +18,19 @@ internal sealed unsafe class NativeAnimation : SafeHandle
 
     protected override bool ReleaseHandle()
     {
-        NativeMethods.AnimDestroy(handle);
+        nint released = handle;
+        if (NativeMethods.AnimCancelBackground(released) == 0 ||
+            !ThreadPool.UnsafeQueueUserWorkItem(static animation => NativeMethods.AnimDestroy(animation), released, false))
+        {
+            NativeMethods.AnimDestroy(released);
+        }
         return true;
     }
 
     public static int Open(string path, DecodeCancellation? cancellation, out NativeAnimation? animation)
     {
         animation = null;
-        int status = NativeMethods.AnimOpen(path, MaxRawBytes, cancellation is null ? null : cancellation.FlagPointer, out nint raw);
+        int status = NativeMethods.AnimOpenBuffered(path, cancellation is null ? null : cancellation.FlagPointer, out nint raw);
         if (status != NativeStatus.Ok || raw == nint.Zero)
         {
             return status == NativeStatus.Ok ? NativeStatus.Failed : status;
@@ -56,9 +57,9 @@ internal sealed unsafe class NativeAnimation : SafeHandle
         }
     }
 
-    /// <summary>Advances the clock; true when the visible frame changed.</summary>
-    public bool Tick(double elapsedMs) =>
-        NativeMethods.AnimTick(handle, elapsedMs, out int changed) == NativeStatus.Ok && changed != 0;
+    public int Tick(double elapsedMs, out int changed) => NativeMethods.AnimTick(handle, elapsedMs, out changed);
+
+    public bool HasPendingFrame => NativeMethods.AnimHasPendingFrame(handle) != 0;
 
     public void SetPlaying(bool playing) => NativeMethods.AnimSetPlaying(handle, playing ? 1 : 0);
 
@@ -67,7 +68,7 @@ internal sealed unsafe class NativeAnimation : SafeHandle
     /// <summary>Pauses and moves <paramref name="delta"/> frames (wraps around).</summary>
     public void Step(int delta) => NativeMethods.AnimStep(handle, delta);
 
-    /// <summary>Composited current frame (canvas size, BGRA8). The caller disposes it.</summary>
+    /// <summary>Composited current frame in its native SDR or HDR format. The caller disposes it.</summary>
     public NativeImage? RenderFrame()
     {
         return NativeMethods.AnimRenderFrame(handle, out nint raw) == NativeStatus.Ok &&

@@ -11,6 +11,11 @@
 #include <thread>
 #include <vector>
 
+#if defined(_M_X64)
+#include <immintrin.h>
+#include <intrin.h>
+#endif
+
 #include "yaiv/core/pixel_convert.h"
 #include "yaiv/core/image_decoder.h"
 
@@ -41,6 +46,57 @@ void RunRowBands(std::uint32_t height, unsigned count, const Work& run) {
 
 constexpr float kInv255 = 1.0f / 255.0f;
 constexpr float kInv65535 = 1.0f / 65535.0f;
+
+#if defined(_M_X64)
+float ToLinearScRgb(float v, TransferFunction t) noexcept;
+
+bool HasF16c() noexcept {
+    static const bool supported = [] {
+        int cpu[4]{};
+        __cpuid(cpu, 1);
+        constexpr int required = (1 << 27) | (1 << 28) | (1 << 29);
+        return (cpu[2] & required) == required && (_xgetbv(0) & 6) == 6;
+    }();
+    return supported;
+}
+
+template <bool HasAlpha>
+bool PackPqBand(const PixelView& view, const PackOptions& options, FrameBuffer& frame,
+                std::uint32_t first, std::uint32_t end) noexcept {
+    static const auto pq = [] {
+        std::array<float, 65536> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            values[i] = ToLinearScRgb(static_cast<float>(i) * kInv65535, TransferFunction::Pq);
+        }
+        return values;
+    }();
+    const auto& m = PrimariesToBt709(options.primaries);
+    const auto red = _mm_setr_ps(m[0], m[3], m[6], 0.0f);
+    const auto green = _mm_setr_ps(m[1], m[4], m[7], 0.0f);
+    const auto blue = _mm_setr_ps(m[2], m[5], m[8], 0.0f);
+    bool transparent = false;
+    for (auto y = first; y < end; ++y) {
+        const auto* src = static_cast<const std::uint8_t*>(view.data) + static_cast<std::size_t>(y) * view.stride;
+        auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
+        for (std::uint32_t x = 0; x < view.width; ++x, src += HasAlpha ? 8 : 6, dst += 4) {
+            std::uint16_t samples[HasAlpha ? 4 : 3];
+            std::memcpy(samples, src, sizeof(samples));
+            auto rgb = _mm_add_ps(_mm_add_ps(_mm_mul_ps(red, _mm_set1_ps(pq[samples[0]])),
+                                           _mm_mul_ps(green, _mm_set1_ps(pq[samples[1]]))),
+                                  _mm_mul_ps(blue, _mm_set1_ps(pq[samples[2]])));
+            float alpha = 1.0f;
+            if constexpr (HasAlpha) {
+                alpha = samples[3] * kInv65535;
+                transparent |= samples[3] != 65535;
+                rgb = _mm_mul_ps(rgb, _mm_set1_ps(alpha));
+            }
+            rgb = _mm_blend_ps(rgb, _mm_set1_ps(alpha), 8);
+            _mm_storel_epi64(reinterpret_cast<__m128i*>(dst), _mm_cvtps_ph(rgb, 0));
+        }
+    }
+    return transparent;
+}
+#endif
 
 float LoadF32(const std::uint8_t* p) noexcept {
     float v;
@@ -429,6 +485,26 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
     if (!frame.Valid()) {
         return result;
     }
+#if defined(_M_X64)
+    if (o.hdrPeakSamples != 0 && o.transfer == TransferFunction::Pq && v.type == SampleType::U16 &&
+        v.model == ColorModel::Rgb && !v.alphaPremultiplied && HasF16c()) {
+        std::atomic<bool> transparent{false};
+        const auto pixels = static_cast<std::uint64_t>(v.width) * v.height;
+        const auto threads = pixels >= 1'000'000 ? std::clamp(ScopedDecodeThreadLimit::Cap(
+                                                std::thread::hardware_concurrency()), 1u, 6u) : 1u;
+        RunRowBands(v.height, threads, [&](std::uint32_t first, std::uint32_t end) {
+            const bool bandTransparent = v.hasAlpha ? PackPqBand<true>(v, o, frame, first, end)
+                                                    : PackPqBand<false>(v, o, frame, first, end);
+            if (bandTransparent) {
+                transparent.store(true, std::memory_order_relaxed);
+            }
+        });
+        result.contentPeakNits = MeasureContentPeakNits(frame, o.hdrPeakSamples);
+        result.hasTransparency = transparent.load(std::memory_order_relaxed);
+        result.frame = std::move(frame);
+        return result;
+    }
+#endif
     const auto* base = static_cast<const std::uint8_t*>(v.data);
     const LinearRowReader dec(v, o);
     const std::size_t pxBytes = v.Channels() * SampleBytes(v.type);
@@ -463,7 +539,7 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
     const unsigned hw = ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (totalPx >= 1'000'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
     RunRowBands(v.height, threads, runBand);
-    result.contentPeakNits = MeasureContentPeakNits(frame);
+    result.contentPeakNits = MeasureContentPeakNits(frame, o.hdrPeakSamples);
     result.frame = std::move(frame);
     result.hasTransparency = transparent.load(std::memory_order_relaxed);
     return result;

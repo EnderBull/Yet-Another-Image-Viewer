@@ -332,6 +332,13 @@ typedef struct yaiv_anim_state {
  * YAIV_E_UNSUPPORTED when the file is not animated. */
 YAIV_API yaiv_status YAIV_CALL yaiv_anim_open(const char* utf8_path, uint64_t max_raw_bytes, int32_t* cancel_flag,
                                               yaiv_anim** out_anim);
+/* Opens APNG / AVIF with a bounded, automatically sized playback cache. Other formats
+ * use the existing player. Call off the UI thread. */
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_open_buffered(const char* utf8_path, int32_t* cancel_flag,
+                                                      yaiv_anim** out_anim);
+/* Requests cancellation and returns 1 if destruction should wait on a background thread. */
+YAIV_API int32_t YAIV_CALL yaiv_anim_cancel_background(yaiv_anim* anim);
+YAIV_API int32_t YAIV_CALL yaiv_anim_has_pending_frame(const yaiv_anim* anim);
 YAIV_API void YAIV_CALL yaiv_anim_destroy(yaiv_anim* anim);
 YAIV_API yaiv_status YAIV_CALL yaiv_anim_get_info(const yaiv_anim* anim, yaiv_anim_info* out_info);
 YAIV_API yaiv_status YAIV_CALL yaiv_anim_get_state(const yaiv_anim* anim, yaiv_anim_state* out_state);

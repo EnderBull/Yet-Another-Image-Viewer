@@ -77,6 +77,7 @@ add_executable(yaiv_native_abi_tests
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_abi.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_cache_abi.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_anim_abi.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/animation_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/native_render_abi.cpp
     # Phase 5: editor ABI + atomic writer + encoders (no codec library on Linux:
     # BMP only) + text rasteriser (no-op off Windows).

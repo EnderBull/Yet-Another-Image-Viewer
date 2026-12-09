@@ -10,7 +10,10 @@
 #include <limits>
 #include <memory>
 #include <span>
+#include <thread>
 
+#include "animation_source.h"
+#include "codecs/avif_pq_yuv.h"
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
 #include "yaiv/core/image_probe.h"
@@ -29,25 +32,37 @@ struct AvifPixels {
     ~AvifPixels() { avifRGBImageFreePixels(&rgb); }
 };
 
-avifResult Parse(avifDecoder& decoder, const FileBytes& file) {
-    decoder.maxThreads = static_cast<int>(core::ScopedDecodeThreadLimit::Cap(2));
+avifResult Parse(avifDecoder& decoder, std::span<const std::uint8_t> bytes, unsigned threads = 2) {
+    decoder.maxThreads = static_cast<int>(core::ScopedDecodeThreadLimit::Cap(threads));
     decoder.strictFlags = AVIF_STRICT_DISABLED;
-    const avifResult result = avifDecoderSetIOMemory(&decoder, file.bytes.data(), file.bytes.size());
+    const avifResult result = avifDecoderSetIOMemory(&decoder, bytes.data(), bytes.size());
     return result == AVIF_RESULT_OK ? avifDecoderParse(&decoder) : result;
 }
 
-DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& request) {
-    AvifPixels pixels;
+DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& request, AvifPixels& pixels) {
     avifRGBImage& rgb = pixels.rgb;
-    avifRGBImageSetDefaults(&rgb, img);
-    rgb.format = AVIF_RGB_FORMAT_RGBA;
-    rgb.depth = img->depth > 8 ? 16 : 8;
-    rgb.alphaPremultiplied = AVIF_FALSE;
-    rgb.maxThreads = static_cast<int>(core::ScopedDecodeThreadLimit::Cap(2));
-    if (avifRGBImageAllocatePixels(&rgb) != AVIF_RESULT_OK) {
-        return Fail(DecodeStatus::OutOfMemory, "libavif: cannot allocate RGB pixels");
+    const auto depth = img->depth > 8 ? 16u : 8u;
+    if (!rgb.pixels || rgb.width != img->width || rgb.height != img->height || rgb.depth != depth) {
+        avifRGBImageFreePixels(&rgb);
+        avifRGBImageSetDefaults(&rgb, img);
+        rgb.format = AVIF_RGB_FORMAT_RGBA;
+        rgb.depth = depth;
+        rgb.alphaPremultiplied = AVIF_FALSE;
+        if (avifRGBImageAllocatePixels(&rgb) != AVIF_RESULT_OK) {
+            return Fail(DecodeStatus::OutOfMemory, "libavif: cannot allocate RGB pixels");
+        }
     }
-    if (avifImageYUVToRGB(img, &rgb) != AVIF_RESULT_OK) {
+    const bool animation = request.hdrPeakSamples != 0;
+    const auto threads = std::clamp(std::thread::hardware_concurrency() / 2u, 2u, 6u);
+    rgb.maxThreads = static_cast<int>(core::ScopedDecodeThreadLimit::Cap(animation ? threads : 2u));
+    const auto tf = core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics));
+    bool converted = false;
+#if defined(_M_X64)
+    if (animation && tf == core::TransferFunction::Pq) {
+        converted = TryPq420Rgb(*img, rgb);
+    }
+#endif
+    if (!converted && avifImageYUVToRGB(img, &rgb) != AVIF_RESULT_OK) {
         return Fail(DecodeStatus::Unsupported, "libavif: YUV to RGB conversion failed");
     }
 
@@ -63,8 +78,8 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
     cr.view.hasAlpha = true;
     cr.view.alphaPremultiplied = false;
     cr.allowWideGamut = request.allowHdrPromotion;
+    cr.fallback.hdrPeakSamples = request.hdrPeakSamples;
     cr.cancel = request.cancel;
-    const core::TransferFunction tf = core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics));
     const core::ColorPrimaries cp = core::PrimariesFromCicp(static_cast<std::uint8_t>(img->colorPrimaries));
     cr.fallback.transfer = tf == core::TransferFunction::Unknown ? core::TransferFunction::Srgb : tf;
     cr.fallback.primaries = cp == core::ColorPrimaries::Unknown ? core::ColorPrimaries::Bt709 : cp;
@@ -96,24 +111,116 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
     return r;
 }
 
+class AvifSource final : public AnimationSource {
+public:
+    explicit AvifSource(std::string_view path) : file_(path) {}
+
+    DecodeStatus Open(core::CancellationToken cancel) {
+        if (cancel.IsCancelled()) {
+            return DecodeStatus::Cancelled;
+        }
+        if (file_.Status() != DecodeStatus::Ok) {
+            return file_.Status();
+        }
+        decoder_.reset(avifDecoderCreate());
+        if (!decoder_) {
+            return DecodeStatus::OutOfMemory;
+        }
+        const auto threads = std::clamp(std::thread::hardware_concurrency() / 3u, 2u, 6u);
+        if (Parse(*decoder_, file_.Bytes(), threads) != AVIF_RESULT_OK) {
+            return DecodeStatus::Corrupt;
+        }
+        if (decoder_->imageCount < 2) {
+            return DecodeStatus::Unsupported;
+        }
+
+        const auto& info = *decoder_->image;
+        const bool swapped = (info.transformFlags & AVIF_TRANSFORM_IROT) != 0 && info.irot.angle % 2 != 0;
+        width = swapped ? info.height : info.width;
+        height = swapped ? info.width : info.height;
+        if (width == 0 || height == 0) {
+            return DecodeStatus::Corrupt;
+        }
+        hdr = IsHdrTransfer(core::TransferFromCicp(static_cast<std::uint8_t>(info.transferCharacteristics)));
+        hasAlpha = decoder_->alphaPresent != AVIF_FALSE;
+        formatName = "AVIF";
+        totalPlays = decoder_->repetitionCount < 0 ? 0u : static_cast<std::uint32_t>(decoder_->repetitionCount) + 1u;
+        delays.reserve(decoder_->imageCount);
+        for (int i = 0; i < decoder_->imageCount; ++i) {
+            if (cancel.IsCancelled()) {
+                return DecodeStatus::Cancelled;
+            }
+            avifImageTiming timing{};
+            if (avifDecoderNthImageTiming(decoder_.get(), i, &timing) != AVIF_RESULT_OK) {
+                return DecodeStatus::Corrupt;
+            }
+            const double seconds = timing.duration;
+            delays.push_back(std::isfinite(seconds) && seconds > 0
+                                 ? static_cast<std::uint32_t>(std::round(std::min(
+                                       seconds * 1000.0, static_cast<double>(std::numeric_limits<std::uint32_t>::max()))))
+                                 : 0u);
+        }
+        return DecodeStatus::Ok;
+    }
+
+    DecodeStatus Read(std::size_t index, core::CancellationToken cancel,
+                      core::AnimationFrame& frame, float& peak) override {
+        if (cancel.IsCancelled()) {
+            return DecodeStatus::Cancelled;
+        }
+        if (avifDecoderNthImage(decoder_.get(), static_cast<std::uint32_t>(index)) != AVIF_RESULT_OK) {
+            return DecodeStatus::Corrupt;
+        }
+        const auto* img = decoder_->image;
+        const bool frameHdr = IsHdrTransfer(core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics)));
+        if (index == 0) {
+            hdr = frameHdr;
+        } else if (hdr != frameHdr) {
+            return DecodeStatus::Unsupported;
+        }
+        core::DecodeRequest request;
+        request.cancel = cancel;
+        request.allowHdrPromotion = hdr;
+        request.hdrPeakSamples = 65536;
+        DecodeResult decoded = DecodeFrame(img, request, pixels_);
+        if (decoded.status != DecodeStatus::Ok) {
+            return decoded.status;
+        }
+        const auto& pixels = decoded.image.frame;
+        const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
+        if (pixels.Width() != width || pixels.Height() != height || pixels.Format() != format) {
+            return DecodeStatus::Corrupt;
+        }
+        peak = decoded.image.contentPeakNits;
+        frame = {std::move(decoded.image.frame), 0, 0, delays[index], core::DisposalMethod::None, core::BlendMode::Replace};
+        return DecodeStatus::Ok;
+    }
+
+private:
+    AnimationFile file_;
+    AvifDecoderPtr decoder_{nullptr, avifDecoderDestroy};
+    AvifPixels pixels_;
+};
+
 }  // namespace
 
 DecodeResult AvifDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return Fail(file.status, "AVIF: cannot read file");
+    AnimationFile file(utf8Path);
+    if (file.Status() != DecodeStatus::Ok) {
+        return Fail(file.Status(), "AVIF: cannot read file");
     }
-    if (core::SniffImageContainer(file.bytes.data(), file.bytes.size()) != core::ImageContainer::Avif) {
+    const auto bytes = file.Bytes();
+    if (core::SniffImageContainer(bytes.data(), bytes.size()) != core::ImageContainer::Avif) {
         return Fail(DecodeStatus::Unsupported, "not an AVIF file");
     }
     AvifDecoderPtr decoder(avifDecoderCreate(), avifDecoderDestroy);
     if (!decoder) {
         return Fail(DecodeStatus::OutOfMemory, "libavif: cannot create decoder");
     }
-    avifResult status = Parse(*decoder, file);
+    avifResult status = Parse(*decoder, bytes);
     if (status == AVIF_RESULT_OK && !request.cancel.IsCancelled()) {
         status = avifDecoderNextImage(decoder.get());
     }
@@ -123,7 +230,8 @@ DecodeResult AvifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     if (status != AVIF_RESULT_OK || decoder->image == nullptr) {
         return Fail(DecodeStatus::Unsupported, std::string("libavif: ") + avifResultToString(status));
     }
-    DecodeResult result = DecodeFrame(decoder->image, request);
+    AvifPixels pixels;
+    DecodeResult result = DecodeFrame(decoder->image, request, pixels);
     if (result.status == DecodeStatus::Ok && decoder->imageCount > 1) {
         result.image.frameCount = static_cast<std::uint32_t>(decoder->imageCount);
         result.image.flags |= core::kImageFlagAnimated;
@@ -133,79 +241,50 @@ DecodeResult AvifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
 
 core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Path,
                                                         const core::AnimationRequest& request) {
-    if (request.cancel.IsCancelled()) {
-        return {DecodeStatus::Cancelled, {}, {}};
+    AvifSource source(utf8Path);
+    const auto status = source.Open(request.cancel);
+    if (status != DecodeStatus::Ok) {
+        return {status, {}, "AVIF: cannot read animation"};
     }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return {file.status, {}, "AVIF: cannot read file"};
-    }
-    AvifDecoderPtr decoder(avifDecoderCreate(), avifDecoderDestroy);
-    if (!decoder) {
-        return {DecodeStatus::OutOfMemory, {}, "libavif: cannot create decoder"};
-    }
-    if (Parse(*decoder, file) != AVIF_RESULT_OK) {
-        return {DecodeStatus::Corrupt, {}, "AVIF: cannot read animation header"};
-    }
-    if (decoder->imageCount < 2) {
-        return {DecodeStatus::Unsupported, {}, {}};
-    }
-    core::DecodeRequest frameRequest;
-    frameRequest.cancel = request.cancel;
     core::AnimationData animation;
-    animation.formatName = "AVIF";
-    animation.totalPlays = decoder->repetitionCount >= 0
-                               ? static_cast<std::uint32_t>(decoder->repetitionCount) + 1u : 0u;
+    animation.canvasWidth = source.width;
+    animation.canvasHeight = source.height;
+    animation.totalPlays = source.totalPlays;
+    animation.formatName = source.formatName;
+    animation.hasAlpha = source.hasAlpha;
     std::uint64_t remaining = request.maxRawBytes;
-    for (int i = 0; i < decoder->imageCount; ++i) {
-        if (request.cancel.IsCancelled()) {
-            return {DecodeStatus::Cancelled, {}, {}};
-        }
-        if (avifDecoderNextImage(decoder.get()) != AVIF_RESULT_OK || decoder->image == nullptr) {
-            return {DecodeStatus::Corrupt, {}, "AVIF: missing animation frame"};
-        }
-        const avifImage* img = decoder->image;
-        const bool hdr = IsHdrTransfer(core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics)));
-        if (i == 0) {
-            animation.hdr = hdr;
-            frameRequest.allowHdrPromotion = hdr;
-        } else if (animation.hdr != hdr) {
-            return {DecodeStatus::Unsupported, {}, "AVIF: animation changes dynamic range between frames"};
-        }
-        const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
-        if (img->height == 0 || img->width == 0) {
-            return {DecodeStatus::Corrupt, {}, "AVIF: invalid frame size"};
-        }
-        if (img->width > remaining / core::BytesPerPixel(format) / img->height) {
+    for (std::size_t index = 0; index < source.delays.size(); ++index) {
+        const auto bytes = std::uint64_t(source.width) * source.height * (source.hdr ? 8u : 4u);
+        if (bytes > remaining) {
             return {DecodeStatus::AnimationTooLarge, {}, "AVIF: animation exceeds the frame memory limit"};
         }
-        DecodeResult decoded = DecodeFrame(img, frameRequest);
-        if (decoded.status != DecodeStatus::Ok) {
-            return {decoded.status, {}, std::move(decoded.message)};
+        core::AnimationFrame frame;
+        float peak = 0.0f;
+        const auto frameStatus = source.Read(index, request.cancel, frame, peak);
+        if (frameStatus != DecodeStatus::Ok) {
+            return {frameStatus, {}, "AVIF: cannot decode frame"};
         }
-        core::FrameBuffer& pixels = decoded.image.frame;
-        if (pixels.Format() != format || pixels.SizeBytes() > remaining) {
-            return {DecodeStatus::Corrupt, {}, "AVIF: unexpected animation frame format"};
+        if (frame.pixels.SizeBytes() > remaining) {
+            return {DecodeStatus::AnimationTooLarge, {}, "AVIF: animation exceeds the frame memory limit"};
         }
-        if (i == 0) {
-            animation.canvasWidth = pixels.Width();
-            animation.canvasHeight = pixels.Height();
-            animation.hasAlpha = false;
-        } else if (pixels.Width() != animation.canvasWidth || pixels.Height() != animation.canvasHeight) {
-            return {DecodeStatus::Corrupt, {}, "AVIF: animation frame dimensions changed"};
-        }
-        animation.hasAlpha |= (decoded.image.flags & core::kImageFlagHasAlpha) != 0;
-        animation.contentPeakNits = std::max(animation.contentPeakNits, decoded.image.contentPeakNits);
-        remaining -= pixels.SizeBytes();
-        const double seconds = decoder->imageTiming.duration;
-        const auto delay = std::isfinite(seconds) && seconds > 0
-                               ? static_cast<std::uint32_t>(std::round(std::min(seconds * 1000.0,
-                                     static_cast<double>(std::numeric_limits<std::uint32_t>::max())))) : 0u;
-        animation.frames.push_back({std::move(pixels), 0, 0, delay, core::DisposalMethod::None, core::BlendMode::Replace});
+        remaining -= frame.pixels.SizeBytes();
+        animation.hdr = source.hdr;
+        animation.contentPeakNits = std::max(animation.contentPeakNits, peak);
+        animation.frames.push_back(std::move(frame));
     }
     return {DecodeStatus::Ok, std::move(animation), {}};
 }
 
 }  // namespace yaiv::native::codecs
+
+namespace yaiv::native {
+
+AnimationSourceResult OpenAvifAnimation(std::string_view path, core::CancellationToken cancel) {
+    auto source = std::make_unique<codecs::AvifSource>(path);
+    const auto status = source->Open(cancel);
+    return {status, status == core::DecodeStatus::Ok ? std::move(source) : nullptr};
+}
+
+}  // namespace yaiv::native
 
 #endif  // YAIV_HAVE_LIBAVIF

@@ -380,4 +380,20 @@ TEST_CASE("player: pause, toggle, single-frame stepping wraps and pauses") {
     CHECK(!none.Advance(100));
 }
 
+TEST_CASE("buffered playback holds the current frame until its successor is ready") {
+    AnimationPlayer player({33, 33, 33}, 1, {1, 100, 250});
+    CHECK(!player.AdvancePrepared(300, false));
+    CHECK_EQ(player.CurrentFrame(), 0u);
+    CHECK(player.AdvancePrepared(1, true));
+    CHECK_EQ(player.CurrentFrame(), 1u);
+    CHECK(player.AdvancePrepared(100, true));
+    CHECK_EQ(player.CurrentFrame(), 2u);
+    CHECK(!player.AdvancePrepared(33, false));
+    CHECK(player.Finished());
+    CHECK_EQ(player.CompletedPlays(), 1u);
+    player.Play();
+    CHECK_EQ(player.CurrentFrame(), 0u);
+    CHECK_EQ(player.CompletedPlays(), 0u);
+}
+
 YAIV_TEST_MAIN()

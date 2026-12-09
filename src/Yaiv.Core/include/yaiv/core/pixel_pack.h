@@ -70,6 +70,7 @@ struct PackOptions {
     // F32 only: samples are multiplied by floatScale before use (e.g. 1/65535
     // for float data stored in integer ranges). 0 = 1.
     float floatScale = 1.0f;
+    std::uint32_t hdrPeakSamples = 0;
 };
 
 struct PackResult {

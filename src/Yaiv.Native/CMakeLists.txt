@@ -11,6 +11,7 @@ add_library(Yaiv.Native SHARED
     src/native_abi.cpp
     src/native_cache_abi.cpp
     src/native_anim_abi.cpp
+    src/animation_stream.cpp
     src/native_render_abi.cpp
     src/platform_decoders.h
     src/platform_decoders_win.cpp
@@ -43,6 +44,7 @@ add_library(Yaiv.Native SHARED
     src/codecs/jxl_decoder.cpp
     src/codecs/avif_decoder.h
     src/codecs/avif_decoder.cpp
+    src/codecs/avif_pq_yuv.h
     src/codecs/heif_decoder.h
     src/codecs/heif_decoder.cpp
     src/codecs/fits_decoder.h
@@ -164,6 +166,10 @@ endif()
 find_package(PNG QUIET)
 if(TARGET PNG::PNG)
     target_link_libraries(Yaiv.Native PRIVATE PNG::PNG)
+    if(TARGET libdeflate::libdeflate_static)
+        target_link_libraries(Yaiv.Native PRIVATE libdeflate::libdeflate_static)
+        target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_PNG_LIBDEFLATE=1)
+    endif()
     target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBPNG=1)
     list(APPEND _yaiv_codecs_enabled "LIBPNG")
 endif()

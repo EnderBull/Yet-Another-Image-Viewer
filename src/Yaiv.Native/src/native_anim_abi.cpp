@@ -10,8 +10,10 @@
 #include <vector>
 
 #include "abi_types.h"
+#include "animation_stream.h"
 #include "platform_decoders.h"
 #include "yaiv/core/animation.h"
+#include "yaiv/core/extension_filter.h"
 #include "yaiv_native.h"
 
 static_assert(sizeof(yaiv_anim_info) == 40, "yaiv_anim_info layout is mirrored in C#");
@@ -22,6 +24,7 @@ struct yaiv_anim {
     std::unique_ptr<yaiv::core::AnimationData> data;  // stable address for the compositor
     std::unique_ptr<yaiv::core::GifCompositor> compositor;
     yaiv::core::AnimationPlayer player;
+    std::unique_ptr<yaiv::native::AnimationStream> stream;
 };
 
 namespace {
@@ -90,9 +93,71 @@ void YAIV_CALL yaiv_anim_destroy(yaiv_anim* anim) {
     delete anim;
 }
 
+yaiv_status YAIV_CALL yaiv_anim_open_buffered(const char* utf8Path, int32_t* cancelFlag, yaiv_anim** outAnim) {
+    if (outAnim == nullptr) {
+        return YAIV_E_INVALID_ARG;
+    }
+    *outAnim = nullptr;
+    if (utf8Path == nullptr || *utf8Path == '\0') {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        const auto ext = yaiv::core::ExtractExtension(utf8Path);
+        const yaiv::core::CancellationToken cancel(cancelFlag);
+        yaiv::native::AnimationSourceResult result{DecodeStatus::Unsupported, nullptr};
+#if defined(YAIV_HAVE_LIBPNG)
+        if (ext == "png" || ext == "apng") {
+            result = yaiv::native::OpenPngAnimation(utf8Path, cancel);
+        }
+#endif
+#if defined(YAIV_HAVE_LIBAVIF)
+        if (ext == "avif") {
+            result = yaiv::native::OpenAvifAnimation(utf8Path, cancel);
+        }
+#endif
+        if (result.status == DecodeStatus::Unsupported) {
+            return yaiv_anim_open(utf8Path, 0, cancelFlag, outAnim);
+        }
+        if (result.status != DecodeStatus::Ok) {
+            return yaiv::native::abi::FromDecodeStatus(result.status);
+        }
+        auto anim = std::make_unique<yaiv_anim>();
+        anim->stream = std::make_unique<yaiv::native::AnimationStream>(std::move(result.source));
+        const auto status = anim->stream->Start(cancel);
+        if (status != DecodeStatus::Ok) {
+            return yaiv::native::abi::FromDecodeStatus(status);
+        }
+        *outAnim = anim.release();
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+int32_t YAIV_CALL yaiv_anim_cancel_background(yaiv_anim* anim) {
+    if (anim == nullptr || !anim->stream) {
+        return 0;
+    }
+    anim->stream->Cancel();
+    return 1;
+}
+
+int32_t YAIV_CALL yaiv_anim_has_pending_frame(const yaiv_anim* anim) {
+    return anim != nullptr && anim->stream && anim->stream->Pending() ? 1 : 0;
+}
+
 yaiv_status YAIV_CALL yaiv_anim_get_info(const yaiv_anim* anim, yaiv_anim_info* outInfo) {
     if (anim == nullptr || outInfo == nullptr || outInfo->struct_size < sizeof(yaiv_anim_info)) {
         return YAIV_E_INVALID_ARG;
+    }
+    if (anim->stream) {
+        yaiv_anim_info info{};
+        info.struct_size = sizeof(info);
+        anim->stream->GetInfo(info);
+        *outInfo = info;
+        return YAIV_OK;
     }
     std::lock_guard lock(anim->mutex);
     const auto& d = *anim->data;
@@ -115,6 +180,13 @@ yaiv_status YAIV_CALL yaiv_anim_get_state(const yaiv_anim* anim, yaiv_anim_state
     if (anim == nullptr || outState == nullptr || outState->struct_size < sizeof(yaiv_anim_state)) {
         return YAIV_E_INVALID_ARG;
     }
+    if (anim->stream) {
+        yaiv_anim_state state{};
+        state.struct_size = sizeof(state);
+        anim->stream->GetState(state);
+        *outState = state;
+        return YAIV_OK;
+    }
     std::lock_guard lock(anim->mutex);
     yaiv_anim_state s{};
     s.struct_size = sizeof(yaiv_anim_state);
@@ -130,6 +202,14 @@ yaiv_status YAIV_CALL yaiv_anim_tick(yaiv_anim* anim, double elapsedMs, int32_t*
     if (anim == nullptr) {
         return YAIV_E_INVALID_ARG;
     }
+    if (anim->stream) {
+        bool changed = false;
+        const auto status = anim->stream->Tick(elapsedMs, changed);
+        if (outChanged != nullptr) {
+            *outChanged = changed ? 1 : 0;
+        }
+        return yaiv::native::abi::FromDecodeStatus(status);
+    }
     std::lock_guard lock(anim->mutex);
     const bool changed = anim->player.Advance(elapsedMs);
     if (outChanged != nullptr) {
@@ -141,6 +221,10 @@ yaiv_status YAIV_CALL yaiv_anim_tick(yaiv_anim* anim, double elapsedMs, int32_t*
 yaiv_status YAIV_CALL yaiv_anim_set_playing(yaiv_anim* anim, int32_t playing) {
     if (anim == nullptr) {
         return YAIV_E_INVALID_ARG;
+    }
+    if (anim->stream) {
+        anim->stream->SetPlaying(playing != 0);
+        return YAIV_OK;
     }
     std::lock_guard lock(anim->mutex);
     if (playing != 0) {
@@ -155,6 +239,10 @@ yaiv_status YAIV_CALL yaiv_anim_toggle_playing(yaiv_anim* anim) {
     if (anim == nullptr) {
         return YAIV_E_INVALID_ARG;
     }
+    if (anim->stream) {
+        anim->stream->TogglePlaying();
+        return YAIV_OK;
+    }
     std::lock_guard lock(anim->mutex);
     anim->player.TogglePlay();
     return YAIV_OK;
@@ -163,6 +251,10 @@ yaiv_status YAIV_CALL yaiv_anim_toggle_playing(yaiv_anim* anim) {
 yaiv_status YAIV_CALL yaiv_anim_step(yaiv_anim* anim, int32_t delta) {
     if (anim == nullptr) {
         return YAIV_E_INVALID_ARG;
+    }
+    if (anim->stream) {
+        anim->stream->Step(delta);
+        return YAIV_OK;
     }
     std::lock_guard lock(anim->mutex);
     const std::size_t n = anim->player.FrameCount();
@@ -189,6 +281,9 @@ yaiv_status YAIV_CALL yaiv_anim_seek(yaiv_anim* anim, int32_t frameIndex) {
     if (anim == nullptr || frameIndex < 0) {
         return YAIV_E_INVALID_ARG;
     }
+    if (anim->stream) {
+        return anim->stream->Seek(static_cast<std::size_t>(frameIndex)) ? YAIV_OK : YAIV_E_INVALID_ARG;
+    }
     std::lock_guard lock(anim->mutex);
     if (static_cast<std::size_t>(frameIndex) >= anim->player.FrameCount()) {
         return YAIV_E_INVALID_ARG;
@@ -206,6 +301,14 @@ yaiv_status YAIV_CALL yaiv_anim_render_frame(yaiv_anim* anim, yaiv_image** outIm
         return YAIV_E_INVALID_ARG;
     }
     try {
+        if (anim->stream) {
+            auto image = anim->stream->Current();
+            if (!image) {
+                return YAIV_E_CANCELLED;
+            }
+            *outImage = new yaiv_image{std::move(image)};
+            return YAIV_OK;
+        }
         std::lock_guard lock(anim->mutex);
         const yaiv::core::FrameBuffer* canvas = anim->compositor->Compose(anim->player.CurrentFrame());
         if (canvas == nullptr) {

@@ -5,6 +5,12 @@
 
 #include <png.h>
 #include <zlib.h>
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+#include <libdeflate.h>
+#endif
+#if defined(_M_X64)
+#include <emmintrin.h>
+#endif
 
 #include <array>
 #include <bit>
@@ -14,6 +20,7 @@
 #include <span>
 #include <vector>
 
+#include "animation_source.h"
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
 #include "yaiv/core/image_probe.h"
@@ -196,6 +203,7 @@ DecodeResult DecodePng(std::span<const std::uint8_t> bytes, const core::DecodeRe
     cr.view.model = job.channels <= 2 ? core::ColorModel::Gray : core::ColorModel::Rgb;
     cr.view.hasAlpha = job.channels == 2 || job.channels == 4;
     cr.allowWideGamut = request.allowHdrPromotion;
+    cr.fallback.hdrPeakSamples = request.hdrPeakSamples;
     cr.cancel = request.cancel;
     if (job.hasCicp) {
         // cICP overrides iCCP / gAMA (PNG third edition).
@@ -249,10 +257,10 @@ void AppendChunk(PngBytes& png, std::string_view type, ByteSpan body) {
 struct ApngFrame {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    core::AnimationFrame output;
-    PngBytes png;
+    core::AnimationFrame control;
+    std::vector<ByteSpan> chunks;
+    std::size_t restart = 0;
     bool usesIdat = false;
-    bool hasPixels = false;
 };
 
 bool ReadFrameControl(ByteSpan control, const core::PngInfo& header, ApngFrame& frame) {
@@ -267,18 +275,354 @@ bool ReadFrameControl(ByteSpan control, const core::PngInfo& header, ApngFrame& 
         x > header.width - frame.width || y > header.height - frame.height || control[24] > 2 || control[25] > 1) {
         return false;
     }
-    frame.output.left = static_cast<int>(x);
-    frame.output.top = static_cast<int>(y);
+    frame.control.left = static_cast<int>(x);
+    frame.control.top = static_cast<int>(y);
     const unsigned numerator = png_get_uint_16(control.data() + 20);
     const unsigned denominator = png_get_uint_16(control.data() + 22);
     const unsigned divisor = denominator == 0 ? 100u : denominator;
-    frame.output.delayMs = (numerator * 1000u + divisor / 2u) / divisor;
+    frame.control.delayMs = (numerator * 1000u + divisor / 2u) / divisor;
     constexpr std::array disposal{core::DisposalMethod::None, core::DisposalMethod::RestoreBackground,
                                   core::DisposalMethod::RestorePrevious};
-    frame.output.disposal = disposal[control[24]];
-    frame.output.blend = control[25] == 0 ? core::BlendMode::Replace : core::BlendMode::AlphaOver;
+    frame.control.disposal = disposal[control[24]];
+    frame.control.blend = control[25] == 0 ? core::BlendMode::Replace : core::BlendMode::AlphaOver;
     return true;
 }
+
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+int Paeth(int left, int up, int diagonal) noexcept {
+    const int a = std::abs(up - diagonal);
+    const int b = std::abs(left - diagonal);
+    const int c = std::abs(left + up - 2 * diagonal);
+    return a <= b && a <= c ? left : b <= c ? up : diagonal;
+}
+
+bool Unfilter(std::uint8_t* row, const std::uint8_t* previous, std::size_t size, unsigned pixelBytes) noexcept {
+    const auto filter = *row++;
+    if (filter == 0 || (filter == 2 && !previous)) {
+        return true;
+    }
+    if (filter == 2) {
+        for (std::size_t i = 0; i < size; ++i) {
+            row[i] += previous[i];
+        }
+        return true;
+    }
+    if (filter == 1 || (filter == 4 && !previous)) {
+#if defined(_M_X64)
+        if (pixelBytes == 8) {
+            auto carry = _mm_setzero_si128();
+            std::size_t i = 0;
+            for (; i + 16 <= size; i += 16) {
+                auto values = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + i));
+                values = _mm_add_epi8(values, _mm_slli_si128(values, 8));
+                values = _mm_add_epi8(values, carry);
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(row + i), values);
+                carry = _mm_unpackhi_epi64(values, values);
+            }
+            for (i = std::max<std::size_t>(pixelBytes, i); i < size; ++i) {
+                row[i] += row[i - pixelBytes];
+            }
+            return true;
+        }
+#endif
+        for (std::size_t i = pixelBytes; i < size; ++i) {
+            row[i] += row[i - pixelBytes];
+        }
+        return true;
+    }
+    if (filter > 4) {
+        return false;
+    }
+    for (std::size_t i = 0; i < size; ++i) {
+        const int left = i < pixelBytes ? 0 : row[i - pixelBytes];
+        const int up = previous ? previous[i] : 0;
+        const int diagonal = previous && i >= pixelBytes ? previous[i - pixelBytes] : 0;
+        row[i] += static_cast<std::uint8_t>(filter == 3 ? (left + up) / 2 : Paeth(left, up, diagonal));
+    }
+    return true;
+}
+
+void SwapSamples(std::uint8_t* row, std::size_t size) noexcept {
+    std::size_t i = 0;
+#if defined(_M_X64)
+    for (; i + 16 <= size; i += 16) {
+        const auto samples = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + i));
+        const auto swapped = _mm_or_si128(_mm_slli_epi16(samples, 8), _mm_srli_epi16(samples, 8));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(row + i), swapped);
+    }
+#endif
+    for (; i < size; i += 2) {
+        std::swap(row[i], row[i + 1]);
+    }
+}
+#endif
+
+class ApngSource final : public AnimationSource {
+public:
+    explicit ApngSource(std::string_view path) : file_(path) {}
+
+    DecodeStatus Open(core::CancellationToken cancel) {
+        if (file_.Status() != DecodeStatus::Ok) {
+            return file_.Status();
+        }
+        const ByteSpan bytes = file_.Bytes();
+        const auto header = core::ParsePngHeader(bytes.data(), bytes.size());
+        if (!header || header->animationFrames < 2) {
+            return DecodeStatus::Unsupported;
+        }
+        hdr = header->cicp && core::IsHdrCicp(*header->cicp);
+        width = header->width;
+        height = header->height;
+        formatName = "APNG";
+        if (width == 0 || height == 0 || width > PNG_UINT_31_MAX || height > PNG_UINT_31_MAX ||
+            bytes.size() < kHeaderEnd) {
+            return DecodeStatus::Corrupt;
+        }
+
+        std::memcpy(ihdr_.data(), bytes.data() + kSignature + 8, ihdr_.size());
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+        fastPq_ = hdr && header->cicp && header->cicp->transferCharacteristics == 16 &&
+                  header->bitDepth == 16 && (header->colorType == 2 || header->colorType == 6) &&
+                  ihdr_[10] == 0 && ihdr_[11] == 0 && ihdr_[12] == 0 && ValidCrc(bytes.subspan(kSignature, 25));
+        primaries_ = header->cicp ? core::PrimariesFromCicp(header->cicp->colourPrimaries) : core::ColorPrimaries::Bt709;
+#endif
+        bool seenControl = false;
+        bool seenIdat = false;
+        std::uint64_t sequence = 0;
+        std::size_t restart = 0;
+        for (std::size_t pos = kHeaderEnd; bytes.size() - pos >= 12;) {
+            if (cancel.IsCancelled()) {
+                return DecodeStatus::Cancelled;
+            }
+            const std::uint32_t length = png_get_uint_32(bytes.data() + pos);
+            if (length > bytes.size() - pos - 12) {
+                break;
+            }
+            const ByteSpan chunk = bytes.subspan(pos, static_cast<std::size_t>(length) + 12);
+            const std::string_view type(reinterpret_cast<const char*>(chunk.data() + 4), 4);
+            const ByteSpan body = chunk.subspan(8, length);
+            pos += chunk.size();
+
+            if ((type == "acTL" || type == "fcTL") && !ValidCrc(chunk)) {
+                break;
+            }
+            if ((type == "fcTL" || type == "fdAT") &&
+                (body.size() < 4 || png_get_uint_32(body.data()) != sequence++)) {
+                break;
+            }
+            if (type == "acTL") {
+                if (seenControl || seenIdat || body.size() != 8 ||
+                    png_get_uint_32(body.data()) != header->animationFrames) {
+                    break;
+                }
+                seenControl = true;
+                totalPlays = png_get_uint_32(body.data() + 4);
+            } else if (type == "fcTL") {
+                if (!seenControl || frames_.size() >= header->animationFrames ||
+                    (!frames_.empty() && frames_.back().chunks.empty())) {
+                    break;
+                }
+                ApngFrame frame;
+                if (!ReadFrameControl(body, *header, frame)) {
+                    break;
+                }
+                frame.usesIdat = !seenIdat;
+                const bool full = frame.width == width && frame.height == height;
+                if (frame.usesIdat && !full) {
+                    break;
+                }
+                if (full && frame.control.blend == core::BlendMode::Replace &&
+                    frame.control.disposal != core::DisposalMethod::RestorePrevious) {
+                    restart = frames_.size();
+                }
+                frame.restart = restart;
+                delays.push_back(frame.control.delayMs);
+                frames_.push_back(std::move(frame));
+            } else if (type == "IDAT") {
+                seenIdat = true;
+                if (!frames_.empty()) {
+                    if (!frames_.back().usesIdat) {
+                        break;
+                    }
+                    frames_.back().chunks.push_back(chunk);
+                }
+            } else if (type == "fdAT") {
+                if (!seenIdat || frames_.empty() || frames_.back().usesIdat) {
+                    break;
+                }
+                frames_.back().chunks.push_back(chunk);
+            } else if (type == "IEND") {
+                if (seenIdat && body.empty() && frames_.size() == header->animationFrames &&
+                    !frames_.back().chunks.empty()) {
+                    return DecodeStatus::Ok;
+                }
+                break;
+            } else if (!seenIdat) {
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+                if (type == "tRNS" || (type == "cICP" && !ValidCrc(chunk)) ||
+                    (type != "PLTE" && type[0] >= 'A' && type[0] <= 'Z')) {
+                    fastPq_ = false;
+                }
+#endif
+                globals_.insert(globals_.end(), chunk.begin(), chunk.end());
+            }
+        }
+        return DecodeStatus::Corrupt;
+    }
+
+    std::size_t RestartAt(std::size_t index) const noexcept override { return frames_[index].restart; }
+
+    DecodeStatus Read(std::size_t index, core::CancellationToken cancel,
+                      core::AnimationFrame& frame, float& peak) override {
+        if (cancel.IsCancelled()) {
+            return DecodeStatus::Cancelled;
+        }
+        const auto& entry = frames_[index];
+        DecodeResult decoded;
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+        if (fastPq_) {
+            decoded = DecodePq(entry, cancel);
+        } else
+#endif
+        {
+            decoded = DecodeFramePng(entry, cancel);
+        }
+        if (decoded.status != DecodeStatus::Ok) {
+            return decoded.status == DecodeStatus::Unsupported ? DecodeStatus::Corrupt : decoded.status;
+        }
+        const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
+        if (decoded.image.frame.Format() != format) {
+            return DecodeStatus::Corrupt;
+        }
+        peak = decoded.image.contentPeakNits;
+        frame.left = entry.control.left;
+        frame.top = entry.control.top;
+        frame.delayMs = entry.control.delayMs;
+        frame.disposal = entry.control.disposal;
+        frame.blend = entry.control.blend;
+        frame.pixels = std::move(decoded.image.frame);
+        return DecodeStatus::Ok;
+    }
+
+    std::uint64_t FrameBytes(std::size_t index) const noexcept {
+        return std::uint64_t(frames_[index].width) * frames_[index].height * (hdr ? 8u : 4u);
+    }
+
+private:
+    DecodeResult DecodeFramePng(const ApngFrame& entry, core::CancellationToken cancel) const {
+        const auto bytes = file_.Bytes();
+        PngBytes png(bytes.begin(), bytes.begin() + kSignature);
+        auto ihdr = ihdr_;
+        png_save_uint_32(ihdr.data(), entry.width);
+        png_save_uint_32(ihdr.data() + 4, entry.height);
+        AppendChunk(png, "IHDR", ihdr);
+        png.insert(png.end(), globals_.begin(), globals_.end());
+        for (const ByteSpan chunk : entry.chunks) {
+            if (entry.usesIdat) {
+                png.insert(png.end(), chunk.begin(), chunk.end());
+            } else {
+                if (!ValidCrc(chunk)) {
+                    return Fail(DecodeStatus::Corrupt, "APNG: frame checksum mismatch");
+                }
+                AppendChunk(png, "IDAT", chunk.subspan(12, chunk.size() - 16));
+            }
+        }
+        AppendChunk(png, "IEND", {});
+        core::DecodeRequest request;
+        request.cancel = cancel;
+        request.allowHdrPromotion = hdr;
+        request.hdrPeakSamples = 65536;
+        return DecodePng(png, request);
+    }
+
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+    DecodeResult DecodePq(const ApngFrame& entry, core::CancellationToken cancel) {
+        compressed_.clear();
+        ByteSpan source;
+        for (ByteSpan chunk : entry.chunks) {
+            if (!ValidCrc(chunk)) {
+                return Fail(DecodeStatus::Corrupt, "APNG: frame checksum mismatch");
+            }
+            const auto prefix = entry.usesIdat ? 8u : 12u;
+            source = chunk.subspan(prefix, chunk.size() - prefix - 4);
+            if (entry.chunks.size() > 1) {
+                compressed_.insert(compressed_.end(), source.begin(), source.end());
+            }
+        }
+        if (entry.chunks.size() > 1) {
+            source = compressed_;
+        }
+        if (!deflate_) {
+            deflate_.reset(libdeflate_alloc_decompressor());
+        }
+        const bool alpha = ihdr_[9] == 6;
+        const unsigned pixelBytes = alpha ? 8u : 6u;
+        const auto rowBytes = static_cast<std::size_t>(entry.width) * pixelBytes;
+        const auto stride = rowBytes + 1;
+        const auto size = stride * entry.height;
+        if (scratch_.Size() < size) {
+            scratch_ = core::PageAlignedBuffer::Allocate(size);
+        }
+        if (!scratch_.Valid() || !deflate_) {
+            return Fail(DecodeStatus::OutOfMemory, "APNG: could not allocate frame scratch data");
+        }
+        auto* pixels = reinterpret_cast<std::uint8_t*>(scratch_.Data());
+        if (libdeflate_zlib_decompress(deflate_.get(), source.data(), source.size(), pixels, size, nullptr) !=
+            LIBDEFLATE_SUCCESS) {
+            return Fail(DecodeStatus::Corrupt, "APNG: invalid compressed frame");
+        }
+        for (std::uint32_t y = 0; y < entry.height; ++y) {
+            auto* row = pixels + static_cast<std::size_t>(y) * stride;
+            if (!Unfilter(row, y == 0 ? nullptr : row - stride + 1, rowBytes, pixelBytes)) {
+                return Fail(DecodeStatus::Corrupt, "APNG: invalid PNG filter");
+            }
+        }
+        if (cancel.IsCancelled()) {
+            return Fail(DecodeStatus::Cancelled, "cancelled");
+        }
+        if constexpr (std::endian::native == std::endian::little) {
+            for (std::uint32_t y = 0; y < entry.height; ++y) {
+                SwapSamples(pixels + static_cast<std::size_t>(y) * stride + 1, rowBytes);
+            }
+        }
+        core::PixelView view;
+        view.data = pixels + 1;
+        view.width = entry.width;
+        view.height = entry.height;
+        view.stride = stride;
+        view.type = core::SampleType::U16;
+        view.model = core::ColorModel::Rgb;
+        view.hasAlpha = alpha;
+        core::PackOptions options;
+        options.transfer = core::TransferFunction::Pq;
+        options.primaries = primaries_;
+        options.hdrPeakSamples = 65536;
+        DecodeResult result;
+        result.status = PackInto(result.image, view, options, true, true);
+        return result;
+    }
+#endif
+
+    static bool ValidCrc(ByteSpan chunk) noexcept {
+        return crc32_z(0, chunk.data() + 4, chunk.size() - 8) ==
+               png_get_uint_32(chunk.data() + chunk.size() - 4);
+    }
+
+    static constexpr std::size_t kSignature = 8;
+    static constexpr std::size_t kHeaderEnd = kSignature + 12 + 13;
+    AnimationFile file_;
+    std::array<std::uint8_t, 13> ihdr_{};
+    PngBytes globals_;
+    std::vector<ApngFrame> frames_;
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+    bool fastPq_ = false;
+    core::ColorPrimaries primaries_ = core::ColorPrimaries::Bt709;
+    std::unique_ptr<libdeflate_decompressor, decltype(&libdeflate_free_decompressor)> deflate_{
+        nullptr, libdeflate_free_decompressor};
+    core::PageAlignedBuffer scratch_;
+    PngBytes compressed_;
+#endif
+};
 
 }  // namespace
 
@@ -286,15 +630,16 @@ DecodeResult PngDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return Fail(file.status, "PNG: cannot read file");
+    AnimationFile file(utf8Path);
+    if (file.Status() != DecodeStatus::Ok) {
+        return Fail(file.Status(), "PNG: cannot read file");
     }
-    const auto header = core::ParsePngHeader(file.bytes.data(), file.bytes.size());
+    const auto bytes = file.Bytes();
+    const auto header = core::ParsePngHeader(bytes.data(), bytes.size());
     if (!header) {
         return Fail(DecodeStatus::Unsupported, "not a PNG stream");
     }
-    DecodeResult result = DecodePng(file.bytes, request);
+    DecodeResult result = DecodePng(bytes, request);
     if (result.status == DecodeStatus::Ok && header->animationFrames > 0) {
         result.image.formatName = "APNG";
         result.image.frameCount = header->animationFrames;
@@ -305,155 +650,49 @@ DecodeResult PngDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
 
 core::AnimationDecodeResult PngDecoder::DecodeAnimation(std::string_view utf8Path,
                                                        const core::AnimationRequest& request) {
-    if (request.cancel.IsCancelled()) {
-        return {DecodeStatus::Cancelled, {}, {}};
+    ApngSource source(utf8Path);
+    const auto status = source.Open(request.cancel);
+    if (status != DecodeStatus::Ok) {
+        return {status, {}, "APNG: cannot read animation"};
     }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return {file.status, {}, "PNG: cannot read file"};
-    }
-    const auto header = core::ParsePngHeader(file.bytes.data(), file.bytes.size());
-    if (!header || header->animationFrames < 2) {
-        return {DecodeStatus::Unsupported, {}, {}};
-    }
-    const bool hdr = header->cicp && core::IsHdrCicp(*header->cicp);
-    const auto format = hdr ? core::PixelFormat::Rgba16FloatPremultiplied : core::PixelFormat::Bgra8Premultiplied;
-    const auto bpp = core::BytesPerPixel(format);
-    if (header->width == 0 || header->height == 0 ||
-        header->width > PNG_UINT_31_MAX || header->height > PNG_UINT_31_MAX) {
-        return {DecodeStatus::Corrupt, {}, "APNG: invalid canvas size"};
-    }
-    if (header->width > request.maxRawBytes / bpp / header->height) {
+    if (source.width > request.maxRawBytes / (source.hdr ? 8u : 4u) / source.height) {
         return {DecodeStatus::AnimationTooLarge, {}, "APNG: canvas exceeds the memory limit"};
     }
-
-    const ByteSpan bytes(file.bytes);
-    constexpr std::size_t signatureSize = 8;
-    constexpr std::size_t headerEnd = signatureSize + 12 + 13;
-    if (bytes.size() < headerEnd) {
-        return {DecodeStatus::Corrupt, {}, "APNG: incomplete header"};
-    }
-    std::array<std::uint8_t, 13> ihdr{};
-    std::memcpy(ihdr.data(), bytes.data() + signatureSize + 8, ihdr.size());
-    PngBytes globalChunks;
-    bool seenControl = false;
-    bool seenIdat = false;
-    std::uint64_t sequence = 0;
-    std::uint64_t remaining = request.maxRawBytes;
     core::AnimationData animation;
-    animation.canvasWidth = header->width;
-    animation.canvasHeight = header->height;
-    animation.formatName = "APNG";
-    animation.hdr = hdr;
-    ApngFrame frame;
-    core::DecodeRequest frameRequest;
-    frameRequest.allowHdrPromotion = hdr;
-    frameRequest.cancel = request.cancel;
-
-    auto finishFrame = [&]() -> DecodeStatus {
-        if (frame.png.empty()) {
-            return DecodeStatus::Ok;
+    animation.canvasWidth = source.width;
+    animation.canvasHeight = source.height;
+    animation.totalPlays = source.totalPlays;
+    animation.formatName = source.formatName;
+    animation.hdr = source.hdr;
+    std::uint64_t remaining = request.maxRawBytes;
+    for (std::size_t index = 0; index < source.delays.size(); ++index) {
+        const auto bytes = source.FrameBytes(index);
+        if (bytes > remaining) {
+            return {DecodeStatus::AnimationTooLarge, {}, "APNG: animation exceeds the frame memory limit"};
         }
-        if (!frame.hasPixels || animation.frames.size() >= header->animationFrames) {
-            return DecodeStatus::Corrupt;
+        remaining -= bytes;
+        core::AnimationFrame frame;
+        float peak = 0.0f;
+        const auto frameStatus = source.Read(index, request.cancel, frame, peak);
+        if (frameStatus != DecodeStatus::Ok) {
+            return {frameStatus, {}, "APNG: cannot decode frame"};
         }
-        AppendChunk(frame.png, "IEND", {});
-        DecodeResult decoded = DecodePng(frame.png, frameRequest);
-        if (decoded.status != DecodeStatus::Ok) {
-            return decoded.status;
-        }
-        if (decoded.image.frame.Format() != format) {
-            return DecodeStatus::Corrupt;
-        }
-        animation.contentPeakNits = std::max(animation.contentPeakNits, decoded.image.contentPeakNits);
-        frame.output.pixels = std::move(decoded.image.frame);
-        animation.frames.push_back(std::move(frame.output));
-        return DecodeStatus::Ok;
-    };
-
-    // libpng decodes each frame as a standalone PNG built with the original
-    // palette/colour chunks and the frame's dimensions and compressed data.
-    for (std::size_t pos = headerEnd; bytes.size() - pos >= 12;) {
-        if (request.cancel.IsCancelled()) {
-            return {DecodeStatus::Cancelled, {}, {}};
-        }
-        const std::uint32_t length = png_get_uint_32(bytes.data() + pos);
-        if (length > bytes.size() - pos - 12) {
-            break;
-        }
-        const auto* typeData = bytes.data() + pos + 4;
-        const std::string_view type(reinterpret_cast<const char*>(typeData), 4);
-        const ByteSpan body = bytes.subspan(pos + 8, length);
-        const ByteSpan chunk = bytes.subspan(pos, static_cast<std::size_t>(length) + 12);
-        pos += chunk.size();
-
-        if (type == "acTL" || type == "fcTL" || type == "fdAT") {
-            if (crc32_z(0, typeData, body.size() + 4) != png_get_uint_32(body.data() + body.size())) {
-                break;
-            }
-            if (type != "acTL" && (body.size() < 4 || png_get_uint_32(body.data()) != sequence++)) {
-                break;
-            }
-        }
-        if (type == "acTL") {
-            if (seenControl || seenIdat || body.size() != 8 || png_get_uint_32(body.data()) != header->animationFrames) {
-                break;
-            }
-            seenControl = true;
-            animation.totalPlays = png_get_uint_32(body.data() + 4);
-        } else if (type == "fcTL" || type == "IEND") {
-            const DecodeStatus status = finishFrame();
-            if (status != DecodeStatus::Ok) {
-                return {status, {}, "APNG: cannot decode frame"};
-            }
-            if (type == "IEND") {
-                if (seenIdat && body.empty() && animation.frames.size() == header->animationFrames) {
-                    return {DecodeStatus::Ok, std::move(animation), {}};
-                }
-                break;
-            }
-            frame = {};
-            if (!seenControl || !ReadFrameControl(body, *header, frame)) {
-                break;
-            }
-            frame.usesIdat = !seenIdat;
-            if (frame.usesIdat && (frame.width != header->width || frame.height != header->height)) {
-                break;
-            }
-            if (frame.width > remaining / bpp / frame.height) {
-                return {DecodeStatus::AnimationTooLarge, {}, "APNG: animation exceeds the frame memory limit"};
-            }
-            remaining -= static_cast<std::uint64_t>(bpp) * frame.width * frame.height;
-            frame.png.assign(bytes.begin(), bytes.begin() + signatureSize);
-            png_save_uint_32(ihdr.data(), frame.width);
-            png_save_uint_32(ihdr.data() + 4, frame.height);
-            AppendChunk(frame.png, "IHDR", ihdr);
-            frame.png.insert(frame.png.end(), globalChunks.begin(), globalChunks.end());
-        } else if (type == "IDAT") {
-            seenIdat = true;
-            if (frame.usesIdat) {
-                frame.png.insert(frame.png.end(), chunk.begin(), chunk.end());
-                frame.hasPixels = true;
-            } else if (!frame.png.empty()) {
-                break;
-            }
-        } else if (type == "fdAT") {
-            if (!seenIdat || frame.png.empty() || frame.usesIdat) {
-                break;
-            }
-            AppendChunk(frame.png, "IDAT", body.subspan(4));
-            frame.hasPixels = true;
-        } else if (!seenIdat) {
-            if (!frame.png.empty()) {
-                // Shared palette and colour information can follow the first fcTL.
-                frame.png.insert(frame.png.end(), chunk.begin(), chunk.end());
-            }
-            globalChunks.insert(globalChunks.end(), chunk.begin(), chunk.end());
-        }
+        animation.contentPeakNits = std::max(animation.contentPeakNits, peak);
+        animation.frames.push_back(std::move(frame));
     }
-    return {DecodeStatus::Corrupt, {}, "APNG: invalid frame sequence"};
+    return {DecodeStatus::Ok, std::move(animation), {}};
 }
 
 }  // namespace yaiv::native::codecs
+
+namespace yaiv::native {
+
+AnimationSourceResult OpenPngAnimation(std::string_view path, core::CancellationToken cancel) {
+    auto source = std::make_unique<codecs::ApngSource>(path);
+    const auto status = source->Open(cancel);
+    return {status, status == core::DecodeStatus::Ok ? std::move(source) : nullptr};
+}
+
+}  // namespace yaiv::native
 
 #endif  // YAIV_HAVE_LIBPNG

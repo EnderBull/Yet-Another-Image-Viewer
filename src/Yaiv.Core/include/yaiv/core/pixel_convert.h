@@ -24,7 +24,7 @@ bool ConvertRgba16ToScRgb(const std::uint16_t* src, std::size_t srcStrideBytes, 
 // Robust content peak of an RGBA16F scRGB frame in nits: the 99.95th
 // percentile of max(R,G,B) (un-premultiplied), so isolated hot pixels do not
 // dictate the tone curve. Returns 0 for an empty / non-half buffer.
-float MeasureContentPeakNits(const FrameBuffer& frame) noexcept;
+float MeasureContentPeakNits(const FrameBuffer& frame, std::uint32_t sampleLimit = 0) noexcept;
 
 struct ToBgra8Options {
     bool hdrContent = false;        // tone map (content is HDR scRGB)

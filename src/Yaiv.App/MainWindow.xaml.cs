@@ -2212,7 +2212,7 @@ public sealed partial class MainWindow : Window
         NativeAnimation? animation;
         try
         {
-            // Decodes every frame once (bounded by NativeAnimation.MaxRawBytes) off the UI thread.
+            // Opens the decoder and prepares the first playback frame off the UI thread.
             (status, animation) = await Task.Run(() =>
             {
                 int s = NativeAnimation.Open(path, cancellation, out NativeAnimation? a);
@@ -2314,11 +2314,23 @@ public sealed partial class MainWindow : Window
         long now = _clock.ElapsedTicks;
         double elapsedMs = (now - _animationLastTicks) * 1000.0 / Stopwatch.Frequency;
         _animationLastTicks = now;
-        if (_animation.Tick(elapsedMs))
+        int status = _animation.Tick(elapsedMs, out int changed);
+        if (status != NativeStatus.Ok)
+        {
+            StopAnimationPlayback();
+            ShowHint(status switch
+            {
+                NativeStatus.Corrupt => "后续动图帧不完整或损坏，已停止播放",
+                NativeStatus.OutOfMemory => "内存不足，已停止播放动图",
+                _ => "无法继续播放这张动图",
+            });
+            return;
+        }
+        if (changed != 0)
         {
             PresentAnimationFrame();
         }
-        if (_animation.State.Playing == 0)
+        if (_animation.State.Playing == 0 && !_animation.HasPendingFrame)
         {
             UnhookAnimation();  // paused / finished: no per-frame work
             UpdateAnimationStatus();
@@ -2348,8 +2360,16 @@ public sealed partial class MainWindow : Window
             return;
         }
         _animation.Step(delta);
-        UnhookAnimation();
-        PresentAnimationFrame();
+        if (_animation.HasPendingFrame)
+        {
+            _animationLastTicks = _clock.ElapsedTicks;
+            HookAnimation();
+        }
+        else
+        {
+            UnhookAnimation();
+            PresentAnimationFrame();
+        }
     }
 
     private void StopAnimationPlayback()

@@ -39,6 +39,11 @@ struct AnimationFrame {
     BlendMode blend = BlendMode::AlphaOver;
 };
 
+void DrawAnimationFrame(FrameBuffer& canvas, const AnimationFrame& frame) noexcept;
+void DisposeAnimationArea(FrameBuffer& canvas, std::int32_t left, std::int32_t top,
+                          std::uint32_t width, std::uint32_t height, DisposalMethod method,
+                          const FrameBuffer* previous) noexcept;
+
 struct AnimationData {
     std::uint32_t canvasWidth = 0;
     std::uint32_t canvasHeight = 0;
@@ -137,6 +142,8 @@ public:
     // Advances the clock while playing. Returns true when the visible frame
     // changed. Finishing the last play stops on the last frame.
     bool Advance(double elapsedMs) noexcept;
+    // Streaming playback holds the current frame until the next one is ready.
+    bool AdvancePrepared(double elapsedMs, bool nextReady) noexcept;
 
     void Play() noexcept;   // a finished animation restarts from frame 0
     void Pause() noexcept;
@@ -148,6 +155,7 @@ public:
     void Restart() noexcept;
 
 private:
+    bool AdvanceFrame() noexcept;
     std::vector<std::uint32_t> delays_;  // already clamped
     std::uint32_t totalPlays_ = 0;
     AnimationTiming timing_{};

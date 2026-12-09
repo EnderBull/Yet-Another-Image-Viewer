@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "animation_stream.h"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <limits>
+#include <new>
+
+#include "codecs/codec_common.h"
+#include "yaiv/core/memory_budget.h"
+#include "yaiv/core/utf8.h"
+
+namespace yaiv::native {
+
+using core::DecodeStatus;
+
+namespace {
+std::atomic_uint activeStreams{0};
+std::atomic_uint64_t cachedBytes{0};
+constexpr auto kMemoryPoll = std::chrono::milliseconds(500);
+constexpr auto kMaxCache = 640 * core::kMiB;
+constexpr auto kMaxFrame = 512 * core::kMiB;
+constexpr core::AnimationTiming kTiming{1, 100, 250};
+
+void CopyFrame(const core::FrameBuffer& from, core::FrameBuffer& to) noexcept {
+    std::memcpy(to.Data(), from.Data(), from.SizeBytes());
+}
+}  // namespace
+
+#if defined(_WIN32)
+AnimationFile::AnimationFile(std::string_view path) {
+    const auto nativePath = core::PathFromUtf8(path);
+    HANDLE file = CreateFileW(nativePath.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, nullptr,
+                              OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        const DWORD error = GetLastError();
+        status_ = error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND ? DecodeStatus::NotFound
+                                                                                : DecodeStatus::Failed;
+        return;
+    }
+    file_ = file;
+    LARGE_INTEGER size{};
+    if (!GetFileSizeEx(file, &size) || size.QuadPart <= 0) {
+        return;
+    }
+    if (static_cast<std::uint64_t>(size.QuadPart) > codecs::kMaxCodecFileBytes ||
+        static_cast<std::uint64_t>(size.QuadPart) > std::numeric_limits<std::size_t>::max()) {
+        status_ = DecodeStatus::OutOfMemory;
+        return;
+    }
+    HANDLE mapping = CreateFileMappingW(file, nullptr, PAGE_READONLY, 0, 0, nullptr);
+    if (mapping == nullptr) {
+        return;
+    }
+    const auto* data = static_cast<const std::uint8_t*>(MapViewOfFile(mapping, FILE_MAP_READ, 0, 0, 0));
+    CloseHandle(mapping);
+    if (data == nullptr) {
+        return;
+    }
+    bytes_ = {data, static_cast<std::size_t>(size.QuadPart)};
+    status_ = DecodeStatus::Ok;
+}
+
+AnimationFile::~AnimationFile() {
+    if (!bytes_.empty()) {
+        UnmapViewOfFile(bytes_.data());
+    }
+    if (file_ != nullptr) {
+        CloseHandle(file_);
+    }
+}
+#endif
+
+AnimationStream::AnimationStream(std::unique_ptr<AnimationSource> source)
+    : source_(std::move(source)), frameCount_(source_->delays.size()),
+      player_(source_->delays, source_->totalPlays, kTiming) {
+    ++activeStreams;
+}
+
+AnimationStream::~AnimationStream() {
+    Cancel();
+    if (worker_.joinable()) {
+        worker_.join();
+    }
+    cachedBytes.fetch_sub(cacheBytes_, std::memory_order_relaxed);
+    --activeStreams;
+}
+
+DecodeStatus AnimationStream::Start(core::CancellationToken cancel) {
+    const auto memory = core::QuerySystemMemory();
+    const std::uint64_t limit = memory ? std::min(kMaxFrame, memory->availablePhysical / 6) : kMaxFrame;
+    // Count 8 bytes here even when the stream header has not supplied HDR metadata yet.
+    if (source_->width > limit / 8 / source_->height) {
+        return DecodeStatus::AnimationTooLarge;
+    }
+    Image first;
+    const auto status = Decode(0, cancel, first, 0);
+    if (status != DecodeStatus::Ok || cancel.IsCancelled()) {
+        return cancel.IsCancelled() ? DecodeStatus::Cancelled : status;
+    }
+    frameBytes_ = first->frame.SizeBytes();
+    frames_.emplace(0, std::move(first));
+    RecountCache();
+    AdjustCapacity();
+    worker_ = std::thread([this] { Worker(); });
+    return DecodeStatus::Ok;
+}
+
+void AnimationStream::Cancel() noexcept {
+    std::atomic_ref(cancelled_).store(1, std::memory_order_relaxed);
+    wake_.notify_all();
+}
+
+void AnimationStream::GetInfo(yaiv_anim_info& info) const {
+    std::lock_guard lock(mutex_);
+    info.canvas_width = source_->width;
+    info.canvas_height = source_->height;
+    info.frame_count = static_cast<std::uint32_t>(frameCount_);
+    info.total_plays = source_->totalPlays;
+    const auto current = frames_.find(player_.CurrentFrame());
+    const auto& image = current == frames_.end() ? frames_.begin()->second : current->second;
+    info.flags = image->flags;
+    for (std::size_t i = 0; i < frameCount_; ++i) {
+        info.total_duration_ms += player_.FrameDelay(i);
+    }
+    info.raw_bytes = cacheBytes_;
+}
+
+void AnimationStream::GetState(yaiv_anim_state& state) const {
+    std::lock_guard lock(mutex_);
+    state.frame_index = static_cast<std::int32_t>(player_.CurrentFrame());
+    state.playing = player_.Playing() ? 1 : 0;
+    state.finished = player_.Finished() ? 1 : 0;
+    state.completed_plays = player_.CompletedPlays();
+    state.frame_delay_ms = player_.FrameDelay(player_.CurrentFrame());
+    state.elapsed_in_frame_ms = player_.ElapsedInFrameMs();
+}
+
+DecodeStatus AnimationStream::Tick(double elapsed, bool& changed) {
+    std::lock_guard lock(mutex_);
+    changed = false;
+    if (failure_ != DecodeStatus::Ok) {
+        return failure_;
+    }
+    if (pending_) {
+        if (frames_.contains(*pending_)) {
+            player_.Seek(*pending_);
+            pending_.reset();
+            changed = true;
+        }
+    } else if (redraw_ && frames_.contains(player_.CurrentFrame())) {
+        redraw_ = false;
+        changed = true;
+    } else if (!redraw_) {
+        changed = player_.AdvancePrepared(elapsed, frames_.contains((player_.CurrentFrame() + 1) % frameCount_));
+    }
+    if (changed) {
+        TrimCache();
+        wake_.notify_one();
+    }
+    return DecodeStatus::Ok;
+}
+
+void AnimationStream::SetPlayingLocked(bool playing) {
+    if (playing) {
+        redraw_ |= player_.Finished();
+        player_.Play();
+    } else {
+        player_.Pause();
+    }
+    if (pending_ || playing) {
+        wake_.notify_one();
+    }
+}
+
+void AnimationStream::SetPlaying(bool playing) {
+    std::lock_guard lock(mutex_);
+    SetPlayingLocked(playing);
+}
+
+void AnimationStream::TogglePlaying() {
+    std::lock_guard lock(mutex_);
+    SetPlayingLocked(!player_.Playing());
+}
+
+void AnimationStream::SeekLocked(std::size_t frame) {
+    ++seekGeneration_;
+    redraw_ = false;
+    if (frames_.contains(frame)) {
+        player_.Seek(frame);
+        pending_.reset();
+    } else {
+        pending_ = frame;
+    }
+    TrimCache();
+    wake_.notify_one();
+}
+
+bool AnimationStream::Seek(std::size_t frame) {
+    std::lock_guard lock(mutex_);
+    if (frame >= frameCount_) {
+        return false;
+    }
+    SeekLocked(frame);
+    return true;
+}
+
+void AnimationStream::Step(int delta) {
+    std::lock_guard lock(mutex_);
+    player_.Pause();
+    const auto count = static_cast<std::int64_t>(frameCount_);
+    const auto current = static_cast<std::int64_t>(pending_.value_or(player_.CurrentFrame()));
+    SeekLocked(static_cast<std::size_t>(((current + delta) % count + count) % count));
+}
+
+bool AnimationStream::Pending() const {
+    std::lock_guard lock(mutex_);
+    return pending_.has_value() || redraw_;
+}
+
+AnimationStream::Image AnimationStream::Current() const {
+    std::lock_guard lock(mutex_);
+    const auto it = frames_.find(player_.CurrentFrame());
+    return it == frames_.end() ? nullptr : it->second;
+}
+
+void AnimationStream::AdjustCapacity() {
+    const auto memory = core::QuerySystemMemory();
+    const auto available = memory ? memory->availablePhysical + cachedBytes.load(std::memory_order_relaxed)
+                                  : 3 * core::kGiB;
+    const auto streams = std::max(1u, activeStreams.load(std::memory_order_relaxed));
+    const std::uint64_t budget = std::min(kMaxCache, available / 10 / streams);
+    const auto target = frameCount_ <= 120 && frameBytes_ * frameCount_ <= 128 * core::kMiB ? frameCount_ : 11u;
+    capacity_ = std::min(frameCount_, static_cast<std::size_t>(std::clamp<std::uint64_t>(
+                                         budget / frameBytes_, 2, std::max<std::uint64_t>(2, target))));
+    TrimCache();
+}
+
+void AnimationStream::RecountCache() {
+    const std::uint64_t now = frames_.size() * frameBytes_;
+    if (now >= cacheBytes_) {
+        cachedBytes.fetch_add(now - cacheBytes_, std::memory_order_relaxed);
+    } else {
+        cachedBytes.fetch_sub(cacheBytes_ - now, std::memory_order_relaxed);
+    }
+    cacheBytes_ = now;
+}
+
+void AnimationStream::TrimCache() {
+    const auto current = player_.CurrentFrame();
+    const std::size_t history = std::min<std::size_t>(2, capacity_ / 4);
+    std::erase_if(frames_, [&](const auto& item) {
+        if (pending_) {
+            return item.first != current && item.first != *pending_ &&
+                   (item.first + frameCount_ - current) % frameCount_ >= capacity_ - 1;
+        }
+        const auto ahead = (item.first + frameCount_ - current) % frameCount_;
+        return ahead >= capacity_ - history && frameCount_ - ahead > history;
+    });
+    RecountCache();
+}
+
+std::optional<std::size_t> AnimationStream::NextNeeded() const {
+    if (pending_) {
+        return frames_.contains(*pending_) ? std::nullopt : pending_;
+    }
+    const auto current = player_.CurrentFrame();
+    const auto ahead = player_.Playing() ? capacity_ - std::min<std::size_t>(2, capacity_ / 4) : 1u;
+    for (std::size_t i = 0; i < ahead; ++i) {
+        const auto index = (current + i) % frameCount_;
+        if (!frames_.contains(index)) {
+            return index;
+        }
+    }
+    return std::nullopt;
+}
+
+void AnimationStream::Worker() {
+    const core::CancellationToken cancel(&cancelled_);
+    try {
+        std::unique_lock lock(mutex_);
+        auto nextMemoryPoll = std::chrono::steady_clock::now() + kMemoryPoll;
+        while (!cancel.IsCancelled()) {
+            if (std::chrono::steady_clock::now() >= nextMemoryPoll) {
+                AdjustCapacity();
+                nextMemoryPoll = std::chrono::steady_clock::now() + kMemoryPoll;
+            }
+            const auto target = NextNeeded();
+            if (!target) {
+                wake_.wait_until(lock, nextMemoryPoll);
+                continue;
+            }
+            const auto seekGeneration = seekGeneration_.load(std::memory_order_relaxed);
+            lock.unlock();
+            Image image;
+            const auto status = Decode(*target, cancel, image, seekGeneration);
+            lock.lock();
+            if (cancel.IsCancelled()) {
+                return;
+            }
+            if (seekGeneration != seekGeneration_.load(std::memory_order_relaxed)) {
+                continue;
+            }
+            if (status != DecodeStatus::Ok) {
+                failure_ = status;
+                player_.Pause();
+                return;
+            }
+            frames_.insert_or_assign(*target, std::move(image));
+            TrimCache();
+        }
+    } catch (const std::bad_alloc&) {
+        std::lock_guard lock(mutex_);
+        failure_ = DecodeStatus::OutOfMemory;
+        player_.Pause();
+    } catch (...) {
+        std::lock_guard lock(mutex_);
+        failure_ = DecodeStatus::Failed;
+        player_.Pause();
+    }
+}
+
+DecodeStatus AnimationStream::Decode(std::size_t target, core::CancellationToken cancel, Image& image,
+                                     std::uint64_t seekGeneration) {
+    if (decodedIndex_ && *decodedIndex_ == target) {
+        image = canvas_;
+        return DecodeStatus::Ok;
+    }
+    const auto restart = source_->RestartAt(target);
+    if (!decodedIndex_ || target < *decodedIndex_ || restart > *decodedIndex_) {
+        decodedIndex_.reset();
+        canvas_.reset();
+        beforePrevious_ = {};
+        disposal_ = core::DisposalMethod::None;
+    }
+    const auto begin = decodedIndex_ ? *decodedIndex_ + 1 : restart;
+    for (std::size_t index = begin; index <= target; ++index) {
+        if (cancel.IsCancelled() || seekGeneration != seekGeneration_.load(std::memory_order_relaxed)) {
+            return DecodeStatus::Cancelled;
+        }
+        core::AnimationFrame frame;
+        float peak = 0.0f;
+        const auto status = source_->Read(index, cancel, frame, peak);
+        if (status != DecodeStatus::Ok) {
+            return status;
+        }
+        const auto composition = Compose(std::move(frame), peak, image);
+        if (composition != DecodeStatus::Ok) {
+            return composition;
+        }
+        decodedIndex_ = index;
+    }
+    return DecodeStatus::Ok;
+}
+
+DecodeStatus AnimationStream::Compose(core::AnimationFrame frame, float peak, Image& image) {
+    const auto width = frame.pixels.Width();
+    const auto height = frame.pixels.Height();
+    const bool fullReplace = width == source_->width && height == source_->height &&
+                             frame.blend == core::BlendMode::Replace &&
+                             frame.disposal != core::DisposalMethod::RestorePrevious;
+    auto next = std::make_shared<core::DecodedImage>();
+    if (fullReplace) {
+        next->frame = std::move(frame.pixels);
+        beforePrevious_ = {};
+    } else {
+        auto buffer = core::FrameBuffer::Allocate(source_->width, source_->height, frame.pixels.Format());
+        if (!buffer.Valid()) {
+            return DecodeStatus::OutOfMemory;
+        }
+        if (canvas_) {
+            CopyFrame(canvas_->frame, buffer);
+            core::DisposeAnimationArea(buffer, left_, top_, width_, height_, disposal_,
+                                       beforePrevious_.Valid() ? &beforePrevious_ : nullptr);
+            peak = std::max(peak, canvas_->contentPeakNits);
+        } else {
+            std::memset(buffer.Data(), 0, buffer.SizeBytes());
+        }
+        if (frame.disposal == core::DisposalMethod::RestorePrevious) {
+            if (!beforePrevious_.Valid()) {
+                beforePrevious_ = core::FrameBuffer::Allocate(source_->width, source_->height, frame.pixels.Format());
+                if (!beforePrevious_.Valid()) {
+                    return DecodeStatus::OutOfMemory;
+                }
+            }
+            CopyFrame(buffer, beforePrevious_);
+        }
+        core::DrawAnimationFrame(buffer, frame);
+        next->frame = std::move(buffer);
+    }
+    next->sourceWidth = source_->width;
+    next->sourceHeight = source_->height;
+    next->frameCount = static_cast<std::uint32_t>(frameCount_);
+    next->flags = core::kImageFlagAnimated | (source_->hasAlpha ? core::kImageFlagHasAlpha : 0u);
+    if (source_->hdr) {
+        next->flags |= core::kImageFlagHdr | core::kImageFlagHighBitDepth;
+        next->contentPeakNits = peak;
+    }
+    next->formatName = source_->formatName;
+    canvas_ = next;
+    image = std::move(next);
+    left_ = frame.left;
+    top_ = frame.top;
+    width_ = width;
+    height_ = height;
+    disposal_ = frame.disposal;
+    return DecodeStatus::Ok;
+}
+
+}  // namespace yaiv::native

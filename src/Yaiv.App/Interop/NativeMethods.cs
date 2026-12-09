@@ -708,8 +708,14 @@ internal static unsafe partial class NativeMethods
     public static partial int ProbeSubImages(string utf8Path, NativeSubImage* items, int capacity, out int count, out int defaultIndex);
 
     // ---- animation (ABI v3) ----------------------------------------------
-    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_open", StringMarshalling = StringMarshalling.Utf8)]
-    public static partial int AnimOpen(string utf8Path, ulong maxRawBytes, int* cancelFlag, out nint anim);
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_open_buffered", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int AnimOpenBuffered(string path, int* cancelFlag, out nint anim);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_cancel_background")]
+    public static partial int AnimCancelBackground(nint anim);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_has_pending_frame")]
+    public static partial int AnimHasPendingFrame(nint anim);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_destroy")]
     public static partial void AnimDestroy(nint anim);

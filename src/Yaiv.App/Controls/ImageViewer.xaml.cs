@@ -1127,6 +1127,8 @@ public sealed partial class ImageViewer : UserControl
         {
             return;
         }
+        // Renderer setup may have queried the monitor before the panel was attached.
+        changed |= _display.HdrEnabled != info.HdrEnabled;
         _display = info;
         UpdateSdrCompositionClip();
         if (changed)

@@ -75,6 +75,8 @@ struct DecodeRequest {
     // Adobe RGB, ProPhoto, ...) come back as RGBA16F linear scRGB (not flagged
     // HDR) so colours outside sRGB survive as negative / >1 coordinates.
     bool allowHdrPromotion = true;
+    // Moving frames use a bounded luminance sample for tone mapping.
+    std::uint32_t hdrPeakSamples = 0;
     // Vector formats (SVG): rasterisation scale relative to the intrinsic size
     // (0 = 1.0). The result is still bounded by maxWidth / maxHeight.
     double vectorScale = 0.0;
