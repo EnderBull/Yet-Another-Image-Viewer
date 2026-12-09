@@ -11,7 +11,7 @@
     <RootNamespace>Yaiv.App</RootNamespace>
     <AssemblyName>Yaiv</AssemblyName>
     <Product>Yet Another Image Viewer</Product>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\app-icon.ico</ApplicationIcon>
     <Platforms>x64</Platforms>

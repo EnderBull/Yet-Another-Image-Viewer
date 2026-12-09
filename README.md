@@ -47,8 +47,8 @@
   - 相机 RAW 优先显示机内预览。没有内嵌预览时，先用半分辨率解码显示，停留或放大时可在后台切换到完整解码；
   - Photoshop `PSD / PSB` 直接读取文件中保存的合成图，支持原始像素、PackBits、ZIP 和带预测的 ZIP 压缩。缺少可用合成图时可显示文件内嵌的预览图；
   - 分层 TIFF 显示文件保存的最终合成图，普通多页 TIFF 显示第一张主图；
-  - 天文 `FITS` 与 `XISF` 支持 Auto-STF 自动拉伸、常见拜耳图案去马赛克和原亮度切换。预览先生成适合窗口大小的画面，放大时可切换到完整画面。
-- **缩略图图库、拷卡与批量重命名**：缩略图网格保留照片比例，支持按格式分组和合并同名 RAW＋JPG。目录树支持常用文件夹，拷卡时可查看后台进度和失败文件。SD 卡与 U 盘的缩略图仅缓存在内存中。
+  - 天文 `FITS`（含压缩 `.fits.fz`）与 `XISF` 支持 Auto-STF 自动拉伸、常见拜耳图案去马赛克和原亮度切换。预览先生成适合窗口大小的画面，放大时可切换到完整画面。
+- **缩略图图库、拷卡与批量重命名**：图库优先加载可见缩略图，退出图库时释放内存中的缩略图。网格保留照片比例，支持按格式分组和合并同名 RAW＋JPG。拷卡中断后，可在当前会话查看结果并重试未完成的文件。SD 卡与 U 盘的缩略图仅缓存在内存中。
 - **轻巧二级编辑与原片安全保护**：支持裁剪（含横竖构图一键翻转）、旋转/翻转/拉直、画笔/箭头/形状/文字（描边与底色精细调节）/马赛克/模糊、亮度/对比度/饱和度调整、批量调整图像大小与全链路 HDR 保存；RAW、PSD/PSB、FITS、多页/高位深 TIFF 等专业原片严格受保护，绝不静默覆盖。
 - **多窗口 / 单窗口自由切换**：支持默认独立多窗口或即时切换单窗口复用，安装时注册图片后缀至右键「打开方式」与 Windows「默认应用」候选。
 
@@ -75,19 +75,19 @@
 | **常规与高动态范围图像（16 个后缀）** | `.jpg` `.jpeg` `.jpe` `.jfif` `.png` `.apng` `.webp` `.bmp` `.dib` `.gif` `.tif` `.tiff` `.ico` `.jxr` `.wdp` `.hdp`（含 Ultra HDR / Gainmap JPEG） |
 | **OpenEXR 与 Radiance HDR（2 个后缀）** | `.exr` `.hdr` |
 | **JPEG 2000（4 个后缀）** | `.jp2` `.j2k` `.j2c` `.jpc` |
-| **相机 RAW（13 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.rwl` `.raf` `.pef` `.srw` `.3fr` `.iiq` |
+| **相机 RAW（13 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.rwl`（徕卡） `.raf` `.pef` `.srw` `.3fr` `.iiq` |
 | **矢量与现代编码（6 种）** | `.svg` `.jxl` `.avif` `.heic` `.heif` `.hif` |
 | **天文与设计原稿（7 个后缀）** | `.fit` `.fits` `.fts` `.fz`（含 `.fits.fz`） `.xisf` `.psd` `.psb` |
 
 OpenEXR 显示可识别的平面 RGB、RGBA 或灰度主画面。Radiance HDR 支持 RGBE 和 XYZE。XISF 支持单文件中的灰度与 RGB 图像，兼容 zlib、LZ4／LZ4HC 和 Zstandard 压缩。编辑这四种格式时可另存为。
 
-GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HDR APNG／AVIF 序列在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度。
+GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HDR APNG／AVIF 序列在 HDR 屏幕上保留高光，在普通屏幕上自动调整亮度。APNG 或 AVIF 动图超过播放内存上限时，保留首帧并说明原因。
 
 ---
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.2.0-x64.exe`。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.2.1-x64.exe`。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。
