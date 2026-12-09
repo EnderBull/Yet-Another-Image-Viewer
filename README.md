@@ -87,7 +87,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。HD
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.1.0-x64.exe`。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.2.0-x64.exe`。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。

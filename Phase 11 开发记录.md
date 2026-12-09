@@ -25,4 +25,8 @@ Windows 11 x64（26300.9974）完整编解码 Release 构建与 26/26 组 CTest 
 - 用同一星空图像生成的非压缩 291 MB XISF，预览和缩略图分别约 509、517 ms。同图的 242 MB zlib 压缩文件约 1034、979 ms。解码会随分辨率、压缩方式、像素布局和电脑性能变化，较大的压缩文件仍会等待。验证了 zlib 字节重排、LZ4／LZ4HC、Zstandard、交错大端布局，以及 PixInsight 生成的嵌入灰度样张。等价样张的线性缩略图输出一致。[PixInsight 样张来源](https://github.com/wrenby/xisf/blob/main/tests/files/test.xisf)
 - 验证 EXR 的条带、瓦片、显示窗口偏移和 ACES 色度样张，Radiance HDR 的 RGBE、XYZE、曝光、方向与旧式行压缩，JPEG 2000 的 JP2、原始码流、16 位灰度、透明与 ICC。核对 HDR 文件的 FP16 高光及普通缩略图回退。四类损坏文件均被拒绝，支持取消，原片受覆盖保护。[OpenEXR 官方样张](https://github.com/AcademySoftwareFoundation/openexr-images)
 - 打包目录内的程序在隔离配置下显示 EXR、HDR、JP2、XISF、FITS 和 JPG 图片。测试包为 `.cache/dist/Yaiv-Setup-1.1.0-phase11-test-x64.exe`（72.26 MB），SHA-256 为 `3BE83A662355C825AE0A47E923775A8F4F60F20FAAB7F6EC93D8A7404A444CB6`。
-- 实机安装、资源管理器重新关联、用户自己的大图切换和 HDR 观感待用户验证。本轮 EXR 范围为普通平面 RGB、RGBA 和灰度主图，XISF 范围为常见单文件灰度与 RGB。复杂图层、Deep EXR 和特殊 XISF 数据类型留在当前范围之外。
+- 本轮 EXR 范围为普通平面 RGB、RGBA 和灰度主图，XISF 范围为常见单文件灰度与 RGB。复杂图层、Deep EXR 和特殊 XISF 数据类型留在当前范围之外。
+
+## 2026-12-09 用户验收
+
+用户安装 Phase 11 测试包（源码 `541ed27`）后确认 OpenEXR、XISF、JPEG 2000 和 Radiance HDR 均能正常打开，FITS 预览明显加快。验收反馈覆盖安装、四种格式的开图和 FITS 预览体感。用户授权推送 GitHub 并发布 `v1.2.0`。
