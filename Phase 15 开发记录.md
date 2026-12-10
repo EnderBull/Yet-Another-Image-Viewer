@@ -84,3 +84,9 @@
 - Windows x64 Release 完成原生构建与 CTest 26/26，托管构建 0 警告、0 错误。Inno Setup 编译成功，压缩清单确认包含按内容区分文件名的独立组件 `Yaiv.JpegThumbnail-8c7e01f41b0033bb.dll`。展开安装配置后核对 JPEG 类型、四个后缀、对应 DLL 路径和卸载清理项。ARM64 机器继续使用 Windows 自带的缩略图组件。
 - 用实际打包的 DLL，在独立测试文件类型上通过 Windows Shell 验证普通 JPG、竖拍和 HDR 预览，并确认缓存可复取。超出快速解码输入大小上限的 JPG 样本通过 Windows 回退成功出图。临时注册已清除。覆盖安装和资源管理器首屏、滚动体验等待用户验收。
 - 本地测试包为 `.cache/dist/Yaiv-Setup-1.2.2-phase15-jpeg-test-x64.exe`，77,257,434 字节。SHA-256 为 `d5e44cded079d926a9219ede97830107e9c39fd083d2652006226df2ea1edbda`，同目录保存 `.exe.sha256`。打包、配置展开与 Shell 测试证据位于 `.cache/phase15/jpeg-install/`。
+
+## 2026-12-10 JPG 安装反馈与八类格式基线
+
+用户安装 `1.2.2-phase15-jpeg-test` 后，查看 JPG 首屏和滚动后补图时未发现问题。现场没有对照，主观上未感到明显提速。此前的定量结果来自同机隔离对照，保留原测速记录。用户授权把验收结果和现有提交推送到 GitHub，暂不发布。
+
+用户确认先做 RAW、WebP、FITS、XISF、PNG、TIFF、AVIF、HEIC 的现状测速，并指出 Windows 似乎能为 RAW 和 TIFF 生成缩略图。以本机 `main` 的 `c0c5aca` 为基线，使用临时测试副本请求真实缩略图并分别记录首次耗时和缓存复取。按后缀核对 RAW，区分 TIFF 样本类型。本轮先交基线结果。
