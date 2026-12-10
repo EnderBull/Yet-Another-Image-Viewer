@@ -272,11 +272,11 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
-            CancelLuminance();
             ++_openGeneration;
             _openingPreview?.TrySetResult(null);
             StopSingleInstanceHost();
             ReleaseHeldKey();
+            CancelLuminance();
             UnhookPump();
             StopAnimationPlayback();
             _dwellTimer.Stop();
@@ -1368,11 +1368,12 @@ public sealed partial class MainWindow : Window
         if (!repeat)
         {
             // Fresh press: exactly one image, immediately (a tap never plays).
+            _heldKey = key;
+            CancelLuminance();
             if (_playing)
             {
                 StopPlayback();
             }
-            _heldKey = key;
             _heldDirection = direction;
             _boundaryHintShown = false;
             Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false, fromHeldKey: true);
@@ -1413,10 +1414,15 @@ public sealed partial class MainWindow : Window
 
     private void ReleaseHeldKey()
     {
+        bool resumeStatistics = _heldKey != VirtualKey.None || _playing;
         _heldKey = VirtualKey.None;
         _arrowHeld = false;
         _holdTimer.Stop();
         StopPlayback();
+        if (resumeStatistics)
+        {
+            ResumeLuminance();
+        }
     }
 
     private static bool IsKeyDown(VirtualKey key) =>
@@ -3348,6 +3354,24 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private NativeImage? RetainInfoFrame()
+    {
+        NativeImage? image = _infoImageSequence == _shownSequence ? _infoImage?.Retain() : null;
+        if (image is null && _cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
+        {
+            if (!ImageIsAstronomical && Viewer.HasFullResolution &&
+                _cache.TryGet(_currentIndex, QualityTier.Full, out NativeImage? full) == NativeStatus.Ok)
+            {
+                image = full;
+            }
+            else if (_cache.TryGet(_currentIndex, QualityTier.Preview, out NativeImage? cached) == NativeStatus.Ok)
+            {
+                image = cached;
+            }
+        }
+        return image ?? Viewer.RetainBaseImage();
+    }
+
     private async void RefreshInfoDrawer()
     {
         if (_info is null || !_infoOpen)
@@ -3364,26 +3388,12 @@ public sealed partial class MainWindow : Window
             _info.ShowEmpty("尚未打开图片");
             return;
         }
-        if (_playing)
+        if (_playing || targetSequence != _sequence)
         {
-            return;  // updated when the held key is released
+            return;  // wait for playback to stop or for the requested frame to arrive
         }
 
-        // Histogram source: the retained frame of this picture, else the cached preview.
-        NativeImage? image = _infoImageSequence == _shownSequence ? _infoImage?.Retain() : null;
-        if (image is null && _cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
-        {
-            if (!ImageIsAstronomical && Viewer.HasFullResolution &&
-                _cache.TryGet(_currentIndex, QualityTier.Full, out NativeImage? full) == NativeStatus.Ok)
-            {
-                image = full;
-            }
-            else if (_cache.TryGet(_currentIndex, QualityTier.Preview, out NativeImage? cached) == NativeStatus.Ok)
-            {
-                image = cached;
-            }
-        }
-        image ??= Viewer.RetainBaseImage();
+        NativeImage? image = RetainInfoFrame();
         NativeImageInfo info = image?.Info ?? default;
         string format = FormatText.Text ?? string.Empty;
         ImageMetadataInfo? known = string.Equals(_shownMetadataPath, path, StringComparison.OrdinalIgnoreCase) ? _shownMetadata : null;
