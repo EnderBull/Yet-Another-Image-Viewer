@@ -3,6 +3,8 @@
 
 #include "yaiv/core/image_decoder.h"
 
+namespace yaiv::core { class IByteSource; }
+
 namespace yaiv::native::codecs {
 
 class RadianceDecoder final : public core::IImageDecoder {
@@ -36,5 +38,7 @@ public:
     int Priority() const noexcept override { return 20; }
     core::DecodeResult Decode(std::string_view path, const core::DecodeRequest& request) override;
 };
+
+core::DecodeResult DecodeXisfThumbnail(core::IByteSource& source, const core::DecodeRequest& request);
 
 }  // namespace yaiv::native::codecs

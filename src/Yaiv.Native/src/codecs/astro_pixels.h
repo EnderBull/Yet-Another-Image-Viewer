@@ -19,6 +19,13 @@ inline std::uint32_t AstroPreviewFactor(std::uint32_t width, std::uint32_t heigh
     return std::max(1u, std::min(width / w, height / h));
 }
 
+// Shell thumbnails only: keep a grid several times denser than the final
+// bitmap so normal binning can still preserve small features and suppress noise.
+inline std::uint32_t AstroThumbnailStep(std::uint32_t width, std::uint32_t height,
+                                        const core::DecodeRequest& request) {
+    return std::max(1u, AstroPreviewFactor(width, height, request) / 4);
+}
+
 // Convert directly to the working size, keeping the original range for STF/linear
 // display. Accumulate each box in the same row order as core::BinPlanes.
 template <class ReadSample, class PrepareRow>

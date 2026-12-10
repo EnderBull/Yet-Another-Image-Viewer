@@ -216,6 +216,30 @@ if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2)
         target_compile_definitions(Yaiv.JpegThumbnail PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
     endif()
     set_target_properties(Yaiv.JpegThumbnail PROPERTIES PREFIX "")
+
+    if(TARGET CFITSIO::cfitsio AND TARGET pugixml::pugixml AND TARGET lz4::lz4 AND
+       TARGET libdeflate::libdeflate_static AND TARGET zstd::libzstd)
+        add_library(Yaiv.AstroRawThumbnail SHARED
+            src/shell/astro_raw_thumbnail_provider.cpp
+            src/shell/jpeg_thumbnail_provider.def
+            src/codecs/fits_decoder.cpp
+            src/codecs/xisf_decoder.cpp
+            src/codecs/jpeg_decoder.cpp
+            src/codecs/codec_common.cpp
+            src/color/icc_transform.cpp
+        )
+        target_include_directories(Yaiv.AstroRawThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+        target_compile_definitions(Yaiv.AstroRawThumbnail PRIVATE YAIV_SHELL_ASTRO=1 YAIV_HAVE_CFITSIO=1
+            YAIV_HAVE_XISF=1 YAIV_HAVE_TURBOJPEG=1 YAIV_HAVE_LCMS2=1)
+        target_link_libraries(Yaiv.AstroRawThumbnail PRIVATE Yaiv::Core CFITSIO::cfitsio pugixml::pugixml
+            lz4::lz4 libdeflate::libdeflate_static zstd::libzstd libjpeg-turbo::turbojpeg-static
+            lcms2::lcms2 crypt32 ole32 gdi32 uuid)
+        if(YAIV_LCMS2_FASTFLOAT_LIB)
+            target_link_libraries(Yaiv.AstroRawThumbnail PRIVATE "${YAIV_LCMS2_FASTFLOAT_LIB}")
+            target_compile_definitions(Yaiv.AstroRawThumbnail PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
+        endif()
+        set_target_properties(Yaiv.AstroRawThumbnail PROPERTIES PREFIX "")
+    endif()
 endif()
 
 # libjxl ships pkg-config files rather than CMake config targets in vcpkg.
@@ -266,6 +290,9 @@ if(YAIV_REQUIRE_RELEASE_CODECS)
     endif()
     if(NOT YAIV_LCMS2_FASTFLOAT_LIB)
         list(APPEND _yaiv_missing "lcms2 fastfloat")
+    endif()
+    if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail)
+        list(APPEND _yaiv_missing "Explorer thumbnail providers")
     endif()
     if(_yaiv_missing)
         string(JOIN ", " _yaiv_missing_list ${_yaiv_missing})

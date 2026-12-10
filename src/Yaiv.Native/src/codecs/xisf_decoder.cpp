@@ -21,14 +21,13 @@
 #include <charconv>
 #include <climits>
 #include <cstring>
-#include <fstream>
 #include <memory>
 #include <span>
 #include <type_traits>
 
 #include "codecs/astro_pixels.h"
 #include "codecs/codec_common.h"
-#include "yaiv/core/utf8.h"
+#include "yaiv/core/raw_preview_extractor.h"
 
 namespace yaiv::native::codecs {
 namespace {
@@ -92,21 +91,18 @@ bool Decompress(Compression codec, libdeflate_decompressor* deflate, std::span<c
     return false;
 }
 
-DecodeStatus ReadAttachment(std::ifstream& file, std::uint64_t offset, std::span<std::uint8_t> bytes,
+DecodeStatus ReadAttachment(core::IByteSource& file, std::uint64_t offset, std::span<std::uint8_t> bytes,
                             core::CancellationToken cancel) {
-    file.clear();
-    if (!file.seekg(static_cast<std::streamoff>(offset))) {
-        return DecodeStatus::Corrupt;
-    }
     while (!bytes.empty()) {
         if (cancel.IsCancelled()) {
             return DecodeStatus::Cancelled;
         }
         const auto n = std::min<std::size_t>(bytes.size(), 16u << 20);
-        if (!file.read(reinterpret_cast<char*>(bytes.data()), static_cast<std::streamsize>(n))) {
+        if (!file.Read(offset, bytes.data(), n)) {
             return DecodeStatus::Corrupt;
         }
         bytes = bytes.subspan(n);
+        offset += n;
     }
     return DecodeStatus::Ok;
 }
@@ -121,7 +117,7 @@ float ScaleSample(T sample) noexcept {
 }
 
 template <class T>
-DecodeStatus ReadPlanarAttachment(std::ifstream& file, std::uint64_t offset, core::FitsPlanes& planes,
+DecodeStatus ReadPlanarAttachment(core::IByteSource& file, std::uint64_t offset, core::FitsPlanes& planes,
                                   std::uint32_t factor, core::FitsRenderOptions& options) {
     const auto count = planes.PlaneSize() * planes.channels;
     const std::size_t rowBytes = static_cast<std::size_t>(planes.width) * sizeof(T);
@@ -131,16 +127,11 @@ DecodeStatus ReadPlanarAttachment(std::ifstream& file, std::uint64_t offset, cor
     std::size_t first = 0;
     std::size_t last = 0;
     DecodeStatus status = DecodeStatus::Ok;
-    file.clear();
-    if (!file.seekg(static_cast<std::streamoff>(offset))) {
-        return DecodeStatus::Corrupt;
-    }
     const auto prepare = [&](std::size_t row, std::uint32_t width) {
         if (row + width > last) {
             first = row;
             last = std::min(first + capacity, count);
-            const auto n = static_cast<std::streamsize>((last - first) * sizeof(T));
-            if (!file.read(reinterpret_cast<char*>(band.get()), n)) {
+            if (!file.Read(offset + first * sizeof(T), band.get(), (last - first) * sizeof(T))) {
                 status = DecodeStatus::Corrupt;
             }
         }
@@ -156,21 +147,56 @@ DecodeStatus ReadPlanarAttachment(std::ifstream& file, std::uint64_t offset, cor
     return DecodeStatus::Ok;
 }
 
+template <class ReadRow, class ReadSample>
+DecodeStatus ReadThumbnailGrid(core::FitsPlanes& planes, std::uint32_t step, core::CancellationToken cancel,
+                               ReadRow readRow, ReadSample sample) {
+    const auto width = planes.width;
+    const auto height = planes.height;
+    const auto plane = planes.PlaneSize();
+    planes.width = width / step;
+    planes.height = height / step;
+    planes.data.resize(planes.PlaneSize() * planes.channels);
+    auto* output = planes.data.data();
+    for (std::uint32_t c = 0; c < planes.channels; ++c) {
+        for (std::uint32_t y = 0; y < planes.height; ++y) {
+            if (cancel.IsCancelled()) {
+                return DecodeStatus::Cancelled;
+            }
+            const auto row = c * plane + static_cast<std::size_t>(y * step + step / 2) * width;
+            if (!readRow(row)) {
+                return DecodeStatus::Corrupt;
+            }
+            for (std::uint32_t x = 0; x < planes.width; ++x) {
+                *output++ = sample(row, x * step + step / 2);
+            }
+        }
+    }
+    return DecodeStatus::Ok;
+}
+
 template <class T>
-bool ConvertSamples(const std::uint8_t* data, bool shuffled, bool bigEndian, bool interleaved, core::FitsPlanes& planes,
-                    std::uint32_t factor, core::FitsRenderOptions& options) {
+DecodeStatus ConvertSamples(const std::uint8_t* data, bool shuffled, bool bigEndian, bool interleaved,
+                            core::FitsPlanes& planes, std::uint32_t factor, std::uint32_t step,
+                            core::FitsRenderOptions& options) {
     const std::size_t plane = planes.PlaneSize();
     const std::size_t count = plane * planes.channels;
     const auto channels = planes.channels;
+    const auto convert = [&](auto sample) {
+        if (step > 1) {
+            return ReadThumbnailGrid(planes, step, options.cancel, [](std::size_t) { return true; },
+                                     [&](std::size_t row, std::uint32_t x) { return sample(row + x); });
+        }
+        return ReadAstroPixels(planes, factor, options, sample) ? DecodeStatus::Ok : DecodeStatus::Cancelled;
+    };
     if (!bigEndian && !shuffled && !interleaved) {
-        return ReadAstroPixels(planes, factor, options, [data](std::size_t index) {
+        return convert([data](std::size_t index) {
             T value;
             std::memcpy(&value, data + index * sizeof(T), sizeof(T));
             return ScaleSample(value);
         });
     }
     if (shuffled && !bigEndian && !interleaved) {
-        return ReadAstroPixels(planes, factor, options, [data, count](std::size_t index) {
+        return convert([data, count](std::size_t index) {
             std::array<std::uint8_t, sizeof(T)> word;
             for (std::size_t byte = 0; byte < sizeof(T); ++byte) {
                 word[byte] = data[byte * count + index];
@@ -178,7 +204,7 @@ bool ConvertSamples(const std::uint8_t* data, bool shuffled, bool bigEndian, boo
             return ScaleSample(std::bit_cast<T>(word));
         });
     }
-    return ReadAstroPixels(planes, factor, options, [&](std::size_t index) {
+    return convert([&](std::size_t index) {
         if (interleaved) {
             index = (index % plane) * channels + index / plane;
         }
@@ -191,8 +217,9 @@ bool ConvertSamples(const std::uint8_t* data, bool shuffled, bool bigEndian, boo
     });
 }
 
-DecodeResult DecodeImage(std::ifstream& file, std::uint64_t headerEnd, std::uint64_t fileSize, pugi::xml_node node,
-                         const core::DecodeRequest& request) {
+DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi::xml_node node,
+                         const core::DecodeRequest& request, bool shellThumbnail) {
+    const auto fileSize = file.Size();
     std::string_view geometry = node.attribute("geometry").as_string();
     const auto w = Unsigned(Next(geometry, ':'));
     const auto h = Unsigned(Next(geometry, ':'));
@@ -213,6 +240,9 @@ DecodeResult DecodeImage(std::ifstream& file, std::uint64_t headerEnd, std::uint
         return Fail(DecodeStatus::Unsupported, "XISF: unsupported sample format");
     }
     const std::size_t uncompressed = w * h * channels * sampleSize;
+    if (shellThumbnail && uncompressed > (512ull << 20)) {
+        return Fail(DecodeStatus::OutOfMemory, "XISF: thumbnail pixel block too large");
+    }
     std::string_view location = node.attribute("location").as_string();
     const auto kind = Next(location, ':');
     const bool attached = kind == "attachment";
@@ -297,6 +327,9 @@ DecodeResult DecodeImage(std::ifstream& file, std::uint64_t headerEnd, std::uint
             if (!in || !out || in > length - consumed || out > uncompressed - produced) {
                 return Fail(DecodeStatus::Corrupt, "XISF: invalid compression subblock");
             }
+            if (shellThumbnail && in > (768ull << 20) - uncompressed) {
+                return Fail(DecodeStatus::OutOfMemory, "XISF: thumbnail compression subblock too large");
+            }
             auto block = std::make_unique_for_overwrite<std::uint8_t[]>(in);
             const auto status = read(consumed, {block.get(), in});
             if (status != DecodeStatus::Ok) {
@@ -324,14 +357,24 @@ DecodeResult DecodeImage(std::ifstream& file, std::uint64_t headerEnd, std::uint
     if (channels == 1 && cfa.attribute("width").as_uint() == 2 && cfa.attribute("height").as_uint() == 2) {
         options.bayer = core::ParseBayerPattern(cfa.attribute("pattern").as_string());
     }
-    options.fastPreview = request.quality == core::QualityTier::Preview && options.bayer != core::BayerPattern::None;
+    options.fastPreview = request.quality == core::QualityTier::Preview &&
+        (shellThumbnail || options.bayer != core::BayerPattern::None);
+    const auto step = shellThumbnail && options.bayer == core::BayerPattern::None ?
+        AstroThumbnailStep(planes.width, planes.height, request) : 1u;
     const auto factor = options.bayer == core::BayerPattern::None ? AstroPreviewFactor(planes.width, planes.height, request) : 1;
     const auto convert = [&]<class T>() {
         if (streamPlanar) {
+            if (step > 1) {
+                auto row = std::make_unique_for_overwrite<T[]>(planes.width);
+                const auto rowBytes = static_cast<std::size_t>(planes.width) * sizeof(T);
+                return ReadThumbnailGrid(planes, step, options.cancel, [&](std::size_t i) {
+                    return file.Read(offset + i * sizeof(T), row.get(), rowBytes);
+                }, [&](std::size_t, std::uint32_t x) { return ScaleSample(row[x]); });
+            }
             return ReadPlanarAttachment<T>(file, offset, planes, factor, options);
         }
         return ConvertSamples<T>(pixels.get(), shuffled, order == "big", storage == "Normal" && channels > 1,
-                                 planes, factor, options) ? DecodeStatus::Ok : DecodeStatus::Cancelled;
+                                 planes, factor, step, options);
     };
     const auto converted = format == "UInt8" ? convert.operator()<std::uint8_t>() :
         format == "UInt16" ? convert.operator()<std::uint16_t>() :
@@ -365,16 +408,9 @@ DecodeResult DecodeImage(std::ifstream& file, std::uint64_t headerEnd, std::uint
     return {DecodeStatus::Ok, std::move(image), {}};
 }
 
-}  // namespace
-
-DecodeResult XisfDecoder::Decode(std::string_view path, const core::DecodeRequest& request) {
-    std::ifstream file(core::PathFromUtf8(path), std::ios::binary | std::ios::ate);
-    if (!file) {
-        return Fail(DecodeStatus::NotFound, "XISF: cannot open file");
-    }
-    const auto end = file.tellg();
+DecodeResult DecodeSource(core::IByteSource& file, const core::DecodeRequest& request, bool shellThumbnail) {
     std::array<char, 16> signature{};
-    if (end < static_cast<std::streamoff>(signature.size()) || !file.seekg(0).read(signature.data(), signature.size()) ||
+    if (file.Size() < signature.size() || !file.Read(0, signature.data(), signature.size()) ||
         std::string_view(signature.data(), 8) != "XISF0100") {
         return Fail(DecodeStatus::Unsupported, "not a monolithic XISF file");
     }
@@ -382,24 +418,38 @@ DecodeResult XisfDecoder::Decode(std::string_view path, const core::DecodeReques
     std::uint32_t headerSize;
     std::memcpy(&headerSize, signature.data() + 8, sizeof(headerSize));
     const std::size_t headerEnd = signature.size() + static_cast<std::size_t>(headerSize);
-    if (!headerSize || headerSize > kMaxHeaderBytes || headerEnd > static_cast<std::uint64_t>(end)) {
+    if (!headerSize || headerSize > kMaxHeaderBytes || headerEnd > file.Size()) {
         return Fail(DecodeStatus::Corrupt, "XISF: invalid XML header length");
     }
     std::string header(headerSize, '\0');
     pugi::xml_document doc;
-    if (!file.read(header.data(), headerSize) ||
+    if (!file.Read(signature.size(), header.data(), headerSize) ||
         !doc.load_buffer_inplace(header.data(), header.size(), pugi::parse_default, pugi::encoding_utf8) ||
         std::string_view(doc.document_element().name()) != "xisf") {
         return Fail(DecodeStatus::Corrupt, "XISF: invalid XML header");
     }
     auto result = Fail(DecodeStatus::Unsupported, "XISF: no supported main image");
     for (const auto& node : doc.document_element().children("Image")) {
-        result = DecodeImage(file, headerEnd, static_cast<std::uint64_t>(end), node, request);
+        result = DecodeImage(file, headerEnd, node, request, shellThumbnail);
         if (result.status != DecodeStatus::Unsupported && result.status != DecodeStatus::Corrupt) {
             break;
         }
     }
     return result;
+}
+
+}  // namespace
+
+DecodeResult XisfDecoder::Decode(std::string_view path, const core::DecodeRequest& request) {
+    core::FileByteSource file(path);
+    if (!file.IsOpen()) {
+        return Fail(DecodeStatus::NotFound, "XISF: cannot open file");
+    }
+    return DecodeSource(file, request, false);
+}
+
+DecodeResult DecodeXisfThumbnail(core::IByteSource& source, const core::DecodeRequest& request) {
+    return DecodeSource(source, request, true);
 }
 
 }  // namespace yaiv::native::codecs

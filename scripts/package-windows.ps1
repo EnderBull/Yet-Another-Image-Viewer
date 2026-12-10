@@ -16,7 +16,6 @@ $cacheRoot = Join-Path $repoRoot '.cache'
 $appProject = Join-Path $repoRoot 'src\Yaiv.App\Yaiv.App.csproj'
 $nativeBin = Join-Path $cacheRoot 'windows-build\Release\bin'
 $nativeDll = Join-Path $nativeBin 'Yaiv.Native.dll'
-$jpegThumbnailDll = Join-Path $nativeBin 'Yaiv.JpegThumbnail.dll'
 if (-not $Version) {
     [xml]$project = Get-Content -LiteralPath $appProject -Raw
     $Version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
@@ -52,6 +51,21 @@ function Get-VerifiedNativeHash([string]$Path) {
         throw "'$Path' changed after the full-codec build. Rebuild it with -RequireReleaseCodecs."
     }
     return $hash
+}
+
+function Stage-ThumbnailDll([string]$Name, [string]$Destination) {
+    $dll = Join-Path $nativeBin "$Name.dll"
+    $hash = Get-VerifiedNativeHash $dll
+    $source = Join-Path $Destination "$Name.dll"
+    Copy-Item -LiteralPath $dll -Destination $source
+    # Check the staged snapshot in case a rebuild overlapped the copy.
+    if ((Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash -ne $hash) {
+        throw "'$dll' changed during staging."
+    }
+    return [PSCustomObject]@{
+        Source = $source
+        FileName = "$Name-$($hash.Substring(0,16).ToLowerInvariant()).dll"
+    }
 }
 
 function Get-InnoCompiler {
@@ -176,14 +190,8 @@ try {
         return
     }
 
-    # Hash the verified snapshot as well, in case a rebuild overlaps staging.
-    $jpegThumbnailHash = Get-VerifiedNativeHash $jpegThumbnailDll
-    $jpegThumbnailSource = Join-Path $packageDir 'Yaiv.JpegThumbnail.dll'
-    Copy-Item -LiteralPath $jpegThumbnailDll -Destination $jpegThumbnailSource
-    if ((Get-FileHash -LiteralPath $jpegThumbnailSource -Algorithm SHA256).Hash -ne $jpegThumbnailHash) {
-        throw 'The JPEG thumbnail DLL changed during staging.'
-    }
-    $jpegThumbnailFileName = "Yaiv.JpegThumbnail-$($jpegThumbnailHash.Substring(0,16).ToLowerInvariant()).dll"
+    $jpegThumbnail = Stage-ThumbnailDll 'Yaiv.JpegThumbnail' $packageDir
+    $astroRawThumbnail = Stage-ThumbnailDll 'Yaiv.AstroRawThumbnail' $packageDir
     $iscc = Get-InnoCompiler
     $runtimeInstaller = Get-DotNetRuntimeInstaller $DotNetRuntimeInstaller $tempDir
     $baseName = "Yaiv-Setup-$Version-x64"
@@ -193,7 +201,8 @@ try {
     Write-Host "Compiling the installer with $iscc..."
     Invoke-Checked $iscc @("/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
         "/DOutputBaseFilename=$baseName", "/DDotNetRuntimeInstaller=$runtimeInstaller",
-        "/DJpegThumbnailSource=$jpegThumbnailSource", "/DJpegThumbnailFileName=$jpegThumbnailFileName", $innoScript)
+        "/DJpegThumbnailSource=$($jpegThumbnail.Source)", "/DJpegThumbnailFileName=$($jpegThumbnail.FileName)",
+        "/DAstroRawThumbnailSource=$($astroRawThumbnail.Source)", "/DAstroRawThumbnailFileName=$($astroRawThumbnail.FileName)", $innoScript)
 
     $compiled = Get-Item -LiteralPath (Join-Path $buildOutput "$baseName.exe")
     if ($compiled.Length -le 0) {

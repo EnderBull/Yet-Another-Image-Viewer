@@ -4,6 +4,13 @@
 #if defined(YAIV_HAVE_CFITSIO)
 
 #include <fitsio.h>
+#if defined(YAIV_SHELL_ASTRO)
+extern "C" {
+#include <fitsio2.h>
+}
+#include <atomic>
+#include "yaiv/core/raw_preview_extractor.h"
+#endif
 
 #include <algorithm>
 #include <bit>
@@ -82,45 +89,21 @@ float ReadBigEndianFloat(const std::uint8_t* data) {
     return std::bit_cast<float>(word);
 }
 
-// Reads the first usable image HDU. Runs under the cfitsio lock if needed.
-DecodeStatus ReadFits(const std::string& path, std::ifstream& input, std::uint64_t fileSize,
-                      core::FitsPlanes& planes, FitsKeywords& keys, const core::DecodeRequest& request,
-                      core::FitsRenderOptions& options, std::string& message) {
-    fitsfile* f = nullptr;
-    int status = 0;
-    void* memory = nullptr;  // kept alive through ffclos for paths the disk driver cannot open
-    std::size_t memorySize = static_cast<std::size_t>(fileSize);
-    std::unique_ptr<std::uint8_t[]> memoryOwner;
-    if (ffdkopn(&f, path.c_str(), READONLY, &status) != 0 || f == nullptr) {
-        input.clear();
-        input.seekg(0);
-        memoryOwner = std::make_unique_for_overwrite<std::uint8_t[]>(memorySize);
-        memory = memoryOwner.get();
-        for (std::size_t offset = 0; offset < memorySize;) {
-            if (request.cancel.IsCancelled()) {
-                return DecodeStatus::Cancelled;
-            }
-            const auto n = std::min<std::size_t>(memorySize - offset, 16u << 20);
-            if (!input.read(reinterpret_cast<char*>(memoryOwner.get() + offset), static_cast<std::streamsize>(n))) {
-                message = "FITS: cannot read file";
-                return DecodeStatus::Corrupt;
-            }
-            offset += n;
-        }
-        status = 0;
-        if (ffomem(&f, "yaiv.fits", READONLY, &memory, &memorySize, 0, nullptr, &status) != 0 || f == nullptr) {
-            message = "cfitsio: cannot open FITS data";
-            return DecodeStatus::Unsupported;
+struct FitsHandle {
+    fitsfile* file = nullptr;
+    ~FitsHandle() {
+        if (file) {
+            int status = 0;
+            ffclos(file, &status);
         }
     }
-    struct Closer {
-        fitsfile* f;
-        ~Closer() {
-            int s = 0;
-            ffclos(f, &s);
-        }
-    } closer{f};
+};
 
+// Reads the first usable image HDU. Runs under the CFITSIO lock if needed.
+DecodeStatus ReadFits(fitsfile* f, std::uint64_t fileSize, core::FitsPlanes& planes, FitsKeywords& keys,
+                      const core::DecodeRequest& request, core::FitsRenderOptions& options, std::string& message,
+                      bool shellThumbnail) {
+    int status = 0;
     int hdus = 0;
     ffthdu(f, &hdus, &status);
     long naxes[3] = {0, 0, 0};
@@ -164,7 +147,8 @@ DecodeStatus ReadFits(const std::string& path, std::ifstream& input, std::uint64
     keys.height = planes.height = static_cast<std::uint32_t>(naxes[1]);
     planes.channels = naxis >= 3 && naxes[2] >= 3 ? 3u : 1u;
     const std::uint64_t pixels = static_cast<std::uint64_t>(planes.width) * planes.height;
-    if (pixels > kMaxFitsSamples / planes.channels) {
+    const auto maxSamples = shellThumbnail ? (128ull << 20) : kMaxFitsSamples;
+    if (pixels > maxSamples / planes.channels) {
         message = "FITS: image too large";
         return DecodeStatus::OutOfMemory;
     }
@@ -175,6 +159,32 @@ DecodeStatus ReadFits(const std::string& path, std::ifstream& input, std::uint64
     keys.yOffset = ReadLong(f, "YBAYROFF");
     const auto factor = AstroPreviewFactor(planes.width, planes.height, request);
     const bool cfa = planes.channels == 1 && core::ParseBayerPattern(keys.bayer) != core::BayerPattern::None;
+    // CFITSIO's subset reader accepts up to nine axes. Leave higher-dimensional
+    // images and mosaics on the existing full-plane path.
+    const auto step = shellThumbnail && !cfa && naxis <= 9 ? AstroThumbnailStep(planes.width, planes.height, request) : 1u;
+    if (step > 1) {
+        // One strided subset for all planes lets CFITSIO skip untouched tiles
+        // in tiled images and decode each touched tile at most once.
+        planes.width /= step;
+        planes.height /= step;
+        planes.data.resize(planes.PlaneSize() * planes.channels);
+        std::vector<long> first(naxis, 1), last(naxis, 1), increment(naxis, 1);
+        first[0] = first[1] = 1 + static_cast<long>(step / 2);
+        last[0] = first[0] + static_cast<long>((planes.width - 1) * step);
+        last[1] = first[1] + static_cast<long>((planes.height - 1) * step);
+        increment[0] = increment[1] = static_cast<long>(step);
+        if (naxis >= 3) {
+            last[2] = planes.channels;
+        }
+        float nul = std::numeric_limits<float>::quiet_NaN();
+        int anyNull = 0;
+        if (ffgsv(f, TFLOAT, first.data(), last.data(), increment.data(), &nul, planes.data.data(),
+                  &anyNull, &status) != 0) {
+            message = "cfitsio: cannot read thumbnail pixels (status " + std::to_string(status) + ")";
+            return DecodeStatus::Corrupt;
+        }
+        return DecodeStatus::Ok;
+    }
     int blankStatus = 0;
     char blankCard[FLEN_CARD];
     if (keys.bitpix == 16) {
@@ -232,34 +242,8 @@ DecodeStatus ReadFits(const std::string& path, std::ifstream& input, std::uint64
     return DecodeStatus::Ok;
 }
 
-}  // namespace
-
-std::vector<std::string> FitsDecoder::Extensions() const {
-    return core::ExtensionFilter::FitsDefaults().Extensions();
-}
-
-DecodeResult FitsDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
-    if (request.cancel.IsCancelled()) {
-        return Fail(DecodeStatus::Cancelled, "cancelled");
-    }
-    std::ifstream input(core::PathFromUtf8(utf8Path), std::ios::binary | std::ios::ate);
-    if (!input) {
-        return Fail(DecodeStatus::NotFound, "FITS: cannot open file");
-    }
-    const auto length = static_cast<std::streamoff>(input.tellg());
-    if (length <= 0) {
-        return Fail(DecodeStatus::Corrupt, "FITS: empty file");
-    }
-    if (static_cast<std::uint64_t>(length) > kMaxCodecFileBytes) {
-        return Fail(DecodeStatus::OutOfMemory, "FITS: file too large");
-    }
-    std::array<std::uint8_t, 80> card{};
-    if (length < static_cast<std::streamoff>(card.size()) ||
-        !input.seekg(0).read(reinterpret_cast<char*>(card.data()), card.size()) ||
-        core::SniffImageContainer(card.data(), card.size()) != core::ImageContainer::Fits) {
-        return Fail(DecodeStatus::Unsupported, "not a FITS file");
-    }
-    const std::string path(utf8Path);
+template <class OpenAndRead>
+DecodeResult DecodeFits(const core::DecodeRequest& request, OpenAndRead read) {
     core::FitsPlanes planes;
     core::FitsRenderOptions o;
     o.cancel = request.cancel;
@@ -267,10 +251,10 @@ DecodeResult FitsDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     std::string message;
     DecodeStatus rs;
     if (fits_is_reentrant() != 0) {
-        rs = ReadFits(path, input, static_cast<std::uint64_t>(length), planes, keys, request, o, message);
+        rs = read(planes, keys, o, message);
     } else {
         std::lock_guard lock(CfitsioMutex());
-        rs = ReadFits(path, input, static_cast<std::uint64_t>(length), planes, keys, request, o, message);
+        rs = read(planes, keys, o, message);
     }
     if (rs != DecodeStatus::Ok) {
         return Fail(rs, message);
@@ -323,6 +307,139 @@ DecodeResult FitsDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     r.image = std::move(image);
     return r;
 }
+
+#if defined(YAIV_SHELL_ASTRO)
+struct FitsStream {
+    core::IByteSource& source;
+    std::uint64_t offset = 0;
+};
+
+// CFITSIO calls the driver synchronously on the opening thread. The reader
+// outlives the FITS handle, and open names are unique across concurrent calls.
+thread_local FitsStream* currentFitsStream = nullptr;
+char fitsStreamPrefix[] = "yaivstream://";
+
+int RegisterFitsStreamDriver() {
+    const int status = fits_init_cfitsio();
+    if (status != 0) {
+        return status;
+    }
+    return fits_register_driver(fitsStreamPrefix, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr,
+        [](char*, int mode, int* handle) {
+            if (mode != READONLY || !currentFitsStream) {
+                return FILE_NOT_OPENED;
+            }
+            *handle = 0;
+            return 0;
+        }, nullptr, nullptr, [](int) { return 0; }, nullptr,
+        [](int, LONGLONG* size) {
+            *size = static_cast<LONGLONG>(currentFitsStream->source.Size());
+            return 0;
+        }, nullptr,
+        [](int, LONGLONG offset) {
+            if (offset < 0) {
+                return READ_ERROR;
+            }
+            currentFitsStream->offset = static_cast<std::uint64_t>(offset);
+            return 0;
+        },
+        [](int, void* buffer, long length) {
+            auto& stream = *currentFitsStream;
+            if (length < 0 || !stream.source.Read(stream.offset, buffer, static_cast<std::size_t>(length))) {
+                return READ_ERROR;
+            }
+            stream.offset += length;
+            return 0;
+        }, nullptr);
+}
+#endif
+
+}  // namespace
+
+std::vector<std::string> FitsDecoder::Extensions() const {
+    return core::ExtensionFilter::FitsDefaults().Extensions();
+}
+
+DecodeResult FitsDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
+    if (request.cancel.IsCancelled()) {
+        return Fail(DecodeStatus::Cancelled, "cancelled");
+    }
+    std::ifstream input(core::PathFromUtf8(utf8Path), std::ios::binary | std::ios::ate);
+    if (!input) {
+        return Fail(DecodeStatus::NotFound, "FITS: cannot open file");
+    }
+    const auto length = static_cast<std::streamoff>(input.tellg());
+    if (length <= 0 || static_cast<std::uint64_t>(length) > kMaxCodecFileBytes) {
+        return Fail(length <= 0 ? DecodeStatus::Corrupt : DecodeStatus::OutOfMemory, "FITS: invalid file size");
+    }
+    std::array<std::uint8_t, 80> card{};
+    if (length < static_cast<std::streamoff>(card.size()) ||
+        !input.seekg(0).read(reinterpret_cast<char*>(card.data()), card.size()) ||
+        core::SniffImageContainer(card.data(), card.size()) != core::ImageContainer::Fits) {
+        return Fail(DecodeStatus::Unsupported, "not a FITS file");
+    }
+    const std::string path(utf8Path);
+    return DecodeFits(request, [&](auto& planes, auto& keys, auto& options, auto& message) {
+        void* memory = nullptr;
+        std::size_t memorySize = static_cast<std::size_t>(length);
+        std::unique_ptr<std::uint8_t[]> memoryOwner;
+        FitsHandle handle;
+        int status = 0;
+        if (ffdkopn(&handle.file, path.c_str(), READONLY, &status) != 0 || !handle.file) {
+            input.clear();
+            input.seekg(0);
+            memoryOwner = std::make_unique_for_overwrite<std::uint8_t[]>(memorySize);
+            memory = memoryOwner.get();
+            for (std::size_t offset = 0; offset < memorySize;) {
+                if (request.cancel.IsCancelled()) {
+                    return DecodeStatus::Cancelled;
+                }
+                const auto n = std::min<std::size_t>(memorySize - offset, 16u << 20);
+                if (!input.read(reinterpret_cast<char*>(memoryOwner.get() + offset), static_cast<std::streamsize>(n))) {
+                    message = "FITS: cannot read file";
+                    return DecodeStatus::Corrupt;
+                }
+                offset += n;
+            }
+            status = 0;
+            if (ffomem(&handle.file, "yaiv.fits", READONLY, &memory, &memorySize, 0, nullptr, &status) != 0 || !handle.file) {
+                message = "cfitsio: cannot open FITS data";
+                return DecodeStatus::Unsupported;
+            }
+        }
+        return ReadFits(handle.file, static_cast<std::uint64_t>(length), planes, keys, request, options, message, false);
+    });
+}
+
+#if defined(YAIV_SHELL_ASTRO)
+DecodeResult DecodeFitsThumbnail(core::IByteSource& source, const core::DecodeRequest& request) {
+    std::array<std::uint8_t, 80> card{};
+    if (!source.Read(0, card.data(), card.size()) ||
+        core::SniffImageContainer(card.data(), card.size()) != core::ImageContainer::Fits) {
+        return Fail(DecodeStatus::Unsupported, "not a FITS file");
+    }
+    return DecodeFits(request, [&](auto& planes, auto& keys, auto& options, auto& message) {
+        static const int driverStatus = RegisterFitsStreamDriver();
+        if (driverStatus != 0 || currentFitsStream) {
+            return DecodeStatus::Unsupported;
+        }
+        static std::atomic_uint64_t nextName{0};
+        const auto name = fitsStreamPrefix + std::to_string(nextName.fetch_add(1, std::memory_order_relaxed));
+        FitsStream stream{source};
+        struct Binding {
+            explicit Binding(FitsStream& value) { currentFitsStream = &value; }
+            ~Binding() { currentFitsStream = nullptr; }
+        } binding{stream};
+        FitsHandle handle;
+        int status = 0;
+        if (ffopen(&handle.file, name.c_str(), READONLY, &status) != 0 || !handle.file) {
+            message = "cfitsio: cannot open FITS stream (status " + std::to_string(status) + ")";
+            return DecodeStatus::Corrupt;
+        }
+        return ReadFits(handle.file, source.Size(), planes, keys, request, options, message, true);
+    });
+}
+#endif
 
 }  // namespace yaiv::native::codecs
 

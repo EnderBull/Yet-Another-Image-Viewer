@@ -18,6 +18,8 @@
 
 #include "yaiv/core/image_decoder.h"
 
+namespace yaiv::core { class IByteSource; }
+
 namespace yaiv::native::codecs {
 
 class FitsDecoder final : public core::IImageDecoder {
@@ -27,5 +29,9 @@ public:
     int Priority() const noexcept override { return 20; }
     core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
 };
+
+#if defined(YAIV_SHELL_ASTRO)
+core::DecodeResult DecodeFitsThumbnail(core::IByteSource& source, const core::DecodeRequest& request);
+#endif
 
 }  // namespace yaiv::native::codecs

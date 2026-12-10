@@ -5,6 +5,13 @@
 #define JpegThumbnailClsid "ED79935B-11D5-46EB-BB3C-65C707820086"
 #define ThumbnailProviderIid "E357FCCD-A995-4576-B01F-234630154E96"
 
+; ProgID suffix and last two digits of the class ID in the native provider.
+#dim AstroRawTypes[10] { "FITS|11", "XISF|12", "ARWRAW|13", "NEFRAW|14", "PEFRAW|15", \
+  "RW2RAW|16", "CR3RAW|17", "3FRRAW|18", "RAFRAW|19", "RWLRAW|1A" }
+#define AstroRawProgId(int Index) "Yaiv.Image." + Copy(AstroRawTypes[Index], 1, Pos("|", AstroRawTypes[Index]) - 1)
+#define AstroRawClsid(int Index) "38F2F303-57D7-40FA-9889-16DA87451B" + Copy(AstroRawTypes[Index], Pos("|", AstroRawTypes[Index]) + 1, 2)
+#define AstroRawIndex
+
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
 #dim Formats[33] { \
@@ -73,6 +80,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; Explorer can keep an older DLL loaded. Each distinct binary gets its own
 ; path tracked by the uninstaller.
 Source: "{#JpegThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#JpegThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#AstroRawThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AstroRawThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
 #endsub
@@ -112,11 +120,19 @@ Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\shell\open\com
 #endsub
 #for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} RegisterFormat
 
-; Attach only to Yaiv's JPEG class. ARM64 Explorer keeps the Windows handler.
+; Attach handlers to Yaiv's own ProgIDs. ARM64 Explorer keeps the Windows handler.
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv JPEG Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#JpegThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
 Root: HKA; Subkey: "Software\Classes\Yaiv.Image.JPEG\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#JpegThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+
+#sub RegisterAstroRawThumbnail
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}"; ValueType: string; ValueData: "Yaiv Astronomy and RAW Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#AstroRawThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\{#AstroRawProgId(AstroRawIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#AstroRawClsid(AstroRawIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+#endsub
+#for {AstroRawIndex = 0; AstroRawIndex < DimOf(AstroRawTypes); AstroRawIndex++} RegisterAstroRawThumbnail
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime
