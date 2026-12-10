@@ -322,4 +322,39 @@ TEST_CASE("render model: frosted glass panels and separate style packing") {
     CHECK_NEAR(c.frostedBrightness[1], 2.0, 1e-5);
 }
 
+TEST_CASE("astronomy grid keeps all nine source anchors aligned at physical pixel scale") {
+    auto input = BaseInput();
+    input.targetWidth = 36;
+    input.targetHeight = 36;
+    input.astroGrid = true;
+    input.scale = 0.01;
+    std::vector<Call> calls;
+    const auto sampler = Constant({1, 1, 1, 1}, &calls);
+    auto constants = BuildRenderConstants(input);
+    const float x[] = {0.5f, 45.5f, 90.5f};
+    const float y[] = {0.5f, 35.5f, 70.5f};
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            ShadePixel(constants, col * 13.0f + 0.5f, row * 13.0f + 0.5f, sampler);
+            REQUIRE(!calls.empty());
+            CHECK(std::abs(calls.back().u * 100 - x[col]) < 1e-4);
+            CHECK(std::abs(calls.back().v * 80 - y[row]) < 1e-4);
+            CHECK(calls.back().nearest);
+            ShadePixel(constants, col * 13.0f + 1.5f, row * 13.0f + 0.5f, sampler);
+            CHECK(std::abs(calls.back().u * 100 - x[col] - 1) < 1e-4);
+        }
+    }
+    calls.clear();
+    ShadePixel(constants, 11.5f, 0.5f, sampler);
+    CHECK(calls.empty());
+    input.layers[0].textureWidth = 25;
+    input.layers[0].textureHeight = 20;
+    constants = BuildRenderConstants(input);
+    ShadePixel(constants, 26.5f, 26.5f, sampler);
+    REQUIRE(!calls.empty());
+    CHECK(!calls.back().nearest);
+    CHECK(std::abs(calls.back().u * 100 - x[2]) < 1e-4);
+    CHECK(std::abs(calls.back().v * 80 - y[2]) < 1e-4);
+}
+
 YAIV_TEST_MAIN()

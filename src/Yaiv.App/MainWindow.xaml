@@ -643,6 +643,18 @@
                         </Button>
 
                         <!-- Transparent picture: checkerboard / black / white / dark grey background -->
+                        <Button x:Name="AstroGridButton"
+                                Click="AstroGridButton_Click"
+                                MinWidth="42"
+                                Height="30"
+                                Padding="7,0"
+                                Style="{StaticResource StatusBarButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="九宫格检查星点像差"
+                                AutomationProperties.Name="九宫格检查星点像差">
+                            <TextBlock x:Name="AstroGridText" FontSize="12" FontWeight="SemiBold" Text="九宫格" />
+                        </Button>
+
                         <Button x:Name="BackgroundButton"
                                 Click="BackgroundButton_Click"
                                 Style="{StaticResource StatusBarButtonStyle}"

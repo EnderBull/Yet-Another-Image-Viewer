@@ -38,7 +38,31 @@
                           HorizontalScrollMode="Disabled"
                           VerticalScrollBarVisibility="Auto">
                 <StackPanel Spacing="16" Padding="0,0,0,8">
-                    <Border x:Name="HistogramHost" />
+                    <StackPanel Spacing="12">
+                        <Border x:Name="HistogramHost" />
+                        <Grid Padding="4,3,4,5" ColumnSpacing="10" RowSpacing="6">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LuminanceTitle" Grid.ColumnSpan="4" Text="亮度统计" FontWeight="SemiBold" Margin="0,0,0,4" />
+                            <TextBlock Grid.Row="1" Text="最大值" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Grid.Row="1" Grid.Column="1" Text="最小值" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Grid.Row="1" Grid.Column="2" Text="平均值" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock Grid.Row="1" Grid.Column="3" Text="标准差" HorizontalAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            <TextBlock x:Name="LuminanceMax" Grid.Row="2" Text="—" HorizontalAlignment="Center" FontWeight="SemiBold" />
+                            <TextBlock x:Name="LuminanceMin" Grid.Row="2" Grid.Column="1" Text="—" HorizontalAlignment="Center" FontWeight="SemiBold" />
+                            <TextBlock x:Name="LuminanceMean" Grid.Row="2" Grid.Column="2" Text="—" HorizontalAlignment="Center" FontWeight="SemiBold" />
+                            <TextBlock x:Name="LuminanceDeviation" Grid.Row="2" Grid.Column="3" Text="—" HorizontalAlignment="Center" FontWeight="SemiBold" />
+                        </Grid>
+                    </StackPanel>
                     <StackPanel x:Name="SectionsPanel" Spacing="18" />
                 </StackPanel>
             </ScrollViewer>

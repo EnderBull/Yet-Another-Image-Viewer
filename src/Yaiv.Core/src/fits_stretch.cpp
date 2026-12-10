@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yaiv/core/fits_stretch.h"
+#include "yaiv/core/histogram.h"
 
 #include <algorithm>
 #include <cmath>
@@ -365,6 +366,40 @@ bool BinPlanes(const FitsPlanes& src, std::uint32_t factor, FitsPlanes& dst) {
 }
 
 // ---- pipeline -------------------------------------------------------------------------------------
+
+LuminanceStats MeasureAstronomicalLuminance(const FitsPlanes& planes, CancellationToken cancel,
+                                          double integerWhite) {
+    if (!planes.Valid()) {
+        return {};
+    }
+    LuminanceAccumulator tally;
+    const std::size_t size = planes.PlaneSize();
+    for (std::size_t i = 0; i < size; ++i) {
+        if ((i & 16383u) == 0 && cancel.IsCancelled()) {
+            return {};
+        }
+        tally.Add(planes.channels == 1 ? planes.data[i] :
+                  0.2126 * planes.data[i] + 0.7152 * planes.data[size + i] + 0.0722 * planes.data[2 * size + i]);
+    }
+    auto stats = tally.Finish();
+    if (stats.count == 0) {
+        return stats;
+    }
+    // Unsigned integer images use their code range. Floating-point data already
+    // in [0,1] keeps its original scale. Other data uses the observed range.
+    double low = 0.0;
+    double high = std::max(1.0, integerWhite);
+    if (stats.minimum < low || stats.maximum > high) {
+        low = stats.minimum;
+        high = stats.maximum > low ? stats.maximum : low + 1.0;
+    }
+    const double range = high - low;
+    stats.minimum = (stats.minimum - low) / range;
+    stats.maximum = (stats.maximum - low) / range;
+    stats.mean = (stats.mean - low) / range;
+    stats.deviation /= range;
+    return stats;
+}
 
 FitsRenderResult RenderFits(FitsPlanes&& input, const FitsRenderOptions& o) {
     FitsRenderResult result;

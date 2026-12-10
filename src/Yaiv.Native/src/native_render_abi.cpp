@@ -291,6 +291,7 @@ yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_r
         in.offsetY = params->offset_y;
         in.imageWidth = params->image_width;
         in.imageHeight = params->image_height;
+        in.astroGrid = params->astro_grid == 1;
         in.hdrOutputRequested = params->hdr_output != 0;
         in.background = static_cast<yaiv::core::BackgroundMode>(params->background);
         in.darkTheme = params->dark_theme != 0;

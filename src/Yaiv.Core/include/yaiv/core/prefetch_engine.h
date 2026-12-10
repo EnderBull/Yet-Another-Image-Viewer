@@ -116,6 +116,7 @@ public:
 
     // Enters / leaves burst mode. direction: +1 / -1 (0 keeps the current one).
     void SetBurst(bool enabled, int direction);
+    void SetAstroGrid(bool enabled, bool linear);
 
     // Asynchronously decodes one frame with top priority (e.g. Full tier after
     // the user dwells on an image). Returns false for an invalid index.
@@ -154,6 +155,9 @@ private:
 
     std::shared_ptr<Job> PickJobLocked();
     std::optional<FrameKey> NextCandidateLocked();
+    FrameKey KeyLocked(std::int64_t index, QualityTier tier) const;
+    bool IsAstroLocked(std::int64_t index) const;
+    std::optional<FrameKey> AstroDetailLocked(std::uint64_t budget, std::uint64_t used) const;
     bool CanPrefetchLocked() const;
     bool RequestViableLocked(const FrameKey& key) const;
     bool NeedsDecodeLocked(const FrameKey& key) const;
@@ -175,6 +179,8 @@ private:
     MemoryInfoFunction memoryInfo_;
 
     mutable std::mutex mutex_;
+    bool astroGrid_ = false;
+    bool astroLinear_ = false;
     std::condition_variable workCv_;
     std::condition_variable readyCv_;
     std::condition_variable maintenanceCv_;

@@ -30,6 +30,7 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
     float4 FrostedBrightness;     // buttonBrightness, panelBrightness, premulAlpha, sdrEncode
+    float4 AstroGrid;             // cell width, cell height, gap, enabled
 };
 
 cbuffer BlurConstants : register(b1)
@@ -144,6 +145,21 @@ float3 CanvasClearColor(float bgScale)
     return SrgbToLinear(float3(srgb, srgb, srgb)) * bgScale;
 }
 
+// Mirrors GridCoordinate in render_model.cpp. Coordinates stay at pixel centres.
+float2 GridImagePosition(float2 p)
+{
+    float2 cell = AstroGrid.xy;
+    float gap = AstroGrid.z;
+    float2 pitch = cell + gap;
+    float2 position = p - floor((Target.xy - (3.0 * cell + 2.0 * gap)) * 0.5);
+    float2 index = floor(position / pitch);
+    float2 extent = min(cell, Image.xy);
+    float2 inner = position - index * pitch - floor((cell - extent) * 0.5);
+    if (any(index < 0.0) || any(index > 2.0) || any(inner < 0.0) || any(inner >= extent))
+        return float2(-1.0, -1.0);
+    return floor((Image.xy - extent) * index * 0.5) + inner;
+}
+
 float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAniso, out bool insideImage)
 {
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
@@ -152,7 +168,8 @@ float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAnis
         insideImage = false;
         return CanvasClearColor(bgScale);
     }
-    float2 ip = (p - View.yz) / View.x;
+    bool grid = AstroGrid.w > 0.0;
+    float2 ip = grid ? GridImagePosition(p) : (p - View.yz) / View.x;
     if (ip.x < 0.0 || ip.y < 0.0 || ip.x >= Image.x || ip.y >= Image.y)
     {
         insideImage = false;
@@ -165,7 +182,7 @@ float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAnis
     bool in1 = LayerParams[1].x != 0.0 && uv1.x >= 0.0 && uv1.y >= 0.0 && uv1.x < 1.0 && uv1.y < 1.0;
     bool in0 = LayerParams[0].x != 0.0 && uv0.x >= 0.0 && uv0.y >= 0.0 && uv0.x < 1.0 && uv0.y < 1.0;
 
-    float invScale = mipBoost / View.x;
+    float invScale = grid ? mipBoost : mipBoost / View.x;
     float4 s = float4(0.0, 0.0, 0.0, 0.0);
     float encoding = 1.0;
     [branch] if (in1)

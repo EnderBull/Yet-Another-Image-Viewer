@@ -241,6 +241,16 @@ yaiv_status YAIV_CALL yaiv_cache_set_burst(yaiv_cache* cache, int32_t enabled, i
     });
 }
 
+yaiv_status YAIV_CALL yaiv_cache_set_astro_grid(yaiv_cache* cache, int32_t enabled, int32_t linear) {
+    if (!cache) {
+        return YAIV_E_INVALID_ARG;
+    }
+    return Guard([&] {
+        cache->engine->SetAstroGrid(enabled != 0, linear != 0);
+        return YAIV_OK;
+    });
+}
+
 yaiv_status YAIV_CALL yaiv_cache_request(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier) {
     QualityTier t{};
     if (cache == nullptr || index < 0 || !ToTier(tier, t)) {

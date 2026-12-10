@@ -71,6 +71,9 @@ internal sealed class NativeFrameCache : IDisposable
     public void SetBurst(bool enabled, int direction) =>
         NativeMethods.CacheSetBurst(Handle, enabled ? 1 : 0, Math.Sign(direction));
 
+    public void SetAstroGrid(bool enabled, bool linear) =>
+        NativeMethods.CacheSetAstroGrid(Handle, enabled ? 1 : 0, linear ? 1 : 0);
+
     public void Request(int index, QualityTier tier)
     {
         if (index >= 0)

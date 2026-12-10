@@ -28,6 +28,7 @@
 #include "codecs/astro_pixels.h"
 #include "codecs/codec_common.h"
 #include "yaiv/core/raw_preview_extractor.h"
+#include "yaiv/core/histogram.h"
 
 namespace yaiv::native::codecs {
 namespace {
@@ -384,6 +385,10 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
         return Fail(converted, "XISF: cannot read pixels");
     }
     pixels.reset();
+    if (request.sourceLuminance) {
+        *request.sourceLuminance = core::MeasureAstronomicalLuminance(planes, request.cancel);
+        return {request.cancel.IsCancelled() ? DecodeStatus::Cancelled : DecodeStatus::Ok, {}, {}};
+    }
     auto rendered = core::RenderFits(std::move(planes), options);
     if (rendered.status != core::FitsRenderStatus::Ok) {
         const auto status = rendered.status == core::FitsRenderStatus::Cancelled ? DecodeStatus::Cancelled :

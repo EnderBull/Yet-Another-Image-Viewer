@@ -164,6 +164,39 @@ public sealed partial class ImageViewer : UserControl
 
     /// <summary>Raised once per image when the zoom exceeds the preview resolution and no full-resolution frame is loaded.</summary>
     public event EventHandler? FullResolutionWanted;
+    internal event EventHandler? AstroGridDetailReady;
+    private bool _astroGrid;
+    private NativeViewport _beforeAstroGrid;
+
+    internal bool SupportsAstroGrid => !_useFallback;
+    internal NativeImage? RetainBaseImage() => (_baseSource ?? _pendingBase)?.Retain();
+    internal bool AstroGridIsSharp => _previewPixelWidth == _sourceWidth ||
+        (_detailTexture is not null && _detailTexture.Width == _sourceWidth && _detailTexture.Height == _sourceHeight);
+
+    internal void SetAstroGrid(bool enabled, bool newImage = false)
+    {
+        if (_astroGrid == enabled)
+        {
+            return;
+        }
+        if (enabled && !newImage)
+        {
+            _beforeAstroGrid = _viewport;
+        }
+        else if (!enabled && !newImage && _hasImage && _beforeAstroGrid.Scale > 0)
+        {
+            double width = _viewport.ViewWidth;
+            double height = _viewport.ViewHeight;
+            _viewport = _beforeAstroGrid;
+            NativeMethods.ViewportSetViewSize(ref _viewport, width, height);
+            _targetScale = _viewport.Scale;
+        }
+        _astroGrid = enabled;
+        if (_hasImage && !newImage)
+        {
+            ApplyView();
+        }
+    }
 
     /// <summary>Mouse side buttons: -1 = back (previous image), +1 = forward (next image).</summary>
     public event EventHandler<int>? NavigateRequested;
@@ -336,6 +369,10 @@ public sealed partial class ImageViewer : UserControl
 
         double r = RasterScale;
         NativeMethods.ViewportInit(ref _viewport, sourceWidth, sourceHeight, Host.ActualWidth * r, Host.ActualHeight * r);
+        if (_astroGrid)
+        {
+            _beforeAstroGrid = _viewport;
+        }
         _targetScale = _viewport.Scale;
 
         PictureImage.Width = sourceWidth;
@@ -609,6 +646,10 @@ public sealed partial class ImageViewer : UserControl
         if (!isVector)
         {
             _fullLoaded = true;
+            if (_astroGrid)
+            {
+                AstroGridDetailReady?.Invoke(this, EventArgs.Empty);
+            }
         }
         UpdateSource();
         RequestRender();
@@ -1241,6 +1282,7 @@ public sealed partial class ImageViewer : UserControl
             NearestMagnification = 2.0f,
             HdrContent = _hdrContent ? 1 : 0,
             ContentPeakNits = _contentPeakNits,
+            AstroGrid = _astroGrid ? 1 : 0,
         };
         int status = _renderer.Render(in parameters);
         if (status == NativeStatus.DeviceLost)

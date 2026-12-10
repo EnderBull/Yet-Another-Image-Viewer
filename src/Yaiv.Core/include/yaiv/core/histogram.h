@@ -19,8 +19,36 @@
 #include <cstdint>
 
 #include "yaiv/core/frame_buffer.h"
+#include "yaiv/core/image_decoder.h"
 
 namespace yaiv::core {
+
+struct LuminanceStats {
+    std::uint64_t count = 0;
+    double minimum = 0;
+    double maximum = 0;
+    double mean = 0;
+    double deviation = 0;
+};
+
+// Accumulate independent blocks, then combine their moments without subtracting
+// two nearly equal values across a whole image.
+class LuminanceAccumulator {
+public:
+    void Add(double value) noexcept;
+    LuminanceStats Finish() noexcept;
+
+private:
+    void Flush() noexcept;
+    LuminanceStats stats_;
+    unsigned blockCount_ = 0;
+    double origin_ = 0;
+    double sum_ = 0;
+    double squares_ = 0;
+    double m2_ = 0;
+};
+
+LuminanceStats ComputeLuminance(const FrameBuffer& frame, CancellationToken cancel);
 
 inline constexpr std::size_t kHistogramBins = 256;
 inline constexpr std::size_t kDefaultHistogramSamples = 1u << 20;

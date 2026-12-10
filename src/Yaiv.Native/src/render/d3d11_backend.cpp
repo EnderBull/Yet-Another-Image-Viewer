@@ -84,6 +84,7 @@ class D3D11Texture final : public BackendTexture {
 public:
     ComPtr<ID3D11Texture2D> upload;          // one mip, initial data (any thread)
     ComPtr<ID3D11ShaderResourceView> srv;    // final view (mip chain when available)
+    ComPtr<ID3D11ShaderResourceView> singleLevel;
     std::uint64_t generation = 0;            // device generation it was created on
     std::uint64_t textureId = 0;             // monotonic unique id for blur cache keying
 };
@@ -129,6 +130,7 @@ struct BlurSceneKey {
     float bgColorB[4]{};
     float bgParams[4]{};
     float target[4]{};
+    float astroGrid[4]{};
 
     bool operator==(const BlurSceneKey& other) const noexcept {
         return std::memcmp(this, &other, sizeof(BlurSceneKey)) == 0;
@@ -403,7 +405,8 @@ public:
                     return rebuilt;
                 }
             }
-            ID3D11ShaderResourceView* views[2] = {Prepare(layer0, error), Prepare(layer1, error)};
+            const bool singleLevel = constants.astroGrid[3] > 0.0f;
+            ID3D11ShaderResourceView* views[2] = {Prepare(layer0, singleLevel, error), Prepare(layer1, singleLevel, error)};
             const std::uint64_t layer0Id =
                 (layer0 && layer0->gpu) ? static_cast<const D3D11Texture*>(layer0->gpu.get())->textureId : 0;
             const std::uint64_t layer1Id =
@@ -935,7 +938,7 @@ private:
     }
 
     // UI thread: makes the texture current on this device and builds the mip chain.
-    ID3D11ShaderResourceView* Prepare(Texture* texture, std::string& error) {
+    ID3D11ShaderResourceView* Prepare(Texture* texture, bool singleLevel, std::string& error) {
         if (texture == nullptr || !texture->source) {
             return nullptr;
         }
@@ -952,6 +955,16 @@ private:
         }
         if (gpu->srv) {
             return gpu->srv.Get();
+        }
+        if (singleLevel) {
+            if (!gpu->singleLevel) {
+                const HRESULT hr = device_->CreateShaderResourceView(gpu->upload.Get(), nullptr, &gpu->singleLevel);
+                if (FAILED(hr)) {
+                    error = HrMessage("CreateShaderResourceView", hr);
+                    return nullptr;
+                }
+            }
+            return gpu->singleLevel.Get();
         }
         D3D11_TEXTURE2D_DESC desc{};
         gpu->upload->GetDesc(&desc);
@@ -971,6 +984,7 @@ private:
                 context_->CopySubresourceRegion(mipped.Get(), 0, 0, 0, 0, gpu->upload.Get(), 0, nullptr);
                 context_->GenerateMips(view.Get());
                 gpu->srv = view;
+                gpu->singleLevel.Reset();
                 gpu->upload.Reset();  // the mip chain holds the pixels now
                 return gpu->srv.Get();
             }
@@ -1088,6 +1102,7 @@ private:
         std::memcpy(key.bgColorB, constants.bgColorB, sizeof(key.bgColorB));
         std::memcpy(key.bgParams, constants.bgParams, sizeof(key.bgParams));
         std::memcpy(key.target, constants.target, sizeof(key.target));
+        std::memcpy(key.astroGrid, constants.astroGrid, sizeof(key.astroGrid));
 
         if (blurCacheValid_ && key == lastBlurKey_) {
             return true;  // Static scene during panel/dock/button animations: zero blur passes!

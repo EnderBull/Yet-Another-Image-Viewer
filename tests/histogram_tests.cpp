@@ -111,4 +111,20 @@ TEST_CASE("histogram: large frames are sampled on a uniform grid within the budg
     CHECK(!ComputeHistogram(FrameBuffer{}).samples);
 }
 
+TEST_CASE("luminance: counts whole decoded image with HDR headroom and skips transparent samples") {
+    FrameBuffer f = FrameBuffer::Allocate(4, 1, PixelFormat::Rgba16FloatPremultiplied);
+    SetHalfPixel(f, 0, 0, 0.0f, 0.0f, 0.0f, 1.0f);
+    SetHalfPixel(f, 1, 0, 0.25f, 0.25f, 0.25f, 0.5f);
+    SetHalfPixel(f, 2, 0, 2.0f, 2.0f, 2.0f, 1.0f);
+    SetHalfPixel(f, 3, 0, 0.0f, 0.0f, 0.0f, 0.0f);
+    const auto stats = ComputeLuminance(f, {});
+    CHECK_EQ(stats.count, 3u);
+    CHECK_EQ(stats.minimum, 0.0);
+    CHECK(std::abs(stats.maximum - 2.0) < 1e-8);
+    CHECK(std::abs(stats.mean - 5.0 / 6.0) < 1e-8);
+    CHECK(std::abs(stats.deviation - std::sqrt(13.0 / 18.0)) < 1e-8);
+    std::int32_t cancelled = 1;
+    CHECK_EQ(ComputeLuminance(f, CancellationToken(&cancelled)).count, 0u);
+}
+
 YAIV_TEST_MAIN()

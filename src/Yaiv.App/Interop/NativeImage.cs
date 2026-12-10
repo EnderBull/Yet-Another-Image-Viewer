@@ -114,6 +114,12 @@ internal sealed unsafe class NativeImage : SafeHandle
     /// Phase 4: RGB + luma histogram of these pixels (sampled to at most <paramref name="maxSamples"/>
     /// pixels). Thread-safe; call it off the UI thread. Returns null on failure.
     /// </summary>
+    public static NativeLuminanceStats? MeasureLuminance(NativeImage? image, string? astroPath, DecodeCancellation cancellation)
+    {
+        int status = NativeMethods.MeasureLuminance(image?.RawHandle ?? 0, astroPath, cancellation.FlagPointer, out var stats);
+        return status == NativeStatus.Ok && stats.Count != 0 ? stats : null;
+    }
+
     public HistogramData? ComputeHistogram(uint maxSamples = 0)
     {
         NativeHistogram h = default;

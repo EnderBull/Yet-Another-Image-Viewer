@@ -56,6 +56,8 @@ private:
     unsigned previous_;
 };
 
+struct LuminanceStats;
+
 struct DecodeRequest {
     PixelFormat format = PixelFormat::Bgra8Premultiplied;
     QualityTier quality = QualityTier::Full;
@@ -90,6 +92,8 @@ struct DecodeRequest {
     // FITS/XISF: false (default) = Auto-STF stretch (faint nebulae visible at once),
     // true = original linear brightness (valid min/max or 0..1 mapping).
     bool fitsLinear = false;
+    // Astronomy-only request: return original pixel statistics without rendering.
+    LuminanceStats* sourceLuminance = nullptr;
 };
 
 enum class DecodeStatus : std::int32_t {

@@ -137,6 +137,16 @@ internal unsafe struct NativeHistogram
     public fixed uint Luma[256];
 }
 
+[StructLayout(LayoutKind.Sequential)]
+internal struct NativeLuminanceStats
+{
+    public ulong Count;
+    public double Minimum;
+    public double Maximum;
+    public double Mean;
+    public double Deviation;
+}
+
 /// <summary>Mirror of <c>yaiv_dock_params</c> (88 bytes, Phase 4).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeDockParams
@@ -375,7 +385,7 @@ internal struct NativeRenderParams
     public int HdrContent;
     public float ContentPeakNits;
     public int ToneMapOperator;
-    public int Reserved;
+    public int AstroGrid;
 }
 
 /// <summary>Mirror of <c>yaiv_cache_config</c> (40 bytes).</summary>
@@ -831,6 +841,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_burst")]
     public static partial int CacheSetBurst(nint cache, int enabled, int direction);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_astro_grid")]
+    public static partial int CacheSetAstroGrid(nint cache, int enabled, int linear);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_request")]
     public static partial int CacheRequest(nint cache, int index, QualityTier tier);
 
@@ -855,6 +868,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_compute_histogram")]
     public static partial int ImageComputeHistogram(nint image, uint maxSamples, NativeHistogram* histogram);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_measure_luminance", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int MeasureLuminance(nint image, string? astroPath, int* cancelFlag, out NativeLuminanceStats stats);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_dock_layout")]
     public static partial int DockLayout(in NativeDockParams parameters, int first, NativeDockItem* items, int itemCount,

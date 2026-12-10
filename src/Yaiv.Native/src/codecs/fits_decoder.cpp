@@ -28,6 +28,7 @@ extern "C" {
 #include "codecs/codec_common.h"
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/fits_stretch.h"
+#include "yaiv/core/histogram.h"
 #include "yaiv/core/image_probe.h"
 #include "yaiv/core/utf8.h"
 
@@ -261,6 +262,12 @@ DecodeResult DecodeFits(const core::DecodeRequest& request, OpenAndRead read) {
     }
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
+    }
+    if (request.sourceLuminance) {
+        const double white = keys.bitpix == 8 ? 255.0 : keys.bitpix == 16 ? 65535.0 :
+                             keys.bitpix == 32 ? 4294967295.0 : 0.0;
+        *request.sourceLuminance = core::MeasureAstronomicalLuminance(planes, request.cancel, white);
+        return {request.cancel.IsCancelled() ? DecodeStatus::Cancelled : DecodeStatus::Ok, {}, {}};
     }
     const std::uint32_t width = keys.width;
     const std::uint32_t height = keys.height;

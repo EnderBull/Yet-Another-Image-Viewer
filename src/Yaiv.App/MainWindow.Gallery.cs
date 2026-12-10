@@ -552,7 +552,7 @@ public sealed partial class MainWindow
         _transitionFrameShown = false;
         ShowIndex(listIndex);
 
-        if (!measured || bitmap is null || !sized)
+        if (!measured || bitmap is null || !sized || (_astroGridEnabled && IsAstroGridPath(entry.PrimaryPath)))
         {
             GalleryHost.Visibility = Visibility.Collapsed;
             ReleaseGalleryImages();

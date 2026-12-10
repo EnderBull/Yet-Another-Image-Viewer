@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yaiv/core/prefetch_engine.h"
+#include "yaiv/core/extension_filter.h"
 
 #include <algorithm>
 #include <atomic>
@@ -241,6 +242,31 @@ void PrefetchEngine::SetBurst(bool enabled, int direction) {
     maintenanceCv_.notify_all();
 }
 
+void PrefetchEngine::SetAstroGrid(bool enabled, bool linear) {
+    {
+        std::lock_guard lock(mutex_);
+        if (astroGrid_ == enabled && astroLinear_ == (enabled && linear)) {
+            return;
+        }
+        astroGrid_ = enabled;
+        astroLinear_ = enabled && linear;
+        CancelIrrelevantLocked();
+    }
+    workCv_.notify_all();
+}
+
+bool PrefetchEngine::IsAstroLocked(std::int64_t index) const {
+    if (!IndexValidLocked(index)) {
+        return false;
+    }
+    const auto ext = ExtractExtension(paths_[static_cast<std::size_t>(index)]);
+    return ext == "fit" || ext == "fits" || ext == "fts" || ext == "fz" || ext == "xisf";
+}
+
+FrameKey PrefetchEngine::KeyLocked(std::int64_t index, QualityTier tier) const {
+    return {index, tier, astroLinear_ && IsAstroLocked(index)};
+}
+
 bool PrefetchEngine::Request(std::int64_t index, QualityTier tier) {
     {
         std::lock_guard lock(mutex_);
@@ -248,7 +274,7 @@ bool PrefetchEngine::Request(std::int64_t index, QualityTier tier) {
             return false;
         }
         suspended_ = false;
-        const FrameKey key{index, tier};
+        const FrameKey key = KeyLocked(index, tier);
         if (!NeedsDecodeLocked(key) || InflightLocked(key)) {
             return true;
         }
@@ -271,7 +297,7 @@ FrameLookup PrefetchEngine::TryGet(std::int64_t index, QualityTier tier) const {
     if (!IndexValidLocked(index)) {
         return result;
     }
-    result.entry = cache_.Find(FrameKey{index, tier});
+    result.entry = cache_.Find(KeyLocked(index, tier));
     if (!result.entry) {
         result.state = LookupState::Pending;
         return result;
@@ -292,8 +318,7 @@ FrameLookup PrefetchEngine::Wait(std::int64_t index, QualityTier tier, std::chro
     Request(index, tier);
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     std::unique_lock lock(mutex_);
-    const FrameKey key{index, tier};
-    readyCv_.wait_until(lock, deadline, [&] { return stop_ || !IndexValidLocked(index) || cache_.Contains(key); });
+    readyCv_.wait_until(lock, deadline, [&] { return stop_ || !IndexValidLocked(index) || cache_.Contains(KeyLocked(index, tier)); });
     lock.unlock();
     return TryGet(index, tier);
 }
@@ -461,6 +486,7 @@ DecodeResult PrefetchEngine::RunDecode(Job& job) const {
     request.maxWidth = job.boxWidth;
     request.maxHeight = job.boxHeight;
     request.applyExifOrientation = true;
+    request.fitsLinear = job.key.astroLinear;
     request.cancel = CancellationToken(&job.cancel);
     const ScopedDecodeThreadLimit threadLimit(job.decodeThreads);
     try {
@@ -542,7 +568,7 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
         if (!IndexValidLocked(index)) {
             return std::nullopt;
         }
-        const FrameKey key{index, QualityTier::Preview};
+        const FrameKey key = KeyLocked(index, QualityTier::Preview);
         if (InflightLocked(key) || !NeedsDecodeLocked(key)) {
             return std::nullopt;
         }
@@ -562,10 +588,15 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
     if (auto k = consider(0)) {
         return k;
     }
-    if (!burst_ && NeedsDecodeLocked(FrameKey{current_, QualityTier::Preview})) {
+    if (!burst_ && NeedsDecodeLocked(KeyLocked(current_, QualityTier::Preview))) {
         // Give the currently requested image full disk/CPU bandwidth until its
         // preview finishes instead of racing 11 heavy neighbours against it.
         return std::nullopt;
+    }
+    if (astroGrid_) {
+        if (auto detail = AstroDetailLocked(budget, used)) {
+            return detail;
+        }
     }
     if (!CanPrefetchLocked()) {
         return std::nullopt;
@@ -601,6 +632,40 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
     return std::nullopt;
 }
 
+std::optional<FrameKey> PrefetchEngine::AstroDetailLocked(std::uint64_t budget, std::uint64_t used) const {
+    if (used >= budget || inflight_.size() >= static_cast<std::size_t>(std::max(1, config_.workerThreads - 1)) ||
+        std::any_of(inflight_.begin(), inflight_.end(), [](const auto& job) {
+            return job->key.tier == QualityTier::Full;
+        })) {
+        return std::nullopt;
+    }
+    if (burst_) {
+        for (int i = 1; i <= kBurstLowFrames; ++i) {
+            const auto index = current_ + i * direction_;
+            if (IndexValidLocked(index) && NeedsDecodeLocked(KeyLocked(index, QualityTier::Preview))) {
+                return std::nullopt;
+            }
+        }
+    }
+    for (const int offset : {0, 1, -1}) {
+        if (burst_ && offset < 0) {
+            continue;
+        }
+        const auto index = current_ + offset * direction_;
+        if (!IsAstroLocked(index)) {
+            continue;
+        }
+        const auto preview = cache_.Find(KeyLocked(index, QualityTier::Preview));
+        const auto full = KeyLocked(index, QualityTier::Full);
+        if (preview && preview->Ok() && (preview->image->flags & kImageFlagDownscaled) != 0 &&
+            std::max(preview->image->sourceWidth, preview->image->sourceHeight) <= config_.fullMaxEdge &&
+            RequestViableLocked(full) && EstimateBytesLocked(full) <= budget - used) {
+            return full;
+        }
+    }
+    return std::nullopt;
+}
+
 bool PrefetchEngine::CanPrefetchLocked() const {
     const int workers = config_.workerThreads;
     int limit = std::min(2, std::max(1, workers - 1));
@@ -609,7 +674,7 @@ bool PrefetchEngine::CanPrefetchLocked() const {
         const int target = config_.burstMaxLookahead;
         while (ready < target) {
             const auto index = current_ + static_cast<std::int64_t>(ready + 1) * direction_;
-            if (!IndexValidLocked(index) || NeedsDecodeLocked({index, QualityTier::Preview})) {
+            if (!IndexValidLocked(index) || NeedsDecodeLocked(KeyLocked(index, QualityTier::Preview))) {
                 break;
             }
             ++ready;
@@ -632,8 +697,12 @@ bool PrefetchEngine::RequestViableLocked(const FrameKey& key) const {
     if (!IndexValidLocked(key.index)) {
         return false;
     }
-    if (key.tier == QualityTier::Full && key.index != current_) {
-        return false;  // full-resolution work is only for the displayed image
+    if (key != KeyLocked(key.index, key.tier)) {
+        return false;
+    }
+    if (key.tier == QualityTier::Full && key.index != current_ &&
+        (!astroGrid_ || key.index < current_ - 1 || key.index > current_ + 1 || !IsAstroLocked(key.index))) {
+        return false;
     }
     return NeedsDecodeLocked(key) && !InflightLocked(key);
 }
@@ -659,11 +728,12 @@ bool PrefetchEngine::InflightLocked(const FrameKey& key) const {
 }
 
 bool PrefetchEngine::RelevantLocked(const Job& job) const {
-    if (job.generation != generation_ || suspended_ || stop_) {
+    if (job.generation != generation_ || suspended_ || stop_ || job.key != KeyLocked(job.key.index, job.key.tier)) {
         return false;
     }
     if (job.key.tier == QualityTier::Full) {
-        return job.key.index == current_;
+        return job.key.index == current_ || (astroGrid_ && IsAstroLocked(job.key.index) &&
+            (job.key.index == current_ + direction_ || (!burst_ && job.key.index == current_ - direction_)));
     }
     const std::int64_t ahead = (job.key.index - current_) * direction_;
     if (burst_) {
@@ -732,7 +802,7 @@ std::uint64_t PrefetchEngine::InflightBytesLocked() const {
 
 std::uint64_t PrefetchEngine::EstimateBytesLocked(const FrameKey& key) const {
     if (key.tier == QualityTier::Full) {
-        const PrefetchCache::Entry preview = cache_.Find(FrameKey{key.index, QualityTier::Preview});
+        const PrefetchCache::Entry preview = cache_.Find(FrameKey{key.index, QualityTier::Preview, key.astroLinear});
         if (preview && preview->Ok()) {
             return static_cast<std::uint64_t>(preview->image->sourceWidth) * preview->image->sourceHeight * 4u;
         }

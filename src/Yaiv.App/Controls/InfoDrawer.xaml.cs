@@ -129,6 +129,16 @@ public sealed partial class InfoDrawer : UserControl
     /// <summary>Histogram of the picture on screen (null = computing / unavailable).</summary>
     internal void SetHistogram(HistogramData? data, string? placeholder = null) => _histogram.SetData(data, placeholder);
 
+    internal void SetLuminance(NativeLuminanceStats? stats, string? qualifier = null)
+    {
+        static string Percent(double? value) => value?.ToString("0.0%", CultureInfo.CurrentCulture) ?? "—";
+        LuminanceTitle.Text = qualifier is null ? "亮度统计" : $"亮度统计（{qualifier}）";
+        LuminanceMax.Text = Percent(stats?.Maximum);
+        LuminanceMin.Text = Percent(stats?.Minimum);
+        LuminanceMean.Text = Percent(stats?.Mean);
+        LuminanceDeviation.Text = Percent(stats?.Deviation);
+    }
+
     internal void ShowEmpty(string message)
     {
         _path = null;

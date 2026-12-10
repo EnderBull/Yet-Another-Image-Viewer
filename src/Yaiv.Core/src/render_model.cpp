@@ -19,6 +19,19 @@ bool LayerActive(const RenderLayer& l) noexcept {
            l.imageRect.height > 0.0f;
 }
 
+float GridCoordinate(float pixel, float cell, float gap, float target, float source) noexcept {
+    const float pitch = cell + gap;
+    const float position = pixel - std::floor((target - (3.0f * cell + 2.0f * gap)) * 0.5f);
+    const float index = std::floor(position / pitch);
+    const float local = position - index * pitch;
+    const float extent = std::min(cell, source);
+    const float inner = local - std::floor((cell - extent) * 0.5f);
+    if (index < 0.0f || index > 2.0f || inner < 0.0f || inner >= extent) {
+        return -1.0f;
+    }
+    return std::floor((source - extent) * index * 0.5f) + inner;
+}
+
 }  // namespace
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept {
@@ -77,6 +90,13 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
     c.image[1] = static_cast<float>(in.imageHeight);
     c.image[2] = Inv(in.imageWidth);
     c.image[3] = Inv(in.imageHeight);
+    if (in.astroGrid && in.targetWidth >= 12 && in.targetHeight >= 12) {
+        constexpr float gap = 3.0f;
+        c.astroGrid[0] = std::floor((static_cast<float>(in.targetWidth) - 2.0f * gap) / 3.0f);
+        c.astroGrid[1] = std::floor((static_cast<float>(in.targetHeight) - 2.0f * gap) / 3.0f);
+        c.astroGrid[2] = gap;
+        c.astroGrid[3] = 1.0f;
+    }
 
     for (int i = 0; i < 2; ++i) {
         const auto idx = static_cast<std::size_t>(i);
@@ -87,7 +107,10 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
         c.layerRect[idx][2] = active ? 1.0f / l.imageRect.width : 0.0f;
         c.layerRect[idx][3] = active ? 1.0f / l.imageRect.height : 0.0f;
         c.layerParams[idx][0] = active ? 1.0f : 0.0f;
-        c.layerParams[idx][1] = active && LayerUsesNearest(in, i) ? 1.0f : 0.0f;
+        const bool nearest = c.astroGrid[3] > 0.0f
+            ? l.textureWidth == in.imageWidth && l.textureHeight == in.imageHeight
+            : LayerUsesNearest(in, i);
+        c.layerParams[idx][1] = active && nearest ? 1.0f : 0.0f;
         c.layerParams[idx][2] = l.encoding == LayerEncoding::LinearHalf ? 1.0f : 0.0f;
     }
 
@@ -169,8 +192,11 @@ std::array<float, 4> ShadePixel(const RenderConstants& c, float px, float py, co
     if (c.view[3] == 0.0f || !(c.view[0] > 0.0f)) {
         return {0.0f, 0.0f, 0.0f, 0.0f};
     }
-    const float ix = (px - c.view[1]) / c.view[0];
-    const float iy = (py - c.view[2]) / c.view[0];
+    const bool grid = c.astroGrid[3] > 0.0f;
+    const float ix = grid ? GridCoordinate(px, c.astroGrid[0], c.astroGrid[2], c.target[0], c.image[0])
+                          : (px - c.view[1]) / c.view[0];
+    const float iy = grid ? GridCoordinate(py, c.astroGrid[1], c.astroGrid[2], c.target[1], c.image[1])
+                          : (py - c.view[2]) / c.view[0];
     if (ix < 0.0f || iy < 0.0f || ix >= c.image[0] || iy >= c.image[1]) {
         return {0.0f, 0.0f, 0.0f, 0.0f};  // outside the picture: transparent (Mica shows through)
     }

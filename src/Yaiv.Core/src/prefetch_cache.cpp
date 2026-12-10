@@ -157,7 +157,7 @@ std::size_t PrefetchCache::Remap(const std::function<std::int64_t(std::int64_t)>
                 out.push_back(std::move(entry));
                 continue;
             }
-            const FrameKey newKey{index, key.tier};
+            const FrameKey newKey{index, key.tier, key.astroLinear};
             const auto [it, inserted] = remapped.emplace(newKey, std::move(entry));
             if (!inserted) {
                 out.push_back(std::move(it->second));  // two old keys onto one: keep neither ambiguity

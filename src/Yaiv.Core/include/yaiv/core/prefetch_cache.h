@@ -23,15 +23,16 @@ namespace yaiv::core {
 struct FrameKey {
     std::int64_t index = -1;
     QualityTier tier = QualityTier::Preview;
+    bool astroLinear = false;
 
     friend bool operator==(const FrameKey& a, const FrameKey& b) noexcept {
-        return a.index == b.index && a.tier == b.tier;
+        return a.index == b.index && a.tier == b.tier && a.astroLinear == b.astroLinear;
     }
 };
 
 struct FrameKeyHash {
     std::size_t operator()(const FrameKey& k) const noexcept {
-        return std::hash<std::int64_t>{}(k.index * 2 + static_cast<std::int64_t>(k.tier));
+        return std::hash<std::int64_t>{}(k.index * 4 + static_cast<std::int64_t>(k.tier) * 2 + k.astroLinear);
     }
 };
 

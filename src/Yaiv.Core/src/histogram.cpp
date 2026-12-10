@@ -38,6 +38,94 @@ void Count(Histogram& h, std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcep
 
 }  // namespace
 
+void LuminanceAccumulator::Add(double value) noexcept {
+    if (!std::isfinite(value)) {
+        return;
+    }
+    if (stats_.count == 0 && blockCount_ == 0) {
+        stats_.minimum = stats_.maximum = value;
+    }
+    stats_.minimum = std::min(stats_.minimum, value);
+    stats_.maximum = std::max(stats_.maximum, value);
+    if (blockCount_ == 0) {
+        origin_ = value;
+    }
+    const double delta = value - origin_;
+    sum_ += delta;
+    squares_ += delta * delta;
+    if (++blockCount_ == 1024) {
+        Flush();
+    }
+}
+
+void LuminanceAccumulator::Flush() noexcept {
+    if (blockCount_ == 0) {
+        return;
+    }
+    const double blockMean = origin_ + sum_ / blockCount_;
+    const double delta = blockMean - stats_.mean;
+    const auto total = stats_.count + blockCount_;
+    const double fraction = static_cast<double>(blockCount_) / static_cast<double>(total);
+    m2_ += std::max(0.0, squares_ - sum_ * sum_ / blockCount_) +
+           delta * delta * static_cast<double>(stats_.count) * fraction;
+    stats_.mean += delta * fraction;
+    stats_.count = total;
+    blockCount_ = 0;
+    sum_ = squares_ = 0.0;
+}
+
+LuminanceStats LuminanceAccumulator::Finish() noexcept {
+    Flush();
+    if (stats_.count != 0) {
+        stats_.deviation = std::sqrt(m2_ / static_cast<double>(stats_.count));
+    }
+    return stats_;
+}
+
+LuminanceStats ComputeLuminance(const FrameBuffer& frame, CancellationToken cancel) {
+    if (!frame.Valid()) {
+        return {};
+    }
+    static const auto linear = [] {
+        std::array<float, 256> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            values[i] = SrgbToLinear(static_cast<float>(i) / 255.0f);
+        }
+        return values;
+    }();
+    LuminanceAccumulator tally;
+    for (std::uint32_t y = 0; y < frame.Height(); ++y) {
+        if (cancel.IsCancelled()) {
+            return {};
+        }
+        if (frame.Format() == PixelFormat::Bgra8Premultiplied) {
+            const auto* p = reinterpret_cast<const std::uint8_t*>(frame.Row(y));
+            for (std::uint32_t x = 0; x < frame.Width(); ++x, p += 4) {
+                const auto a = p[3];
+                if (a != 0) {
+                    const auto r = a == 255 ? p[2] : Unpremultiply8(p[2], a);
+                    const auto g = a == 255 ? p[1] : Unpremultiply8(p[1], a);
+                    const auto b = a == 255 ? p[0] : Unpremultiply8(p[0], a);
+                    tally.Add(0.2126 * linear[r] + 0.7152 * linear[g] + 0.0722 * linear[b]);
+                }
+            }
+        } else if (frame.Format() == PixelFormat::Rgba16FloatPremultiplied) {
+            const auto* row = frame.Row(y);
+            for (std::uint32_t x = 0; x < frame.Width(); ++x) {
+                std::uint16_t p[4];
+                std::memcpy(p, row + static_cast<std::size_t>(x) * sizeof(p), sizeof(p));
+                const double a = HalfToFloat(p[3]);
+                if (a > 0 && std::isfinite(a)) {
+                    const double value = (0.2126 * HalfToFloat(p[0]) + 0.7152 * HalfToFloat(p[1]) +
+                                          0.0722 * HalfToFloat(p[2])) / a;
+                    tally.Add(std::isfinite(value) ? std::max(0.0, value) : value);
+                }
+            }
+        }
+    }
+    return tally.Finish();
+}
+
 std::uint32_t HistogramSampleStep(std::uint32_t width, std::uint32_t height, std::size_t maxSamples) noexcept {
     if (width == 0 || height == 0 || maxSamples == 0) {
         return 1;

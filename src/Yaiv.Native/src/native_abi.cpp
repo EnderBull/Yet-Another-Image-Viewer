@@ -725,6 +725,40 @@ yaiv_status YAIV_CALL yaiv_image_compute_histogram(const yaiv_image* image, uint
     }
 }
 
+yaiv_status YAIV_CALL yaiv_measure_luminance(const yaiv_image* image, const char* astroPath,
+                                           int32_t* cancelFlag, yaiv_luminance_stats* result) {
+    if (!result || (!astroPath && (!image || !image->image))) {
+        return YAIV_E_INVALID_ARG;
+    }
+    *result = {};
+    const yaiv::core::CancellationToken cancel(cancelFlag);
+    try {
+        yaiv::core::LuminanceStats stats;
+        if (astroPath) {
+            const auto ext = yaiv::core::ExtractExtension(astroPath);
+            if (ext != "fit" && ext != "fits" && ext != "fts" && ext != "fz" && ext != "xisf") {
+                return YAIV_E_UNSUPPORTED;
+            }
+            yaiv::core::ScopedDecodeThreadLimit limit(1);
+            yaiv::core::DecodeRequest request;
+            request.cancel = cancel;
+            request.sourceLuminance = &stats;
+            const auto decoded = yaiv::native::Registry().Decode(astroPath, request);
+            if (decoded.status != yaiv::core::DecodeStatus::Ok) {
+                return FromDecodeStatus(decoded.status);
+            }
+        } else {
+            stats = yaiv::core::ComputeLuminance(image->image->frame, cancel);
+        }
+        *result = {stats.count, stats.minimum, stats.maximum, stats.mean, stats.deviation};
+        return cancel.IsCancelled() ? YAIV_E_CANCELLED : YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
 yaiv_status YAIV_CALL yaiv_dock_layout(const yaiv_dock_params* params, int32_t first, yaiv_dock_item* items,
                                        int32_t itemCount, yaiv_dock_result* outResult) {
     if (params == nullptr || params->struct_size < sizeof(yaiv_dock_params) || params->count < 0 || first < 0 ||

@@ -87,6 +87,9 @@ struct FitsPlanes {
     bool Valid() const noexcept;
 };
 
+LuminanceStats MeasureAstronomicalLuminance(const FitsPlanes& planes, CancellationToken cancel,
+                                          double integerWhite = 0);
+
 // Malvar-He-Cutler demosaic of a CFA plane into 3 planes (same size).
 // Non-finite inputs are treated as 0. Returns false on invalid input / OOM.
 bool DebayerMalvar(const FitsPlanes& cfa, BayerPattern pattern, FitsPlanes& rgb);

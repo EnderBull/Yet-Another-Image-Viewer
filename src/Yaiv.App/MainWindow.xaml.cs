@@ -222,6 +222,7 @@ public sealed partial class MainWindow : Window
             }
             RequestFullIfNeeded();
         };
+        Viewer.AstroGridDetailReady += (_, _) => UpdateAstroGridButton(ImageIsAstronomical);
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
         Viewer.RightTapped += (_, e) =>
         {
@@ -271,6 +272,7 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            CancelLuminance();
             ++_openGeneration;
             _openingPreview?.TrySetResult(null);
             StopSingleInstanceHost();
@@ -1172,6 +1174,7 @@ public sealed partial class MainWindow : Window
         }
 
         _sequence++;
+        CancelLuminance(clear: true);
         _loader.CancelFull();
         _awaitFullIndex = -1;
         _cache.SetCurrent(index);
@@ -1199,6 +1202,7 @@ public sealed partial class MainWindow : Window
         try
         {
             _cache = new NativeFrameCache(AppConfig.Cache.ToSnapshot());
+            SyncAstroGridPrefetch();
             UpdateCacheViewport();
         }
         catch (Exception ex) when (ex is OutOfMemoryException or DllNotFoundException or EntryPointNotFoundException)
@@ -1255,8 +1259,18 @@ public sealed partial class MainWindow : Window
                 return;
             }
             NativeImageInfo info = image.Info;
-            Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
-            Viewer.SetPreview(image);  // uploaded to the GPU (shared pixels, no UI-thread bitmap copy)
+            Viewer.SetAstroGrid(_astroGridEnabled && image.IsAstronomical && Viewer.SupportsAstroGrid,
+                newImage: _replaceAstroRenditionSequence != _sequence);
+            if (_replaceAstroRenditionSequence == _sequence)
+            {
+                _replaceAstroRenditionSequence = -1;
+                Viewer.ReplaceRendition(image);
+            }
+            else
+            {
+                Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
+                Viewer.SetPreview(image);
+            }
             UpdateStatusBarMetadata(path, image, readColorProfile: !playback);
             OnImageShown(path, image, playback);
         }
@@ -1338,6 +1352,7 @@ public sealed partial class MainWindow : Window
                 return;  // (FITS: an Auto-STF cache frame must not replace the chosen rendition)
             }
             Viewer.SetFull(image);
+            RefreshFullInfo(image);
             if (image.IsEmbeddedPreview && !_rawFallbackHintShown)
             {
                 _rawFallbackHintShown = true;
@@ -1414,6 +1429,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _playing = true;
+        CancelLuminance(clear: true);
         _arrowHeld = true;
         _playDirection = direction < 0 ? -1 : 1;
         _awaitIndex = -1;
@@ -1502,6 +1518,7 @@ public sealed partial class MainWindow : Window
     private void RequestPreview(string path, int index, (uint Width, uint Height)? box = null)
     {
         _sequence++;
+        CancelLuminance(clear: true);
         _loader.CancelFull();
         (uint width, uint height) = box ?? PreviewBox();
         _loader.RequestPreview(_sequence, index, path, width, height);
@@ -1551,6 +1568,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             NativeImageInfo info = frame.Image!.Info;
+            Viewer.SetAstroGrid(_astroGridEnabled && frame.Image.IsAstronomical && Viewer.SupportsAstroGrid, newImage: true);
             Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
             Viewer.SetPreview(frame.Image);
             if (frame.Index == -1 && frame.Sequence == _sequence && _viewerMode)
@@ -1576,12 +1594,7 @@ public sealed partial class MainWindow : Window
                 return;  // (FITS: the stretch toggle supplies its own full-resolution rendition)
             }
             Viewer.SetFull(frame.Image!);
-            _infoRenderedSequence = -1;
-            if (_infoOpen)
-            {
-                KeepInfoImage(frame.Image);
-                RefreshInfoDrawer();
-            }
+            RefreshFullInfo(frame.Image!);
         }
     }
 
@@ -1611,7 +1624,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        if (ImageIsAstronomical && _currentPath is not null && _shownSequence == _sequence)
+        if (ImageIsAstronomical && !AstroGridUsesCache && _currentPath is not null && _shownSequence == _sequence)
         {
             if (_fitsRenditionSequence == _sequence)
             {
@@ -1911,7 +1924,7 @@ public sealed partial class MainWindow : Window
             _fitsRenditionSequence = -1;
             _fitsCancel?.Cancel();
         }
-        if (ImageIsAstronomical && _fitsLinear && !playback && _fitsRenditionSequence != _shownSequence)
+        if (ImageIsAstronomical && _fitsLinear && !AstroGridUsesCache && !playback && _fitsRenditionSequence != _shownSequence)
         {
             ApplyFitsRendition(path);  // session is in linear mode: replace the Auto-STF cache frame
         }
@@ -1927,6 +1940,7 @@ public sealed partial class MainWindow : Window
             }
         }
         UpdateImageTools();
+        WatchAstroGridDetail(playback);
     }
 
     private void UpdateImageTools()
@@ -1940,6 +1954,7 @@ public sealed partial class MainWindow : Window
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
         HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
         FitsButton.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
+        UpdateAstroGridButton(fits);
         BackgroundButton.Visibility = alpha ? Visibility.Visible : Visibility.Collapsed;
         ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits ? Visibility.Visible : Visibility.Collapsed;
 
@@ -2036,7 +2051,7 @@ public sealed partial class MainWindow : Window
                 if (anim) toolsW += showAnimCounter ? 186.0 : 108.0;
                 if (ico) toolsW += 98.0;
                 if (hdr) toolsW += 50.0;
-                if (fits) toolsW += _fitsLinear ? 58.0 : 70.0; // "原亮度" / "自动拉伸" + padding
+                if (fits) toolsW += (_fitsLinear ? 58.0 : 70.0) + (AstroGridActive ? 105.0 : 58.0);
                 if (alpha) toolsW += 38.0;
                 toolsW += 16.0; // divider + spacing
             }
@@ -2132,9 +2147,17 @@ public sealed partial class MainWindow : Window
             return;
         }
         _fitsLinear = !_fitsLinear;
+        SyncAstroGridPrefetch();
         ShowHint(_fitsLinear ? $"{_astroImageFormat}：原始线性亮度" : $"{_astroImageFormat}：自动拉伸（Auto-STF）");
         UpdateImageTools();
-        ApplyFitsRendition(_currentPath);
+        if (AstroGridUsesCache)
+        {
+            RefreshAstroGridRendition();
+        }
+        else
+        {
+            ApplyFitsRendition(_currentPath);
+        }
     }
 
     /// <summary>
@@ -2169,6 +2192,7 @@ public sealed partial class MainWindow : Window
                     return;
                 }
                 Viewer.ReplaceRendition(preview);
+                RefreshFullInfo(preview);
                 UpdateImageTools();
             }
             (status, NativeImage? full) = await Task.Run(() =>
@@ -2183,6 +2207,7 @@ public sealed partial class MainWindow : Window
                 if (!Stale() && status == NativeStatus.Ok && full is not null)
                 {
                     Viewer.SetFull(full);
+                    RefreshFullInfo(full);
                 }
             }
         }
@@ -2990,6 +3015,9 @@ public sealed partial class MainWindow : Window
     private void BeginEditing(string path, NativeImage source, bool animated)
     {
         _editing = true;
+        CancelLuminance();
+        Viewer.SetAstroGrid(false);
+        SyncAstroGridPrefetch();
         // Nothing from the browsing pipeline may draw into the viewer while editing.
         _sequence++;
         _awaitIndex = -1;
@@ -3016,6 +3044,7 @@ public sealed partial class MainWindow : Window
     private async void OnEditorExited(object? sender, EditorExit exit)
     {
         _editing = false;
+        SyncAstroGridPrefetch();
         EditorHost.Visibility = Visibility.Collapsed;
         Viewer.Margin = new Thickness(0);
         Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
@@ -3283,7 +3312,8 @@ public sealed partial class MainWindow : Window
         _info?.SetOpen(open);
         if (open)
         {
-            if (!_viewerMode || _currentPath is null || _infoRenderedSequence != _shownSequence)
+            if (!_viewerMode || _currentPath is null || _infoRenderedSequence != _shownSequence ||
+                _luminanceResult is null || _luminanceSequence != _shownSequence)
             {
                 RefreshInfoDrawer();
             }
@@ -3291,6 +3321,7 @@ public sealed partial class MainWindow : Window
         else
         {
             // Zero cost while closed: no retained picture, no histogram work.
+            CancelLuminance();
             _infoRequest++;
             _infoImage?.Dispose();
             _infoImage = null;
@@ -3328,6 +3359,7 @@ public sealed partial class MainWindow : Window
         string? path = _currentPath;
         if (!_viewerMode || path is null || !Viewer.HasImage)
         {
+            CancelLuminance(clear: true);
             _infoRenderedSequence = -1;
             _info.ShowEmpty("尚未打开图片");
             return;
@@ -3341,11 +3373,17 @@ public sealed partial class MainWindow : Window
         NativeImage? image = _infoImageSequence == _shownSequence ? _infoImage?.Retain() : null;
         if (image is null && _cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
         {
-            if (_cache.TryGet(_currentIndex, QualityTier.Preview, out NativeImage? cached) == NativeStatus.Ok)
+            if (!ImageIsAstronomical && Viewer.HasFullResolution &&
+                _cache.TryGet(_currentIndex, QualityTier.Full, out NativeImage? full) == NativeStatus.Ok)
+            {
+                image = full;
+            }
+            else if (_cache.TryGet(_currentIndex, QualityTier.Preview, out NativeImage? cached) == NativeStatus.Ok)
             {
                 image = cached;
             }
         }
+        image ??= Viewer.RetainBaseImage();
         NativeImageInfo info = image?.Info ?? default;
         string format = FormatText.Text ?? string.Empty;
         ImageMetadataInfo? known = string.Equals(_shownMetadataPath, path, StringComparison.OrdinalIgnoreCase) ? _shownMetadata : null;
@@ -3354,6 +3392,7 @@ public sealed partial class MainWindow : Window
         NativeImageFlags flags = info.Flags | (_astroImageFormat == "FITS" ? NativeImageFlags.Fits : 0) |
                                  (Viewer.ImageIsHdr ? NativeImageFlags.Hdr : 0);
         float peak = info.ContentPeakNits;
+        RefreshLuminance(path, image, ImageIsAstronomical, targetSequence);
         _info.SetHistogram(null);
 
         InfoDrawerModel model;
@@ -3391,7 +3430,8 @@ public sealed partial class MainWindow : Window
         {
             image?.Dispose();
         }
-        if (request != _infoRequest || _info is null || !_infoOpen || !string.Equals(path, _currentPath, StringComparison.Ordinal))
+        if (request != _infoRequest || _info is null || !_infoOpen || _playing ||
+            targetSequence != _shownSequence || !string.Equals(path, _currentPath, StringComparison.Ordinal))
         {
             return;
         }

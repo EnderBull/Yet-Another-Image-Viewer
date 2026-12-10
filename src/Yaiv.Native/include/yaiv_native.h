@@ -429,6 +429,7 @@ YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_viewport(yaiv_cache* cache, uint32
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_current(yaiv_cache* cache, int32_t index);
 /* enabled: non-zero = burst. direction: +1 forward, -1 backward, 0 = keep. */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_burst(yaiv_cache* cache, int32_t enabled, int32_t direction);
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_astro_grid(yaiv_cache* cache, int32_t enabled, int32_t linear);
 /* Asynchronous top-priority decode of one frame. */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_request(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier);
 /* Non-blocking. YAIV_OK + *out_image (release with yaiv_image_release), YAIV_E_PENDING,
@@ -518,7 +519,7 @@ typedef struct yaiv_render_params {
     int32_t hdr_content;           /* picture is HDR (YAIV_IMAGE_HDR); also inferred from layers */
     float content_peak_nits;       /* 0 = from the textures / 1000 */
     int32_t tone_map_operator;     /* 0 = Reinhard-Jodie shoulder, 1 = ACES fitted */
-    int32_t reserved;
+    int32_t astro_grid;            /* 1 = nine original-scale regions */
 } yaiv_render_params;
 
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_create(const yaiv_renderer_config* config, yaiv_renderer** out_renderer);
@@ -623,6 +624,18 @@ typedef struct yaiv_histogram {
  * Thread-safe (the image is immutable). */
 YAIV_API yaiv_status YAIV_CALL yaiv_image_compute_histogram(const yaiv_image* image, uint32_t max_samples,
                                                             yaiv_histogram* out_histogram);
+
+typedef struct yaiv_luminance_stats {
+    uint64_t count;
+    double minimum;
+    double maximum;
+    double mean;
+    double deviation;
+} yaiv_luminance_stats;
+
+/* Pass a decoded frame for ordinary images or a path for unstretched FITS/XISF. */
+YAIV_API yaiv_status YAIV_CALL yaiv_measure_luminance(const yaiv_image* image, const char* astro_path,
+                                                     int32_t* cancel_flag, yaiv_luminance_stats* result);
 
 /* ---- Phase 4: Dock-style filmstrip magnification (decision Q4 / Q11) ---- */
 
