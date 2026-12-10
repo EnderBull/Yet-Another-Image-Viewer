@@ -58,3 +58,21 @@
 2. 另测 FIT/FITS、压缩 FITS 和缺图的 ARW、NEF。针对实测缺图的类型逐个验证覆盖收益，保留能正常出图的系统路径。验收时检查进程隔离、内存占用、系统缓存、取消及卸载后的行为。
 
 参考微软的 [Shell 缩略图接口](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-ishellitemimagefactory-getimage)、[WIC 缩略图注册](https://learn.microsoft.com/en-us/windows/win32/wic/-wic-integrationregentries)和[缩略图缓存行为](https://learn.microsoft.com/en-us/windows/win32/shell/thumbnail-providers)。
+
+## 2026-12-10 JPG 缩略图原型验收
+
+用户批准制作 JPG 原型并对照实测资源管理器首屏、滚动以及盯帧图库。基线为本机 `main` 的 `efe459d`。原型与测试数据放在 `.cache/phase15/jpeg-prototype/`，仅用独立临时文件类型，由 Windows 隔离进程调用。正式接入待确认。FITS 与 RAW 暂缓。
+
+原型以 `IInitializeWithStream` 和 `IThumbnailProvider` 接收 JPG，复用项目现有的 libjpeg-turbo 缩小解码、Exif 方向和色彩转换。注册作用域限当前用户的临时类型，采用 Windows 的默认进程隔离和缩略图缓存。对照使用 Windows 自带的 Photo Thumbnail Provider，前一轮已确认它也是本机 Windows 照片设为默认应用时使用的组件。测试期间实际 `.jpg` 仍由盯帧打开。
+
+在同一台 Windows 11 电脑和 D 盘 SSD 上做了三轮。每轮把三张约 1000–1240 万像素的真实 JPG 按固定随机顺序复制为 160 个文件，三个测试方式使用字节相同、路径独立的副本。资源管理器用相同大小的窗口和 96 像素大图标，每个首屏及滚动后视口均核对到 40 个真实照片缩略图。图库用同样大小的窗口，按自身布局独立显示，首屏约 30 个可见缩略图。从已打开窗口进入文件夹或滚动四格开始计时，按约 27 毫秒间隔采样，记录画面达到最终缩略图区 95% 时的耗时。滚动在首屏稳定后触发，对照与原型等候时间一致。
+
+| 端到端画面指标（三轮中位数） | Windows 自带组件 | 资源管理器 JPG 原型 | 盯帧图库 |
+| --- | ---: | ---: | ---: |
+| 首次打开目录，首屏补齐 | 11.560 秒 | 5.937 秒 | 1.423 秒 |
+| 往下滚四格，新画面补齐 | 6.730 秒 | 3.612 秒 | 0.238 秒 |
+| 有缓存时重新打开，首屏补齐 | 0.167 秒 | 0.157 秒 | 0.681 秒 |
+
+- 原型首次首屏耗时缩短 48.6%，达到至少下降 30% 的门槛。滚动补齐耗时缩短 46.3%，两个资源管理器方案都在滚动后的首个采样帧看见画面移动，缓存重开耗时都约 0.16 秒。图库首屏和滚动补齐仍明显快于原型，其布局与调度作为体验参照。
+- 三张真实 sRGB 照片、带内嵌缩略图及 Exif 方向的竖拍样片、合成的带增益图 HDR JPEG 均通过缩略图生成和缓存复取。竖拍方向正确，原型的 SDR 缩略图与系统缩略图逐像素比较，五组平均绝对 RGB 差约 0.29–0.46/255。另确认合成样片能被现有解码器识别为 FP16 HDR。
+- 代码、原始画面、按帧数据及汇总保存在 `.cache/phase15/jpeg-prototype/`，本轮汇总为 `measure-89f89df211/summary.json`。已检查临时注册全部移除，实际 `.jpg` 仍关联盯帧。正式接入等用户确认，FITS 与 RAW 暂缓。
