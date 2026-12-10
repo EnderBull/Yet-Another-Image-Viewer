@@ -198,6 +198,26 @@ if(TARGET lcms2::lcms2)
     list(APPEND _yaiv_codecs_enabled "LCMS2")
 endif()
 
+# A separate shell component keeps the Explorer decoder independent of WinUI,
+# Direct3D, and the other image codecs. Reuse the application's JPEG path.
+if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2)
+    add_library(Yaiv.JpegThumbnail SHARED
+        src/shell/jpeg_thumbnail_provider.cpp
+        src/shell/jpeg_thumbnail_provider.def
+        src/codecs/jpeg_decoder.cpp
+        src/codecs/codec_common.cpp
+        src/color/icc_transform.cpp
+    )
+    target_include_directories(Yaiv.JpegThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(Yaiv.JpegThumbnail PRIVATE YAIV_HAVE_TURBOJPEG=1 YAIV_HAVE_LCMS2=1)
+    target_link_libraries(Yaiv.JpegThumbnail PRIVATE Yaiv::Core libjpeg-turbo::turbojpeg-static lcms2::lcms2 ole32 gdi32 uuid)
+    if(YAIV_LCMS2_FASTFLOAT_LIB)
+        target_link_libraries(Yaiv.JpegThumbnail PRIVATE "${YAIV_LCMS2_FASTFLOAT_LIB}")
+        target_compile_definitions(Yaiv.JpegThumbnail PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
+    endif()
+    set_target_properties(Yaiv.JpegThumbnail PROPERTIES PREFIX "")
+endif()
+
 # libjxl ships pkg-config files rather than CMake config targets in vcpkg.
 find_path(YAIV_JXL_INCLUDE_DIR NAMES jxl/decode.h)
 find_library(YAIV_JXL_LIB NAMES jxl)

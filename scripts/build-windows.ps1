@@ -146,7 +146,7 @@ if ((Test-Path $vcpkgToolchain) -and (Test-Path (Join-Path $vcpkgInstalled 'x64-
 }
 Invoke-Checked 'cmake' $cmakeArgs
 
-Write-Step 'Building Yaiv.Core / Yaiv.Native.dll / unit tests'
+Write-Step 'Building Yaiv.Core / native DLLs / unit tests'
 Invoke-Checked 'cmake' @('--build', $BuildDir, '--config', $Configuration)
 
 $NativeBinDir = Join-Path $BuildDir 'bin'
@@ -162,8 +162,10 @@ if (-not $SkipTests) {
 }
 
 if ($RequireReleaseCodecs) {
-    $nativeHash = (Get-FileHash -LiteralPath $NativeDll -Algorithm SHA256).Hash
-    Set-Content -LiteralPath "$NativeDll.release-codecs.sha256" -Value $nativeHash -Encoding Ascii
+    foreach ($dll in @($NativeDll, (Join-Path $NativeBinDir 'Yaiv.JpegThumbnail.dll'))) {
+        $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
+        Set-Content -LiteralPath "$dll.release-codecs.sha256" -Value $hash -Encoding Ascii
+    }
 }
 
 if (-not $SkipApp) {

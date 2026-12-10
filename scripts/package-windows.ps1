@@ -14,8 +14,9 @@ $ErrorActionPreference = 'Stop'
 $repoRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $cacheRoot = Join-Path $repoRoot '.cache'
 $appProject = Join-Path $repoRoot 'src\Yaiv.App\Yaiv.App.csproj'
-$nativeDll = Join-Path $cacheRoot 'windows-build\Release\bin\Yaiv.Native.dll'
-$nativeProof = "$nativeDll.release-codecs.sha256"
+$nativeBin = Join-Path $cacheRoot 'windows-build\Release\bin'
+$nativeDll = Join-Path $nativeBin 'Yaiv.Native.dll'
+$jpegThumbnailDll = Join-Path $nativeBin 'Yaiv.JpegThumbnail.dll'
 if (-not $Version) {
     [xml]$project = Get-Content -LiteralPath $appProject -Raw
     $Version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText.Trim()
@@ -39,6 +40,18 @@ function Invoke-Checked([string]$File, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) {
         throw "'$File' failed with exit code $LASTEXITCODE."
     }
+}
+
+function Get-VerifiedNativeHash([string]$Path) {
+    $proof = "$Path.release-codecs.sha256"
+    if (-not ((Test-Path -LiteralPath $Path -PathType Leaf) -and (Test-Path -LiteralPath $proof -PathType Leaf))) {
+        throw "A verified full-codec build of '$Path' is required. Run build-windows.ps1 -Configuration Release -RequireReleaseCodecs."
+    }
+    $hash = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+    if ($hash -ne (Get-Content -LiteralPath $proof -Raw).Trim()) {
+        throw "'$Path' changed after the full-codec build. Rebuild it with -RequireReleaseCodecs."
+    }
+    return $hash
 }
 
 function Get-InnoCompiler {
@@ -130,14 +143,7 @@ try {
         & (Join-Path $PSScriptRoot 'build-windows.ps1') -Configuration Release -SkipApp -RequireReleaseCodecs
     }
 
-    if (-not ((Test-Path -LiteralPath $nativeDll -PathType Leaf) -and
-              (Test-Path -LiteralPath $nativeProof -PathType Leaf))) {
-        throw 'A verified full-codec native build is required. Run build-windows.ps1 -Configuration Release -RequireReleaseCodecs.'
-    }
-    $nativeHash = (Get-Content -LiteralPath $nativeProof -Raw).Trim()
-    if ((Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash -ne $nativeHash) {
-        throw 'The native DLL changed after the full-codec build. Rebuild it with -RequireReleaseCodecs.'
-    }
+    $nativeHash = Get-VerifiedNativeHash $nativeDll
 
     # The WinUI build output includes the unpackaged app's XBF pages and PRI index.
     Write-Host 'Staging the Release x64 application...'
@@ -170,6 +176,14 @@ try {
         return
     }
 
+    # Hash the verified snapshot as well, in case a rebuild overlaps staging.
+    $jpegThumbnailHash = Get-VerifiedNativeHash $jpegThumbnailDll
+    $jpegThumbnailSource = Join-Path $packageDir 'Yaiv.JpegThumbnail.dll'
+    Copy-Item -LiteralPath $jpegThumbnailDll -Destination $jpegThumbnailSource
+    if ((Get-FileHash -LiteralPath $jpegThumbnailSource -Algorithm SHA256).Hash -ne $jpegThumbnailHash) {
+        throw 'The JPEG thumbnail DLL changed during staging.'
+    }
+    $jpegThumbnailFileName = "Yaiv.JpegThumbnail-$($jpegThumbnailHash.Substring(0,16).ToLowerInvariant()).dll"
     $iscc = Get-InnoCompiler
     $runtimeInstaller = Get-DotNetRuntimeInstaller $DotNetRuntimeInstaller $tempDir
     $baseName = "Yaiv-Setup-$Version-x64"
@@ -178,7 +192,8 @@ try {
     $innoScript = Join-Path $repoRoot 'installer\yaiv.iss'
     Write-Host "Compiling the installer with $iscc..."
     Invoke-Checked $iscc @("/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
-        "/DOutputBaseFilename=$baseName", "/DDotNetRuntimeInstaller=$runtimeInstaller", $innoScript)
+        "/DOutputBaseFilename=$baseName", "/DDotNetRuntimeInstaller=$runtimeInstaller",
+        "/DJpegThumbnailSource=$jpegThumbnailSource", "/DJpegThumbnailFileName=$jpegThumbnailFileName", $innoScript)
 
     $compiled = Get-Item -LiteralPath (Join-Path $buildOutput "$baseName.exe")
     if ($compiled.Length -le 0) {

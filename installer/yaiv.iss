@@ -2,6 +2,8 @@
 #define MyAppName "盯帧 (Yet Another Image Viewer)"
 #define MyAppExe "Yaiv.exe"
 #define PublisherUrl "https://github.com/EnderBull/Yet-Another-Image-Viewer"
+#define JpegThumbnailClsid "ED79935B-11D5-46EB-BB3C-65C707820086"
+#define ThumbnailProviderIid "E357FCCD-A995-4576-B01F-234630154E96"
 
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
@@ -68,6 +70,9 @@ Name: "assoc"; Description: "{cm:RegisterAssociations}"
 Source: "{#DotNetRuntimeInstaller}"; DestName: "dotnet-runtime-10-win-x64.exe"; Flags: dontcopy
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+; Explorer can keep an older DLL loaded. Each distinct binary gets its own
+; path tracked by the uninstaller.
+Source: "{#JpegThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#JpegThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
 #endsub
@@ -106,6 +111,12 @@ Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\shell\open\com
 #for {RemainingExtensions = Copy(Formats[FormatIndex], Pos("|", Formats[FormatIndex]) + 1, Len(Formats[FormatIndex])) + " "; Len(RemainingExtensions) > 0; RemainingExtensions = Copy(RemainingExtensions, Pos(" ", RemainingExtensions) + 1, Len(RemainingExtensions))} RegisterExt
 #endsub
 #for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} RegisterFormat
+
+; Attach only to Yaiv's JPEG class. ARM64 Explorer keeps the Windows handler.
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv JPEG Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#JpegThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.JPEG\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#JpegThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime
