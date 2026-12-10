@@ -3,6 +3,22 @@
 #define MyAppExe "Yaiv.exe"
 #define PublisherUrl "https://github.com/EnderBull/Yet-Another-Image-Viewer"
 
+; The format name identifies its stable ProgID and its icon file. Keep the
+; suffixes in sync with the native decoder registry.
+#dim Formats[33] { \
+  "JPEG|.jpg .jpeg .jpe .jfif", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
+  "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
+  "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
+  "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", "RWL RAW|.rwl", \
+  "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
+  "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
+#define FormatName(int Index) Copy(Formats[Index], 1, Pos("|", Formats[Index]) - 1)
+#define FormatKey(int Index) StringChange(FormatName(Index), " ", "")
+#define FormatIndex
+#define RemainingExtensions ""
+#define Extension ""
+#define FormatProgId(int Index) "Yaiv.Image." + FormatKey(Index)
+
 [Setup]
 AppId={{8C9E5A34-5D4F-4E9B-9A2E-7C6B4D1E9F20}
 AppName={#MyAppName}
@@ -52,6 +68,10 @@ Name: "assoc"; Description: "{cm:RegisterAssociations}"
 Source: "{#DotNetRuntimeInstaller}"; DestName: "dotnet-runtime-10-win-x64.exe"; Flags: dontcopy
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
+#sub InstallFormatIcon
+Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
+#endsub
+#for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} InstallFormatIcon
 
 [Icons]
 Name: "{group}\盯帧"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{app}"
@@ -72,33 +92,17 @@ Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities"; ValueType: str
 Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities"; ValueType: string; ValueName: "ApplicationDescription"; ValueData: "极速、全格式、真 HDR Windows 11 看图软件"; Tasks: assoc
 Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueName: "YetAnotherImageViewer"; ValueData: "Software\YetAnotherImageViewer\Capabilities"; Tasks: assoc; Flags: uninsdeletevalue
 
-; The format name also identifies its stable ProgID. Keep the suffixes in sync
-; with the native decoder registry.
-#dim Formats[33] { \
-  "JPEG|.jpg .jpeg .jpe .jfif", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
-  "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
-  "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
-  "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", "RWL RAW|.rwl", \
-  "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
-  "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
-#define FormatIndex
-#define TypeName ""
-#define ProgId ""
-#define RemainingExtensions ""
-#define Extension ""
 #sub RegisterExt
 #expr Extension = Copy(RemainingExtensions, 1, Pos(" ", RemainingExtensions) - 1)
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: "{#Extension}"; ValueData: ""; Tasks: assoc
-Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: "{#Extension}"; ValueData: "{#ProgId}"; Tasks: assoc
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: "{#Extension}"; ValueData: "{#FormatProgId(FormatIndex)}"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\{#Extension}\OpenWithProgids"; ValueType: none; ValueName: "Yaiv.Image"; Tasks: assoc; Flags: deletevalue
-Root: HKA; Subkey: "Software\Classes\{#Extension}\OpenWithProgids"; ValueType: string; ValueName: "{#ProgId}"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\{#Extension}\OpenWithProgids"; ValueType: string; ValueName: "{#FormatProgId(FormatIndex)}"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
 #endsub
 #sub RegisterFormat
-#expr TypeName = Copy(Formats[FormatIndex], 1, Pos("|", Formats[FormatIndex]) - 1)
-#expr ProgId = "Yaiv.Image." + StringChange(TypeName, " ", "")
-Root: HKA; Subkey: "Software\Classes\{#ProgId}"; ValueType: string; ValueData: "{cm:AssociatedImageType,{#TypeName}}"; Tasks: assoc; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\{#ProgId}\DefaultIcon"; ValueType: string; ValueData: "{app}\Yaiv.exe,0"; Tasks: assoc
-Root: HKA; Subkey: "Software\Classes\{#ProgId}\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}"; ValueType: string; ValueData: "{cm:AssociatedImageType,{#FormatName(FormatIndex)}}"; Tasks: assoc; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\DefaultIcon"; ValueType: string; ValueData: """{app}\format-icons\{#FormatKey(FormatIndex)}.ico"",0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
 #for {RemainingExtensions = Copy(Formats[FormatIndex], Pos("|", Formats[FormatIndex]) + 1, Len(Formats[FormatIndex])) + " "; Len(RemainingExtensions) > 0; RemainingExtensions = Copy(RemainingExtensions, Pos(" ", RemainingExtensions) + 1, Len(RemainingExtensions))} RegisterExt
 #endsub
 #for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} RegisterFormat
