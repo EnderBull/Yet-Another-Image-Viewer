@@ -204,6 +204,7 @@ if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2)
     add_library(Yaiv.JpegThumbnail SHARED
         src/shell/jpeg_thumbnail_provider.cpp
         src/shell/jpeg_thumbnail_provider.def
+        src/shell/progressive_jpeg_thumbnail.cpp
         src/codecs/jpeg_decoder.cpp
         src/codecs/codec_common.cpp
         src/color/icc_transform.cpp

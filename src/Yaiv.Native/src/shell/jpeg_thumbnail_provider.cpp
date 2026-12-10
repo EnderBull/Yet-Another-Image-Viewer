@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "codecs/jpeg_decoder.h"
+#include "shell/progressive_jpeg_thumbnail.h"
 
 namespace {
 
@@ -26,10 +27,12 @@ constexpr long long kMaxSourcePixels = 100000000;
 constexpr UINT kMaxThumbnailEdge = 1024;
 std::atomic<long> g_activeObjects{0};
 
-bool CanDecodeJpeg(const std::vector<unsigned char>& data) {
+enum class JpegKind { Unsupported, Regular, Progressive };
+
+JpegKind InspectJpeg(const std::vector<unsigned char>& data) {
     tjhandle decoder = tj3Init(TJINIT_DECOMPRESS);
     if (!decoder) {
-        return false;
+        return JpegKind::Unsupported;
     }
     const bool headerRead = tj3DecompressHeader(decoder, data.data(), data.size()) == 0;
     const int width = tj3Get(decoder, TJPARAM_JPEGWIDTH);
@@ -37,8 +40,12 @@ bool CanDecodeJpeg(const std::vector<unsigned char>& data) {
     const bool supported = headerRead && width > 0 && height > 0 &&
         static_cast<long long>(width) * height <= kMaxSourcePixels &&
         tj3Get(decoder, TJPARAM_PRECISION) == 8 && tj3Get(decoder, TJPARAM_LOSSLESS) == 0;
+    const bool progressive = supported && tj3Get(decoder, TJPARAM_PROGRESSIVE) == 1;
     tj3Destroy(decoder);
-    return supported;
+    if (!supported) {
+        return JpegKind::Unsupported;
+    }
+    return progressive ? JpegKind::Progressive : JpegKind::Regular;
 }
 
 class JpegThumbnail final : public IThumbnailProvider, public IInitializeWithStream {
@@ -132,7 +139,8 @@ private:
             }
             offset += actual;
         }
-        if (!CanDecodeJpeg(data)) {
+        const auto kind = InspectJpeg(data);
+        if (kind == JpegKind::Unsupported) {
             return WINCODEC_ERR_BADIMAGE;
         }
 
@@ -143,7 +151,13 @@ private:
         request.maxHeight = edge;
         request.applyExifOrientation = true;
         request.allowHdrPromotion = false;
-        const auto decoded = yaiv::native::codecs::DecodeJpegMemory(data.data(), data.size(), request, 0);
+        core::DecodeResult decoded;
+        if (kind == JpegKind::Progressive) {
+            decoded = yaiv::native::shell::TryDecodeProgressiveJpegThumbnail(data, request);
+        }
+        if (decoded.status != core::DecodeStatus::Ok) {
+            decoded = yaiv::native::codecs::DecodeJpegMemory(data.data(), data.size(), request, 0);
+        }
         const auto& frame = decoded.image.frame;
         if (decoded.status == core::DecodeStatus::OutOfMemory) {
             return E_OUTOFMEMORY;
