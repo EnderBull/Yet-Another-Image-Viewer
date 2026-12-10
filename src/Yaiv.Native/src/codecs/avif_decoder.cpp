@@ -111,6 +111,7 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
     return r;
 }
 
+#if !defined(YAIV_SHELL_AVIF_WEBP)
 class AvifSource final : public AnimationSource {
 public:
     explicit AvifSource(std::string_view path) : file_(path) {}
@@ -202,8 +203,11 @@ private:
     AvifPixels pixels_;
 };
 
+#endif
+
 }  // namespace
 
+#if !defined(YAIV_SHELL_AVIF_WEBP)
 DecodeResult AvifDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
@@ -238,7 +242,70 @@ DecodeResult AvifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     }
     return result;
 }
+#else
 
+core::DecodeResult DecodeAvifThumbnail(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request) {
+    if (core::SniffImageContainer(bytes.data(), bytes.size()) != core::ImageContainer::Avif) {
+        return {};
+    }
+    AvifDecoderPtr decoder(avifDecoderCreate(), avifDecoderDestroy);
+    if (!decoder) {
+        return Fail(DecodeStatus::OutOfMemory, "libavif: cannot create decoder");
+    }
+    decoder->imageSizeLimit = 100000000;
+    decoder->imageContentToDecode |= AVIF_IMAGE_CONTENT_GAIN_MAP;
+    if (Parse(*decoder, bytes) != AVIF_RESULT_OK || !decoder->image) {
+        return {};
+    }
+    const auto* source = decoder->image;
+    if (source->transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084 || decoder->alphaPresent ||
+        source->gainMap || (source->transformFlags & AVIF_TRANSFORM_CLAP) != 0 ||
+        ((source->transformFlags & AVIF_TRANSFORM_PASP) != 0 && source->pasp.hSpacing != source->pasp.vSpacing)) {
+        return {};  // Leave SDR, alpha, gain maps and clean apertures to Windows.
+    }
+    if (avifDecoderNextImage(decoder.get()) != AVIF_RESULT_OK || !decoder->image) {
+        return {};
+    }
+    source = decoder->image;
+    if (source->transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084 || source->alphaPlane ||
+        source->gainMap) {
+        return {};
+    }
+
+    const core::ScopedDecodeThreadLimit limit(2);
+#if defined(_M_X64)
+    if ((source->transformFlags & ~AVIF_TRANSFORM_PASP) == 0 && CanConvertPq420Rgb(*source)) {
+        const auto [w, h] = core::FitWithin(source->width, source->height, request.maxWidth, request.maxHeight);
+        if (w != source->width || h != source->height) {
+            const Pq420Rgb reader(*source);
+            const auto prim = core::PrimariesFromCicp(static_cast<std::uint8_t>(source->colorPrimaries));
+            auto packed = core::PackOpaquePqThumbnail(source->width, source->height, w, h, prim, &reader,
+                [](const void* context, std::uint32_t y, std::uint16_t* pixels) noexcept {
+                    static_cast<const Pq420Rgb*>(context)->ConvertRow(y, pixels);
+                });
+            if (packed.frame.Valid()) {
+                core::DecodedImage image;
+                image.frame = std::move(packed.frame);
+                image.flags = core::kImageFlagHdr | core::kImageFlagHighBitDepth;
+                image.contentPeakNits = packed.contentPeakNits;
+                image.formatName = "AVIF";
+                if (FinishFrame(image, 1, source->width, source->height, request) == DecodeStatus::Ok &&
+                    ApplyFormatPolicy(image, request)) {
+                    return {DecodeStatus::Ok, std::move(image), {}};
+                }
+            }
+        }
+    }
+#endif
+    // The full-frame PQ conversion is the fallback for other HDR layouts.
+    auto full = request;
+    full.hdrPeakSamples = std::numeric_limits<std::uint32_t>::max();
+    AvifPixels pixels;
+    return DecodeFrame(source, full, pixels);
+}
+#endif
+
+#if !defined(YAIV_SHELL_AVIF_WEBP)
 core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Path,
                                                         const core::AnimationRequest& request) {
     AvifSource source(utf8Path);
@@ -275,8 +342,11 @@ core::AnimationDecodeResult AvifDecoder::DecodeAnimation(std::string_view utf8Pa
     return {DecodeStatus::Ok, std::move(animation), {}};
 }
 
+#endif
+
 }  // namespace yaiv::native::codecs
 
+#if !defined(YAIV_SHELL_AVIF_WEBP)
 namespace yaiv::native {
 
 AnimationSourceResult OpenAvifAnimation(std::string_view path, core::CancellationToken cancel) {
@@ -286,5 +356,6 @@ AnimationSourceResult OpenAvifAnimation(std::string_view path, core::Cancellatio
 }
 
 }  // namespace yaiv::native
+#endif
 
 #endif  // YAIV_HAVE_LIBAVIF

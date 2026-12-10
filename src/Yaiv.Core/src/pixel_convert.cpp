@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yaiv/core/pixel_convert.h"
 
+#include "hdr_peak_histogram.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -80,13 +82,7 @@ float MeasureContentPeakNits(const FrameBuffer& frame, std::uint32_t sampleLimit
     if (!frame.Valid() || frame.Format() != PixelFormat::Rgba16FloatPremultiplied) {
         return 0.0f;
     }
-    // Log2 histogram of max(R,G,B) in scRGB units over [2^-8, 2^12): 1/16 stop bins.
-    constexpr int kMinLog = -8;
-    constexpr int kMaxLog = 12;
-    constexpr int kBinsPerStop = 16;
-    constexpr int kBins = (kMaxLog - kMinLog) * kBinsPerStop;
-    std::array<std::uint64_t, kBins + 1> histogram{};  // last bin: >= 2^12
-    std::uint64_t total = 0;
+    HdrPeakHistogram histogram;
 
     // Sample at most ~4 M pixels (uniform stride) to bound the cost.
     const std::uint64_t pixels = static_cast<std::uint64_t>(frame.Width()) * frame.Height();
@@ -103,31 +99,10 @@ float MeasureContentPeakNits(const FrameBuffer& frame, std::uint32_t sampleLimit
                 continue;
             }
             const float m = std::max({p[0], p[1], p[2]}) / p[3];
-            ++total;
-            if (!(m > 0.0f)) {
-                ++histogram[0];
-                continue;
-            }
-            const float l = std::log2(m);
-            int bin = static_cast<int>(std::floor((l - static_cast<float>(kMinLog)) * kBinsPerStop));
-            bin = std::clamp(bin, 0, kBins);
-            ++histogram[static_cast<std::size_t>(bin)];
+            histogram.Add(HdrPeakHistogram::Bin(m));
         }
     }
-    if (total == 0) {
-        return 0.0f;
-    }
-    const std::uint64_t target = total - total / 2000;  // 99.95 %
-    std::uint64_t cumulative = 0;
-    for (int bin = 0; bin <= kBins; ++bin) {
-        cumulative += histogram[static_cast<std::size_t>(bin)];
-        if (cumulative >= target) {
-            // Upper edge of the bin, in nits.
-            const float upper = std::exp2(static_cast<float>(kMinLog) + static_cast<float>(bin + 1) / kBinsPerStop);
-            return upper * kScRgbWhiteNits;
-        }
-    }
-    return std::exp2(static_cast<float>(kMaxLog)) * kScRgbWhiteNits;
+    return histogram.PeakNits();
 }
 
 FrameBuffer ConvertToBgra8(const FrameBuffer& src, const ToBgra8Options& options) {

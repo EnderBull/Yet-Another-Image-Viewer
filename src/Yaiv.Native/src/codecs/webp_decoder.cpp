@@ -15,6 +15,7 @@
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
 #include "yaiv/core/animation.h"
+#include "yaiv/core/exif_preserve.h"
 #include "yaiv/core/icc_profile.h"
 #include "yaiv/core/image_probe.h"
 
@@ -69,12 +70,14 @@ private:
 // Decodes one frame bitstream into `out` with the requested colourspace and
 // optional scaling (external memory: no extra copy).
 bool DecodeFragment(const WebPData& fragment, WEBP_CSP_MODE mode, std::uint8_t* out, int stride, std::size_t outSize,
-                    int scaledW, int scaledH) {
+                    int scaledW, int scaledH, bool allowThreads = false) {
     WebPDecoderConfig config;
     if (WebPInitDecoderConfig(&config) == 0) {
         return false;
     }
-    config.options.use_threads = 0;
+    if (allowThreads && WebPGetFeatures(fragment.bytes, fragment.size, &config.input) == VP8_STATUS_OK) {
+        config.options.use_threads = config.input.format == 1;  // Lossy VP8 only.
+    }
     if (scaledW > 0 && scaledH > 0) {
         config.options.use_scaling = 1;
         config.options.scaled_width = scaledW;
@@ -105,21 +108,28 @@ std::span<const std::uint8_t> IccOf(WebPDemuxer* d) {
     return icc;
 }
 
-}  // namespace
+int WebpOrientation(WebPDemuxer* demux) {
+    WebPChunkIterator chunk{};
+    if (WebPDemuxGetChunk(demux, "EXIF", 1, &chunk) == 0) {
+        return 1;
+    }
+    // The payload is owned by the original file buffer.
+    std::span<const std::uint8_t> tiff(chunk.chunk.bytes, chunk.chunk.size);
+    WebPDemuxReleaseChunkIterator(&chunk);
+    if (tiff.size() >= 6 && std::memcmp(tiff.data(), "Exif\0\0", 6) == 0) {
+        tiff = tiff.subspan(6);
+    }
+    if (tiff.empty() || tiff.size() > 1024u * 1024u) {
+        return 1;
+    }
+    return core::ReadExifOrientation(std::vector<std::uint8_t>(tiff.begin(), tiff.end()));
+}
 
-DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
-    if (request.cancel.IsCancelled()) {
-        return Fail(DecodeStatus::Cancelled, "cancelled");
-    }
-    FileBytes file = ReadAll(utf8Path);
-    if (file.status != DecodeStatus::Ok) {
-        return Fail(file.status == DecodeStatus::NotFound ? DecodeStatus::NotFound : DecodeStatus::Unsupported,
-                    "WebP: cannot read file");
-    }
-    if (core::SniffImageContainer(file.bytes.data(), file.bytes.size()) != core::ImageContainer::WebP) {
+DecodeResult DecodeWebp(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request, bool shellThumbnail) {
+    if (core::SniffImageContainer(bytes.data(), bytes.size()) != core::ImageContainer::WebP) {
         return Fail(DecodeStatus::Unsupported, "not a WebP file");
     }
-    Demux demux(file.bytes.data(), file.bytes.size());
+    Demux demux(bytes.data(), bytes.size());
     if (demux.Get() == nullptr) {
         return Fail(DecodeStatus::Unsupported, "libwebp: cannot parse container");
     }
@@ -127,8 +137,10 @@ DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     const auto canvasH = WebPDemuxGetI(demux.Get(), WEBP_FF_CANVAS_HEIGHT);
     const auto frames = WebPDemuxGetI(demux.Get(), WEBP_FF_FRAME_COUNT);
     const std::uint32_t flags = WebPDemuxGetI(demux.Get(), WEBP_FF_FORMAT_FLAGS);
+    const auto pixels = static_cast<std::uint64_t>(canvasW) * canvasH;
     FrameIter iter;
-    if (canvasW == 0 || canvasH == 0 || frames == 0 || !iter.Get(demux.Get(), 1)) {
+    if (canvasW == 0 || canvasH == 0 || (shellThumbnail && pixels > 100000000) ||
+        frames == 0 || !iter.Get(demux.Get(), 1)) {
         return Fail(DecodeStatus::Unsupported, "libwebp: no frame");
     }
     const std::span<const std::uint8_t> icc = IccOf(demux.Get());
@@ -138,6 +150,7 @@ DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
         iccIsSrgb = !s.valid || core::IccIsSrgbEquivalent(s);
     }
     const bool animated = frames > 1;
+    const bool allowThreads = shellThumbnail && (flags & ANIMATION_FLAG) == 0 && pixels >= 1000000;
     const WebPIterator& it = *iter;
     const bool fullCanvas = it.x_offset == 0 && it.y_offset == 0 && static_cast<std::uint32_t>(it.width) == canvasW &&
                             static_cast<std::uint32_t>(it.height) == canvasH;
@@ -158,7 +171,7 @@ DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
         if (fullCanvas) {
             const bool scaled = w != canvasW || h != canvasH;
             ok = DecodeFragment(it.fragment, MODE_bgrA, base, static_cast<int>(image.frame.Stride()), image.frame.SizeBytes(),
-                                scaled ? static_cast<int>(w) : 0, scaled ? static_cast<int>(h) : 0);
+                                scaled ? static_cast<int>(w) : 0, scaled ? static_cast<int>(h) : 0, allowThreads);
         } else {
             // First frame of an animation placed on a transparent canvas.
             std::uint8_t* dst = base + static_cast<std::size_t>(it.y_offset) * image.frame.Stride() +
@@ -186,7 +199,8 @@ DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
             return Fail(DecodeStatus::Unsupported, "libwebp: frame outside canvas");
         }
         std::uint8_t* dst = rgba.data() + static_cast<std::size_t>(it.y_offset) * stride + static_cast<std::size_t>(it.x_offset) * 4;
-        if (!DecodeFragment(it.fragment, MODE_RGBA, dst, static_cast<int>(stride), rgba.size() - static_cast<std::size_t>(dst - rgba.data()), 0, 0)) {
+        if (!DecodeFragment(it.fragment, MODE_RGBA, dst, static_cast<int>(stride),
+                            rgba.size() - static_cast<std::size_t>(dst - rgba.data()), 0, 0, allowThreads)) {
             return Fail(DecodeStatus::Unsupported, "libwebp: decode failed");
         }
         color::ConvertRequest cr;
@@ -209,13 +223,32 @@ DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
         image.flags |= core::kImageFlagAnimated;
         image.frameCount = frames;
     }
-    if (FinishFrame(image, 1, canvasW, canvasH, request) != DecodeStatus::Ok || !ApplyFormatPolicy(image, request)) {
+    const int orientation = shellThumbnail && (flags & EXIF_FLAG) != 0 ? WebpOrientation(demux.Get()) : 1;
+    if (FinishFrame(image, orientation, canvasW, canvasH, request) != DecodeStatus::Ok || !ApplyFormatPolicy(image, request)) {
         return Fail(DecodeStatus::OutOfMemory, "WebP: out of memory");
     }
     DecodeResult r;
     r.status = DecodeStatus::Ok;
     r.image = std::move(image);
     return r;
+}
+
+}  // namespace
+
+DecodeResult WebpDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {
+    if (request.cancel.IsCancelled()) {
+        return Fail(DecodeStatus::Cancelled, "cancelled");
+    }
+    FileBytes file = ReadAll(utf8Path);
+    if (file.status != DecodeStatus::Ok) {
+        return Fail(file.status == DecodeStatus::NotFound ? DecodeStatus::NotFound : DecodeStatus::Unsupported,
+                    "WebP: cannot read file");
+    }
+    return DecodeWebp(file.bytes, request, false);
+}
+
+DecodeResult DecodeWebpThumbnail(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request) {
+    return DecodeWebp(bytes, request, true);
 }
 
 core::AnimationDecodeResult WebpDecoder::DecodeAnimation(std::string_view utf8Path, const core::AnimationRequest& request) {

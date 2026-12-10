@@ -18,6 +18,7 @@
 
 #include "yaiv/core/pixel_convert.h"
 #include "yaiv/core/image_decoder.h"
+#include "hdr_peak_histogram.h"
 
 namespace yaiv::core {
 
@@ -648,6 +649,112 @@ FrameBuffer ResampleArea(const FrameBuffer& source, std::uint32_t width, std::ui
     RunRowBands(height, threads, runBand);
     return out;
 }
+
+#if defined(_M_X64)
+PackResult PackOpaquePqThumbnail(std::uint32_t sourceWidth, std::uint32_t sourceHeight,
+                                std::uint32_t width, std::uint32_t height, ColorPrimaries primaries,
+                                const void* source, OpaquePqRowReader readRow) {
+    if (!HasF16c() || !width || !height || width > sourceWidth || height > sourceHeight) {
+        return {};
+    }
+    PackResult result;
+    result.frame = FrameBuffer::Allocate(width, height, PixelFormat::Rgba16FloatPremultiplied);
+    if (!result.frame.Valid()) {
+        return {};
+    }
+
+    std::vector<Tap> xTaps, yTaps;
+    std::vector<float> xWeights, yWeights;
+    BuildTaps(sourceWidth, width, xTaps, xWeights);
+    BuildTaps(sourceHeight, height, yTaps, yWeights);
+    const auto* halves = HalfTable();
+    static const auto peakBin = [] {
+        std::array<std::uint16_t, 32768> bins{};
+        for (std::size_t i = 0; i < bins.size(); ++i) {
+            bins[i] = HdrPeakHistogram::Bin(HalfToFloat(static_cast<std::uint16_t>(i)));
+        }
+        return bins;
+    }();
+
+    struct Scratch {
+        std::vector<std::uint16_t> encoded;
+        FrameBuffer linear;
+        std::vector<float> horizontal;
+        std::vector<float> accumulator;
+        HdrPeakHistogram histogram;
+    };
+    std::array<Scratch, 2> scratch;
+    const unsigned bands = height > 1 ? ScopedDecodeThreadLimit::Cap(2) : 1;
+    for (unsigned i = 0; i < bands; ++i) {
+        auto& work = scratch[i];
+        work.encoded.resize(static_cast<std::size_t>(sourceWidth) * 4);
+        work.linear = FrameBuffer::Allocate(sourceWidth, 1, PixelFormat::Rgba16FloatPremultiplied);
+        if (!work.linear.Valid()) {
+            return {};
+        }
+        work.horizontal.resize(static_cast<std::size_t>(width) * 4);
+        work.accumulator.resize(static_cast<std::size_t>(width) * 4);
+    }
+
+    const PackOptions options{TransferFunction::Pq, primaries};
+    RunRowBands(height, bands, [&](std::uint32_t begin, std::uint32_t end) {
+        auto& work = scratch[begin == 0 ? 0 : 1];
+        const PixelView view{work.encoded.data(), work.encoded.size() * sizeof(std::uint16_t),
+                             sourceWidth, 1, SampleType::U16, ColorModel::Rgb, true};
+        const auto* linear = reinterpret_cast<const std::uint16_t*>(work.linear.Row(0));
+        // Adjacent destination bands can share a source row. Count it in the later band only.
+        const auto countUntil = end < height ? yTaps[end].first : sourceHeight;
+        std::uint32_t last = sourceHeight;
+        for (auto y = begin; y < end; ++y) {
+            std::fill(work.accumulator.begin(), work.accumulator.end(), 0.0f);
+            const auto& ty = yTaps[y];
+            for (std::uint32_t j = 0; j < ty.count; ++j) {
+                const auto sy = ty.first + j;
+                if (sy != last) {
+                    readRow(source, sy, work.encoded.data());
+                    PackPqBand<true>(view, options, work.linear, 0, 1);
+                    if (sy < countUntil) {
+                        for (std::size_t i = 0; i < work.encoded.size(); i += 4) {
+                            // For opaque pixels, max nonnegative half codes preserve float order.
+                            const auto r = (linear[i] & 0x8000) != 0 ? 0u : linear[i];
+                            const auto g = (linear[i + 1] & 0x8000) != 0 ? 0u : linear[i + 1];
+                            const auto b = (linear[i + 2] & 0x8000) != 0 ? 0u : linear[i + 2];
+                            work.histogram.Add(peakBin[std::max({r, g, b})]);
+                        }
+                    }
+                    for (std::uint32_t x = 0; x < width; ++x) {
+                        const auto& tx = xTaps[x];
+                        float sum[4]{};
+                        for (std::uint32_t i = 0; i < tx.count; ++i) {
+                            const auto w = xWeights[tx.weightIndex + i];
+                            const auto* pixel = linear + static_cast<std::size_t>(tx.first + i) * 4;
+                            for (int c = 0; c < 4; ++c) {
+                                sum[c] += w * halves[pixel[c]];
+                            }
+                        }
+                        std::memcpy(work.horizontal.data() + static_cast<std::size_t>(x) * 4, sum, sizeof(sum));
+                    }
+                    last = sy;
+                }
+                const auto w = yWeights[ty.weightIndex + j];
+                for (std::size_t i = 0; i < work.accumulator.size(); ++i) {
+                    work.accumulator[i] += w * work.horizontal[i];
+                }
+            }
+            auto* dest = reinterpret_cast<std::uint16_t*>(result.frame.Row(y));
+            for (std::size_t i = 0; i < work.accumulator.size(); ++i) {
+                dest[i] = FloatToHalf(work.accumulator[i]);
+            }
+        }
+    });
+    scratch[0].histogram.Merge(scratch[1].histogram);
+    if (scratch[0].histogram.Count() != static_cast<std::uint64_t>(sourceWidth) * sourceHeight) {
+        return {};
+    }
+    result.contentPeakNits = scratch[0].histogram.PeakNits();
+    return result;
+}
+#endif
 
 bool DownscaleToFit(FrameBuffer& frame, std::uint32_t maxWidth, std::uint32_t maxHeight) {
     if (!frame.Valid()) {

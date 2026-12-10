@@ -64,6 +64,10 @@ public:
         }
     }
 
+    void ConvertRow(std::uint32_t y, std::uint16_t* output) const noexcept {
+        Row(y, output);
+    }
+
 private:
     static constexpr float kRed = .2627f;
     static constexpr float kBlue = .0593f;
@@ -175,11 +179,14 @@ private:
     const float uvRange_;
 };
 
+inline bool CanConvertPq420Rgb(const avifImage& image) noexcept {
+    return image.yuvFormat == AVIF_PIXEL_FORMAT_YUV420 && image.yuvPlanes[0] && image.yuvPlanes[1] &&
+           image.yuvPlanes[2] && !image.alphaPlane && (image.depth == 10 || image.depth == 12) &&
+           image.matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_BT2020_NCL && image.width >= 64 && HasAvx2();
+}
+
 inline bool TryPq420Rgb(const avifImage& image, avifRGBImage& rgb) {
-    if (image.yuvFormat != AVIF_PIXEL_FORMAT_YUV420 || !image.yuvPlanes[0] || !image.yuvPlanes[1] ||
-        !image.yuvPlanes[2] || image.alphaPlane || (image.depth != 10 && image.depth != 12) ||
-        image.matrixCoefficients != AVIF_MATRIX_COEFFICIENTS_BT2020_NCL || image.width < 64 ||
-        !HasAvx2()) {
+    if (!CanConvertPq420Rgb(image)) {
         return false;
     }
     Pq420Rgb(image).Convert(rgb, static_cast<unsigned>(std::clamp(rgb.maxThreads, 1, 6)));

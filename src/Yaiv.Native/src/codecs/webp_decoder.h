@@ -9,6 +9,8 @@
 //     dispose and blend mode for the shared Yaiv.Core compositor / player.
 #pragma once
 
+#include <span>
+
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::native::codecs {
@@ -21,5 +23,8 @@ public:
     core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
     core::AnimationDecodeResult DecodeAnimation(std::string_view utf8Path, const core::AnimationRequest& request) override;
 };
+
+// Shell preview of a still image or the displayed first animation frame.
+core::DecodeResult DecodeWebpThumbnail(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request);
 
 }  // namespace yaiv::native::codecs

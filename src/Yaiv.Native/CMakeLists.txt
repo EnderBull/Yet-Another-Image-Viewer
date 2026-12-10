@@ -222,6 +222,7 @@ if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2)
        TARGET libdeflate::libdeflate_static AND TARGET zstd::libzstd)
         add_library(Yaiv.AstroRawThumbnail SHARED
             src/shell/astro_raw_thumbnail_provider.cpp
+            src/shell/stream_thumbnail_provider.cpp
             src/shell/jpeg_thumbnail_provider.def
             src/codecs/fits_decoder.cpp
             src/codecs/xisf_decoder.cpp
@@ -241,6 +242,28 @@ if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2)
         endif()
         set_target_properties(Yaiv.AstroRawThumbnail PROPERTIES PREFIX "")
     endif()
+endif()
+
+if(MSVC AND TARGET avif AND TARGET WebP::webpdecoder AND TARGET WebP::webpdemux AND TARGET lcms2::lcms2)
+    add_library(Yaiv.AvifWebpThumbnail SHARED
+        src/shell/avif_webp_thumbnail_provider.cpp
+        src/shell/stream_thumbnail_provider.cpp
+        src/shell/jpeg_thumbnail_provider.def
+        src/codecs/avif_decoder.cpp
+        src/codecs/webp_decoder.cpp
+        src/codecs/codec_common.cpp
+        src/color/icc_transform.cpp
+    )
+    target_include_directories(Yaiv.AvifWebpThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(Yaiv.AvifWebpThumbnail PRIVATE YAIV_SHELL_AVIF_WEBP=1 YAIV_HAVE_LIBAVIF=1
+        YAIV_HAVE_LIBWEBP=1 YAIV_HAVE_LCMS2=1)
+    target_link_libraries(Yaiv.AvifWebpThumbnail PRIVATE Yaiv::Core avif WebP::webpdecoder WebP::webpdemux
+        lcms2::lcms2 ole32 gdi32 uuid)
+    if(YAIV_LCMS2_FASTFLOAT_LIB)
+        target_link_libraries(Yaiv.AvifWebpThumbnail PRIVATE "${YAIV_LCMS2_FASTFLOAT_LIB}")
+        target_compile_definitions(Yaiv.AvifWebpThumbnail PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
+    endif()
+    set_target_properties(Yaiv.AvifWebpThumbnail PROPERTIES PREFIX "")
 endif()
 
 # libjxl ships pkg-config files rather than CMake config targets in vcpkg.
@@ -292,7 +315,7 @@ if(YAIV_REQUIRE_RELEASE_CODECS)
     if(NOT YAIV_LCMS2_FASTFLOAT_LIB)
         list(APPEND _yaiv_missing "lcms2 fastfloat")
     endif()
-    if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail)
+    if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail OR NOT TARGET Yaiv.AvifWebpThumbnail)
         list(APPEND _yaiv_missing "Explorer thumbnail providers")
     endif()
     if(_yaiv_missing)

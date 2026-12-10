@@ -5,6 +5,8 @@
 //   to an EXIF orientation. First image of sequences.
 #pragma once
 
+#include <span>
+
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::native::codecs {
@@ -17,5 +19,8 @@ public:
     core::DecodeResult Decode(std::string_view utf8Path, const core::DecodeRequest& request) override;
     core::AnimationDecodeResult DecodeAnimation(std::string_view utf8Path, const core::AnimationRequest& request) override;
 };
+
+// PQ HDR Shell preview. Unsupported inputs can use the Windows provider.
+core::DecodeResult DecodeAvifThumbnail(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request);
 
 }  // namespace yaiv::native::codecs

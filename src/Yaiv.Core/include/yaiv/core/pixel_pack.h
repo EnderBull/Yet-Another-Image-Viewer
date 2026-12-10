@@ -126,6 +126,15 @@ std::pair<std::uint32_t, std::uint32_t> FitWithin(std::uint32_t width, std::uint
 // (correct for premultiplied alpha). Empty frame on invalid arguments / OOM.
 FrameBuffer ResampleArea(const FrameBuffer& source, std::uint32_t width, std::uint32_t height);
 
+#if defined(_M_X64)
+// Produces original-resolution opaque PQ RGBA16 rows on demand. The callback
+// can run concurrently for separate rows and always sets alpha to 65535.
+using OpaquePqRowReader = void (*)(const void* source, std::uint32_t y, std::uint16_t* rgba) noexcept;
+PackResult PackOpaquePqThumbnail(std::uint32_t sourceWidth, std::uint32_t sourceHeight,
+                                std::uint32_t width, std::uint32_t height, ColorPrimaries primaries,
+                                const void* source, OpaquePqRowReader readRow);
+#endif
+
 // Downscales `frame` in place to fit the box when it is larger. Returns false
 // only on allocation failure (frame left untouched).
 bool DownscaleToFit(FrameBuffer& frame, std::uint32_t maxWidth, std::uint32_t maxHeight);

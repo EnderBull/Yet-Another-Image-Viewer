@@ -12,6 +12,11 @@
 #define AstroRawClsid(int Index) "38F2F303-57D7-40FA-9889-16DA87451B" + Copy(AstroRawTypes[Index], Pos("|", AstroRawTypes[Index]) + 1, 2)
 #define AstroRawIndex
 
+#dim AvifWebpTypes[2] { "AVIF|01", "WebP|02" }
+#define AvifWebpProgId(int Index) "Yaiv.Image." + Copy(AvifWebpTypes[Index], 1, Pos("|", AvifWebpTypes[Index]) - 1)
+#define AvifWebpClsid(int Index) "C8DDCE8A-0667-4802-9A15-7F6B43179A" + Copy(AvifWebpTypes[Index], Pos("|", AvifWebpTypes[Index]) + 1, 2)
+#define AvifWebpIndex
+
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
 #dim Formats[33] { \
@@ -81,6 +86,7 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; path tracked by the uninstaller.
 Source: "{#JpegThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#JpegThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#AstroRawThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AstroRawThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#AvifWebpThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AvifWebpThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
 #endsub
@@ -133,6 +139,14 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}\In
 Root: HKA; Subkey: "Software\Classes\{#AstroRawProgId(AstroRawIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#AstroRawClsid(AstroRawIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 #endsub
 #for {AstroRawIndex = 0; AstroRawIndex < DimOf(AstroRawTypes); AstroRawIndex++} RegisterAstroRawThumbnail
+
+#sub RegisterAvifWebpThumbnail
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}"; ValueType: string; ValueData: "Yaiv AVIF and WebP Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#AvifWebpThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\{#AvifWebpProgId(AvifWebpIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#AvifWebpClsid(AvifWebpIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+#endsub
+#for {AvifWebpIndex = 0; AvifWebpIndex < DimOf(AvifWebpTypes); AvifWebpIndex++} RegisterAvifWebpThumbnail
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime
