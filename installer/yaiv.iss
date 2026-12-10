@@ -3,6 +3,8 @@
 #define MyAppExe "Yaiv.exe"
 #define PublisherUrl "https://github.com/EnderBull/Yet-Another-Image-Viewer"
 #define JpegThumbnailClsid "ED79935B-11D5-46EB-BB3C-65C707820086"
+#define PngThumbnailClsid "117F847C-3D88-4610-B3E8-EDA83192BD01"
+#define TiffThumbnailClsid "117F847C-3D88-4610-B3E8-EDA83192BD02"
 #define ThumbnailProviderIid "E357FCCD-A995-4576-B01F-234630154E96"
 
 ; ProgID suffix and last two digits of the class ID in the native provider.
@@ -87,6 +89,8 @@ Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#JpegThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#JpegThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#AstroRawThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AstroRawThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#AvifWebpThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AvifWebpThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#PngThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PngThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#TiffThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#TiffThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
 #endsub
@@ -147,6 +151,16 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}\In
 Root: HKA; Subkey: "Software\Classes\{#AvifWebpProgId(AvifWebpIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#AvifWebpClsid(AvifWebpIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 #endsub
 #for {AvifWebpIndex = 0; AvifWebpIndex < DimOf(AvifWebpTypes); AvifWebpIndex++} RegisterAvifWebpThumbnail
+
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PngThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv PNG Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PngThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#PngThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PngThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.PNG\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#PngThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv TIFF Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#TiffThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.TIFF\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#TiffThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime

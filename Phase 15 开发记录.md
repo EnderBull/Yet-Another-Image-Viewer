@@ -414,3 +414,20 @@ Windows x64 Release 隔离计时显示，约 3500 万像素 RGB 样片在上一�
 - 内存用独立进程首次请求单张 256 像素缩略图测额外私有提交峰值，三次取中位数。3500 万像素 RGB 由 Windows 0.61 MiB 变为原型 2.17 MiB，上一轮原型为 2.15 MiB。16 位灰度为 0.68 → 2.32 MiB，1200 万像素 RGB 为 0.57 → 2.29 MiB。透明图回退为 0.49 → 0.54 MiB。数据仅代表请求进程的额外峰值。
 - 核对进程实际加载的 DLL 为启用 SSE4.1 的第二轮组件，临时文件类型和组件注册均已清理。原型、实测数据和画面对照保存在 `.cache/phase15/png-round2/`，汇总为 `report.json`，依据包括 `profile.json`、`profile-ng.json`、`profile-sse.json`、`quality.json`、`memory.json` 与 `viewport-23e778a7b3/`。
 - 建议仅接入实测有收益的大幅 16 位灰度和大幅 8 位不透明 RGB，并保留系统回退。约 1200 万像素 RGB 的单张差距较小，正式接入时应优先覆盖更大彩色图。当前结果只覆盖本机和本批样片，暂未正式接入或打包。
+
+### 2026-12-10 PNG 与 TIFF 缩略图正式接入
+
+用户批准把已验证的大幅 16 位灰度、不透明彩色 PNG，以及超大 TIFF 缩略图优化接入正式组件，先不打包。开工基线为 `e3de7fe`。PNG 保留逐行解压和适用处理器检查，TIFF 优先使用已核对的内嵌预览，或分条带和图块缩小主图。复用 Windows 缩略图接口和回退，核对正式 Release 目标、原型输出、系统回退、Shell 首次出图、缓存复取，以及未来安装器里的类型映射。用户指定 HEIC 暂不处理，其他格式仅评估。
+
+#### 正式组件验收
+
+- PNG 和 TIFF 分别使用独立的 x64 Windows 缩略图组件，登记到盯帧已有的 PNG 与 TIFF 文件类型。PNG 只加速长边至少 2048 像素的 16 位灰度，以及至少 2000 万像素的 8 位不透明 RGB，还要求图像长边超过目标缩略图长边的两倍、处理器具备 SSSE3／SSE4.1。当前依据是 3500 万像素彩色样片提升约 9%，1200 万像素彩色样片的差距较小。透明、交错、带不适用颜色信息、动图和较小或不适用的 PNG 继续使用 Windows。
+- TIFF 使用像素尺寸和支持的文件结构判断，长边至少 3072 像素且超过目标长边两倍。合适的普通 TIFF（如实测约 1200 万像素的 LZW 图）也使用该路径，无文件体积下限。对于符合条件的单张主图，优先使用色彩、比例和大小合适的内嵌降分辨率图。否则按条带或瓦片直接缩小主图。分层和多页、特殊方向、透明和不适用的色彩布局均回退。
+- Windows 11 x64 正式 Release 原生目标构建通过，CTest 26/26。64 组 96、256、512 和 1024 像素的正式 DLL 对照中，32 组加速路径与原型逐像素一致，32 组回退与 Windows 一致。两份无效输入返回失败。临时文件类型中，8 张 PNG 和 8 张 TIFF 均通过 Shell 首次生成和缓存复取。实际默认应用未修改，临时登记已清理并复查。
+- 核对两个正式 DLL 的构建 SHA-256、脚本语法、文件类型映射和卸载清理配置。PNG 独立链接经过校验的 zlib-ng 与对应版本的 libpng 像素还原源码，正式构建会优先读取本地 vcpkg 下载缓存，缺失时下载固定版本并校验。未生成安装包，实际安装和覆盖升级留待后续验证。数据见 `.cache/phase15/png-tiff-integration/` 的 `native-final.log`、`direct-results.json`、`shell-706b7c222d/shell-results.json`。
+
+#### 其他格式候选
+
+- 使用现有 Windows 默认路径，在本机对 14 个新副本发出 256 像素首次 Shell 请求，无缩略图缓存时禁止用文件图标兜底。PSD／PSB 0/4、JPEG 2000 0/3、OpenEXR 0/2、Radiance HDR 0/2，均未找到当前文件类型的缩略图处理器。JPEG XL 2/2、DNG 1/1。先前 IIQ 三张原片的单张中位耗时约 11 毫秒。样本和注册状态仅代表本机。原始数据在 `.cache/phase15/png-tiff-integration/other-formats.json`。
+- 优先建议补 PSD／PSB 缩略图。有随文件保存且大小合适的预览时先取预览，否则复用盯帧的最终合成图路径，重点测真实大型 PSB 是否避免整图处理并核对画面。[Adobe PSD／PSB 格式规范](https://www.adobe.com/devnet-apps/photoshop/fileformatashtml/)
+- 第二优先级建议补 OpenEXR 和 JPEG 2000。OpenEXR 先复用已有低分辨率层并评估内嵌预览的 HDR 观感，JPEG 2000 复用盯帧现有的低分辨率解码。Radiance HDR 可接着核对原生解码生成缩略图的成本。JPEG XL 仅用两张小型控制图验证可出图，性能待实拍大图后评估。其他格式均未接入或制作原型。[OpenEXR 读取预览与低分辨率层](https://openexr.com/en/latest/ReadingAndWritingImageFiles.html)

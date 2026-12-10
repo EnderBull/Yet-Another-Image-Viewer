@@ -266,6 +266,23 @@ if(MSVC AND TARGET avif AND TARGET WebP::webpdecoder AND TARGET WebP::webpdemux 
     set_target_properties(Yaiv.AvifWebpThumbnail PROPERTIES PREFIX "")
 endif()
 
+if(MSVC AND TARGET TIFF::TIFF AND TARGET lcms2::lcms2)
+    add_library(Yaiv.TiffThumbnail SHARED
+        src/shell/tiff_thumbnail_provider.cpp
+        src/shell/stream_thumbnail_provider.cpp
+        src/shell/jpeg_thumbnail_provider.def
+    )
+    target_include_directories(Yaiv.TiffThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_link_libraries(Yaiv.TiffThumbnail PRIVATE Yaiv::Core TIFF::TIFF lcms2::lcms2 ole32 gdi32 uuid)
+    set_target_properties(Yaiv.TiffThumbnail PROPERTIES PREFIX "")
+endif()
+
+option(YAIV_BUILD_PNG_THUMBNAIL "Build the isolated PNG thumbnail provider in development builds" OFF)
+if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" AND TARGET PNG::PNG AND
+   (YAIV_REQUIRE_RELEASE_CODECS OR YAIV_BUILD_PNG_THUMBNAIL))
+    add_subdirectory(png-thumbnail)
+endif()
+
 # libjxl ships pkg-config files rather than CMake config targets in vcpkg.
 find_path(YAIV_JXL_INCLUDE_DIR NAMES jxl/decode.h)
 find_library(YAIV_JXL_LIB NAMES jxl)
@@ -315,7 +332,8 @@ if(YAIV_REQUIRE_RELEASE_CODECS)
     if(NOT YAIV_LCMS2_FASTFLOAT_LIB)
         list(APPEND _yaiv_missing "lcms2 fastfloat")
     endif()
-    if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail OR NOT TARGET Yaiv.AvifWebpThumbnail)
+    if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail OR NOT TARGET Yaiv.AvifWebpThumbnail OR
+       NOT TARGET Yaiv.PngThumbnail OR NOT TARGET Yaiv.TiffThumbnail)
         list(APPEND _yaiv_missing "Explorer thumbnail providers")
     endif()
     if(_yaiv_missing)
