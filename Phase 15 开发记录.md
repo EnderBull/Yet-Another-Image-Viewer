@@ -164,3 +164,18 @@
 数据、截图和分段计时保存在 `.cache/phase15/astro-raw-prototype/raw-measure-f611a76471/`。临时注册已复查清除。本轮保留原型源码待后续确认，正式接入和打包暂停。
 
 Windows x64 Release 原生构建及 CTest 26/26 通过。用上轮 `Yaiv.Native.dll` 对照应用自身 8 个 FITS、XISF 样片的预览，并补测其中 4 张大图的全解码，全部输出尺寸和像素一致。重建的隔离组件通过最终 Shell 测试，12 个样片全部出图并可复取缓存，五个截断副本均返回失败。日志位于 `.cache/phase15/astro-raw-prototype/` 下的 `final-native-check.log`、`app-regression.log` 和 `final-shell-smoke.log`。
+
+### ARW、NEF 多机型和缺少预览验证
+
+用户批准使用已有样片和公开样片补验。按实测机型、压缩变体和内部预览状态记录结果，验证真实 Windows 缩略图及缓存复取。缺少可用预览优先查找原生样片，也可用保留传感器数据的受控副本，单独确认原型的系统回退和盯帧自身解码结果。本轮继续暂停正式接入、打包。
+
+本机 Windows 11 x64 26H2，构建号 `26300.10248`，安装 `Microsoft.RawImageExtension 2.5.42.0`。复用 `087d366` 后保留的隔离原型，测试 DLL 的 SHA-256 为 `52d0fd75c315c03f58b362d3a695f70e3fd85c9754f6ad7f3256908f2ca2c102`。4 张本地原片与 7 张核对过 SHA-256 的公开原片，共 9 台机型。[RAW 样本目录](https://raw.pixls.us/) · [RevelRaw 样本清单](https://github.com/tellodaniel/revelraw-sample-raw-files/releases/tag/v1) · [LibRaw 测试样本镜像清单](https://github.com/sdcb/Sdcb.LibRaw.TestData/blob/main/manifest.tsv)
+
+| 格式 | 原片覆盖 | 原型出图并复取缓存 | 移除可用内嵌 JPEG 后出图并复取缓存 |
+| --- | --- | ---: | ---: |
+| ARW | Sony α330、α7S、α7 III、α7C R、α7 V（压缩 HQ） | 5/5 | 4/4 |
+| NEF | Nikon D2H、D4S（sRAW）、Z7 II（3 张）、Z6III（高效率） | 6/6 | 2/2 |
+
+- 使用临时文件类型，通过真实 Windows Shell 请求 256 像素缩略图，每份测试文件先核对缓存未命中。所有原片都包含原型能提取的机内 JPEG。Sony α7 V HQ 样片由原型正常出图并可复取缓存，直接调用本机 Windows 图片缩略图组件时未出图。Nikon Z6III 高效率样片也能由原型的机内 JPEG 出图。以上均为缩略图验收。
+- 缺预览验证使用受控副本，覆盖 Sony α330、α7S、α7 III、α7C R 和 Nikon D2H、Z7 II。仅清零可识别的内嵌 JPEG 数据区，重新扫描确认已无可用 JPEG。LibRaw 核对每组前后传感器数据尺寸和像素散列一致。6 张副本全部通过系统回退生成真实缩略图，Shell 结果与直接调用 Windows 图片缩略图组件的画面逐像素一致。首次约 0.11–1.96 秒，之后均可复取缓存。6 张也通过盯帧自身的看图预览验证。未发现天然无 JPEG 预览的原片，本轮未验证缺少 Windows RAW 扩展的电脑，也未为 α7 V HQ、Z6III 高效率两种模式构造缺预览验收副本。
+- 样片清单、画面、时间和系统状态保存在 `.cache/phase15/astro-raw-prototype/compat/compat-825ade60a1/`。已独立复查临时注册清除。原型和安装代码未作新修改，正式接入及打包暂停。
