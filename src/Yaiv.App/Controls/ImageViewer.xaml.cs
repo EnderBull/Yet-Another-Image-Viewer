@@ -10,6 +10,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.Foundation;
+using Windows.UI.ViewManagement;
 using WinRT;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
@@ -42,6 +43,7 @@ public sealed partial class ImageViewer : UserControl
 
     /// <summary>Duration of the non-linear ease-out transition for double-click / Fit / 100% (seconds).</summary>
     private const double TransitionDuration = 0.24;
+    private const double AstroGridTransitionSeconds = 0.25;
 
     /// <summary>Checkerboard cell size in DIPs.</summary>
     private const double CheckerSizeDips = 8.0;
@@ -167,17 +169,29 @@ public sealed partial class ImageViewer : UserControl
     internal event EventHandler? AstroGridDetailReady;
     private bool _astroGrid;
     private NativeViewport _beforeAstroGrid;
+    private long _astroGridTransitionStart;
+    private double _astroGridTransitionFrom;
 
     internal bool SupportsAstroGrid => !_useFallback;
     internal NativeImage? RetainBaseImage() => (_baseSource ?? _pendingBase)?.Retain();
     internal bool AstroGridIsSharp => _previewPixelWidth == _sourceWidth ||
         (_detailTexture is not null && _detailTexture.Width == _sourceWidth && _detailTexture.Height == _sourceHeight);
 
-    internal void SetAstroGrid(bool enabled, bool newImage = false)
+    internal void SetAstroGrid(bool enabled, bool newImage = false, bool animate = false)
     {
+        double previousProgress = GetAstroGridProgress();
+        if (newImage || !animate)
+        {
+            _astroGridTransitionStart = 0;
+        }
         if (_astroGrid == enabled)
         {
             return;
+        }
+        if (animate)
+        {
+            StopAnimation();
+            _targetScale = _viewport.Scale;
         }
         if (enabled && !newImage)
         {
@@ -192,10 +206,30 @@ public sealed partial class ImageViewer : UserControl
             _targetScale = _viewport.Scale;
         }
         _astroGrid = enabled;
+        if (!newImage && animate && _hasImage && _renderer is not null && !_useFallback &&
+            previousProgress != (enabled ? 1.0 : 0.0) && new UISettings().AnimationsEnabled)
+        {
+            _astroGridTransitionFrom = previousProgress;
+            _astroGridTransitionStart = Stopwatch.GetTimestamp();
+        }
+        else
+        {
+            _astroGridTransitionStart = 0;
+        }
         if (_hasImage && !newImage)
         {
             ApplyView();
         }
+    }
+
+    private double GetAstroGridProgress()
+    {
+        if (_astroGridTransitionStart == 0)
+        {
+            return _astroGrid ? 1.0 : 0.0;
+        }
+        double elapsed = Stopwatch.GetElapsedTime(_astroGridTransitionStart).TotalSeconds / AstroGridTransitionSeconds;
+        return Math.Clamp(_astroGridTransitionFrom + (_astroGrid ? elapsed : -elapsed), 0.0, 1.0);
     }
 
     /// <summary>Mouse side buttons: -1 = back (previous image), +1 = forward (next image).</summary>
@@ -512,6 +546,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void ResetImageContent()
     {
+        _astroGridTransitionStart = 0;
         _imageGeneration++;
         _fullWantedRaised = false;
         _previewPixelWidth = 0;
@@ -1246,11 +1281,14 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>One GPU frame per UI frame at most, then idle (no continuous rendering).</summary>
     private void OnRenderTick(object? sender, object e)
     {
-        if (_renderDirty)
+        if (_renderDirty || _astroGridTransitionStart != 0)
         {
             RenderNow();
         }
-        UnhookRender();
+        if (_astroGridTransitionStart == 0 || _renderer is null || _useFallback)
+        {
+            UnhookRender();
+        }
     }
 
     private void RenderNow()
@@ -1264,6 +1302,24 @@ public sealed partial class ImageViewer : UserControl
         {
             TryResizeRenderer();
         }
+        double gridProgress = GetAstroGridProgress();
+        NativeViewport view = _viewport;
+        if (_astroGridTransitionStart != 0)
+        {
+            if (gridProgress == (_astroGrid ? 1.0 : 0.0))
+            {
+                _astroGridTransitionStart = 0;
+            }
+            else if (_astroGrid && _beforeAstroGrid.Scale > 0)
+            {
+                view = _beforeAstroGrid;
+                if (view.ViewWidth != _viewport.ViewWidth || view.ViewHeight != _viewport.ViewHeight)
+                {
+                    NativeMethods.ViewportSetViewSize(ref view, _viewport.ViewWidth, _viewport.ViewHeight);
+                }
+            }
+        }
+        double easedGridProgress = gridProgress * gridProgress * (3.0 - 2.0 * gridProgress);
         // Viewport math is in XAML physical pixels; the swap chain uses the panel's composition scale.
         double r = RasterScale;
         double f = r > 0 ? _compositionScaleX / r : 1.0;
@@ -1271,9 +1327,9 @@ public sealed partial class ImageViewer : UserControl
         {
             StructSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeRenderParams>(),
             Background = _background,
-            Scale = _hasImage && _viewport.Scale > 0 ? _viewport.Scale * f : 1.0,
-            OffsetX = _hasImage ? _viewport.OffsetX * f : 0,
-            OffsetY = _hasImage ? _viewport.OffsetY * f : 0,
+            Scale = _hasImage && view.Scale > 0 ? view.Scale * f : 1.0,
+            OffsetX = _hasImage ? view.OffsetX * f : 0,
+            OffsetY = _hasImage ? view.OffsetY * f : 0,
             ImageWidth = _hasImage ? _sourceWidth : 0,
             ImageHeight = _hasImage ? _sourceHeight : 0,
             DarkTheme = ActualTheme == ElementTheme.Dark ? 1 : 0,
@@ -1283,6 +1339,7 @@ public sealed partial class ImageViewer : UserControl
             HdrContent = _hdrContent ? 1 : 0,
             ContentPeakNits = _contentPeakNits,
             AstroGrid = _astroGrid ? 1 : 0,
+            AstroGridProgress = (float)easedGridProgress,
         };
         int status = _renderer.Render(in parameters);
         if (status == NativeStatus.DeviceLost)

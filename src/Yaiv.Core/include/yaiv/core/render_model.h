@@ -99,7 +99,7 @@ struct RenderInput {
     double offsetY = 0.0;
     double imageWidth = 0.0;
     double imageHeight = 0.0;
-    bool astroGrid = false;
+    float astroGridProgress = 0.0f;  // 0 = whole image, 1 = nine original-scale regions
     bool hdrContent = false;
     float contentPeakNits = 0.0f;     // 0 = unknown (1000 assumed)
     bool hdrOutputRequested = true;   // user HDR <-> SDR comparison toggle
@@ -133,9 +133,11 @@ struct alignas(16) RenderConstants {
     float frostedPanelsParam[kMaxFrostedPanels][4]; // cornerRadius, opacity, 0, 0
     float frostedStyle[4];                          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
     float frostedBrightness[4];                     // buttonBrightness, panelBrightness, 0, sdrEncode (backend)
-    float astroGrid[4];                             // cell width, cell height, gap, enabled
+    float astroGrid[4];                             // cell width, cell height, gap, progress
+    float astroColumns[4];                          // three moving left edges, tile scale
+    float astroRows[4];                             // three moving top edges, backdrop opacity
 };
-static_assert(sizeof(RenderConstants) == 26 * 16, "RenderConstants is mirrored in HLSL");
+static_assert(sizeof(RenderConstants) == 28 * 16, "RenderConstants is mirrored in HLSL");
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept;
 // Target pixels per texel of a layer at the current zoom.

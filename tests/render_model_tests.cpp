@@ -326,7 +326,7 @@ TEST_CASE("astronomy grid keeps all nine source anchors aligned at physical pixe
     auto input = BaseInput();
     input.targetWidth = 36;
     input.targetHeight = 36;
-    input.astroGrid = true;
+    input.astroGridProgress = 1.0f;
     input.scale = 0.01;
     std::vector<Call> calls;
     const auto sampler = Constant({1, 1, 1, 1}, &calls);
@@ -355,6 +355,46 @@ TEST_CASE("astronomy grid keeps all nine source anchors aligned at physical pixe
     CHECK(!calls.back().nearest);
     CHECK(std::abs(calls.back().u * 100 - x[2]) < 1e-4);
     CHECK(std::abs(calls.back().v * 80 - y[2]) < 1e-4);
+}
+
+TEST_CASE("astronomy transition moves all nine fixed source crops and fades the backdrop late") {
+    auto input = BaseInput();
+    input.targetWidth = 36;
+    input.targetHeight = 36;
+    input.scale = 0.25;
+    input.offsetX = 5.0;
+    input.offsetY = 8.0;
+    const auto white = Constant({1, 1, 1, 1});
+    const auto start = ShadePixel(BuildRenderConstants(input), 12, 14, white);
+    input.astroGridProgress = 0.15f;
+    const auto early = ShadePixel(BuildRenderConstants(input), 12, 14, white);
+    CHECK_EQ(start[0], early[0]);
+
+    input.astroGridProgress = 0.5f;
+    const auto midway = BuildRenderConstants(input);
+    const auto fading = ShadePixel(midway, 12, 14, white);
+    CHECK(fading[0] < early[0]);
+    CHECK(fading[3] > 0.0f);
+    CHECK(std::abs(midway.astroColumns[3] - 0.625f) < 1e-6);
+    std::vector<Call> calls;
+    const auto sampler = Constant({1, 1, 1, 1}, &calls);
+    const float cropX[] = {0.5f, 45.5f, 90.5f};
+    const float cropY[] = {0.5f, 35.5f, 70.5f};
+    for (int row = 0; row < 3; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            ShadePixel(midway, midway.astroColumns[col] + 0.3125f, midway.astroRows[row] + 0.3125f, sampler);
+            REQUIRE(!calls.empty());
+            CHECK(std::abs(calls.back().u * 100.0f - cropX[col]) < 1e-4);
+            CHECK(std::abs(calls.back().v * 80.0f - cropY[row]) < 1e-4);
+            CHECK(!calls.back().nearest);
+        }
+    }
+    CHECK_EQ(calls.size(), 9u);
+
+    input.astroGridProgress = 0.97f;
+    CHECK_EQ(ShadePixel(BuildRenderConstants(input), 12, 14, white)[3], 0.0f);
+    input.astroGridProgress = 1.0f;
+    CHECK_EQ(ShadePixel(BuildRenderConstants(input), 12, 14, white)[3], 0.0f);
 }
 
 YAIV_TEST_MAIN()

@@ -844,13 +844,14 @@ TEST_CASE("abi v3: struct layouts mirrored by NativeMethods.cs") {
     CHECK_EQ(sizeof(yaiv_display_info), static_cast<std::size_t>(32));
     CHECK_EQ(offsetof(yaiv_display_info, sdr_white_nits), static_cast<std::size_t>(20));
     CHECK_EQ(sizeof(yaiv_rect_f), static_cast<std::size_t>(16));
-    CHECK_EQ(sizeof(yaiv_render_params), static_cast<std::size_t>(80));
+    CHECK_EQ(sizeof(yaiv_render_params), static_cast<std::size_t>(88));
     CHECK_EQ(offsetof(yaiv_render_params, scale), static_cast<std::size_t>(8));
     CHECK_EQ(offsetof(yaiv_render_params, image_height), static_cast<std::size_t>(40));
     CHECK_EQ(offsetof(yaiv_render_params, dark_theme), static_cast<std::size_t>(48));
     CHECK_EQ(offsetof(yaiv_render_params, checker_size_px), static_cast<std::size_t>(56));
     CHECK_EQ(offsetof(yaiv_render_params, hdr_content), static_cast<std::size_t>(64));
     CHECK_EQ(offsetof(yaiv_render_params, tone_map_operator), static_cast<std::size_t>(72));
+    CHECK_EQ(offsetof(yaiv_render_params, astro_grid_progress), static_cast<std::size_t>(80));
     CHECK_EQ(std::string(yaiv_status_message(YAIV_E_DEVICE_LOST)), std::string("graphics device lost"));
 }
 

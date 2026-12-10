@@ -22,7 +22,9 @@ static_assert(sizeof(yaiv_rect_f) == 16, "yaiv_rect_f layout is mirrored in C#")
 static_assert(sizeof(yaiv_frosted_circle) == 32, "yaiv_frosted_circle layout is mirrored in C#");
 static_assert(sizeof(yaiv_frosted_panel) == 32, "yaiv_frosted_panel layout is mirrored in C#");
 static_assert(sizeof(yaiv_frosted_style) == 24, "yaiv_frosted_style layout is mirrored in C#");
-static_assert(sizeof(yaiv_render_params) == 80, "yaiv_render_params layout is mirrored in C#");
+static_assert(sizeof(yaiv_render_params) == 88, "yaiv_render_params layout is mirrored in C#");
+constexpr auto kRenderParamsWithoutTransition = offsetof(yaiv_render_params, astro_grid_progress);
+static_assert(kRenderParamsWithoutTransition == 80);
 static_assert(offsetof(yaiv_render_params, scale) == 8, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, dark_theme) == 48, "yaiv_render_params layout is mirrored in C#");
 static_assert(offsetof(yaiv_render_params, tone_map_operator) == 72, "yaiv_render_params layout is mirrored in C#");
@@ -272,7 +274,7 @@ yaiv_status YAIV_CALL yaiv_renderer_set_layer_visible(yaiv_renderer* renderer, i
 }
 
 yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_render_params* params) {
-    if (renderer == nullptr || params == nullptr || params->struct_size < sizeof(yaiv_render_params)) {
+    if (renderer == nullptr || params == nullptr || params->struct_size < kRenderParamsWithoutTransition) {
         return YAIV_E_INVALID_ARG;
     }
     if (!Finite(params->scale) || !(params->scale > 0.0) || !Finite(params->offset_x) || !Finite(params->offset_y) ||
@@ -291,7 +293,8 @@ yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_r
         in.offsetY = params->offset_y;
         in.imageWidth = params->image_width;
         in.imageHeight = params->image_height;
-        in.astroGrid = params->astro_grid == 1;
+        in.astroGridProgress = params->struct_size >= kRenderParamsWithoutTransition + sizeof(float)
+            ? params->astro_grid_progress : (params->astro_grid == 1 ? 1.0f : 0.0f);
         in.hdrOutputRequested = params->hdr_output != 0;
         in.background = static_cast<yaiv::core::BackgroundMode>(params->background);
         in.darkTheme = params->dark_theme != 0;

@@ -32,6 +32,29 @@ float GridCoordinate(float pixel, float cell, float gap, float target, float sou
     return std::floor((source - extent) * index * 0.5f) + inner;
 }
 
+void BuildMovingGridAxis(float (&edges)[4], float cell, float gap, float target, float source,
+                         float viewOffset, float viewScale, float progress) noexcept {
+    const float extent = std::min(cell, source);
+    const float gridStart = std::floor((target - (3.0f * cell + 2.0f * gap)) * 0.5f) +
+                            std::floor((cell - extent) * 0.5f);
+    for (int i = 0; i < 3; ++i) {
+        const float index = static_cast<float>(i);
+        const float start = viewOffset + std::floor((source - extent) * index * 0.5f) * viewScale;
+        edges[i] = std::lerp(start, gridStart + index * (cell + gap), progress);
+    }
+}
+
+float MovingGridCoordinate(float pixel, float cell, float source, float scale, const float (&edges)[4]) noexcept {
+    const float extent = std::min(cell, source);
+    const float width = extent * scale;
+    // Adjacent tiles can overlap when the source is small. Pick the closest centre.
+    const int index = 2.0f * pixel < edges[0] + edges[1] + width ? 0 :
+                      2.0f * pixel < edges[1] + edges[2] + width ? 1 : 2;
+    const float inner = (pixel - edges[index]) / scale;
+    return inner >= 0.0f && inner < extent
+        ? std::floor((source - extent) * static_cast<float>(index) * 0.5f) + inner : -1.0f;
+}
+
 }  // namespace
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept {
@@ -90,12 +113,23 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
     c.image[1] = static_cast<float>(in.imageHeight);
     c.image[2] = Inv(in.imageWidth);
     c.image[3] = Inv(in.imageHeight);
-    if (in.astroGrid && in.targetWidth >= 12 && in.targetHeight >= 12) {
+    if (in.astroGridProgress > 0.0f && in.targetWidth >= 12 && in.targetHeight >= 12) {
         constexpr float gap = 3.0f;
         c.astroGrid[0] = std::floor((static_cast<float>(in.targetWidth) - 2.0f * gap) / 3.0f);
         c.astroGrid[1] = std::floor((static_cast<float>(in.targetHeight) - 2.0f * gap) / 3.0f);
         c.astroGrid[2] = gap;
-        c.astroGrid[3] = 1.0f;
+        const float progress = std::min(in.astroGridProgress, 1.0f);
+        c.astroGrid[3] = progress;
+        if (progress < 1.0f) {
+            BuildMovingGridAxis(c.astroColumns, c.astroGrid[0], gap, static_cast<float>(in.targetWidth),
+                                c.image[0], c.view[1], c.view[0], progress);
+            BuildMovingGridAxis(c.astroRows, c.astroGrid[1], gap, static_cast<float>(in.targetHeight),
+                                c.image[1], c.view[2], c.view[0], progress);
+            c.astroColumns[3] = std::lerp(c.view[0], 1.0f, progress);
+            // Keep the whole image behind the tiles until the motion is under way.
+            const float fade = std::clamp((progress - 0.26f) / (0.94f - 0.26f), 0.0f, 1.0f);
+            c.astroRows[3] = 1.0f - fade * fade * (3.0f - 2.0f * fade);
+        }
     }
 
     for (int i = 0; i < 2; ++i) {
@@ -107,9 +141,9 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
         c.layerRect[idx][2] = active ? 1.0f / l.imageRect.width : 0.0f;
         c.layerRect[idx][3] = active ? 1.0f / l.imageRect.height : 0.0f;
         c.layerParams[idx][0] = active ? 1.0f : 0.0f;
-        const bool nearest = c.astroGrid[3] > 0.0f
+        const bool nearest = c.astroGrid[3] >= 1.0f
             ? l.textureWidth == in.imageWidth && l.textureHeight == in.imageHeight
-            : LayerUsesNearest(in, i);
+            : c.astroGrid[3] == 0.0f && LayerUsesNearest(in, i);
         c.layerParams[idx][1] = active && nearest ? 1.0f : 0.0f;
         c.layerParams[idx][2] = l.encoding == LayerEncoding::LinearHalf ? 1.0f : 0.0f;
     }
@@ -192,12 +226,23 @@ std::array<float, 4> ShadePixel(const RenderConstants& c, float px, float py, co
     if (c.view[3] == 0.0f || !(c.view[0] > 0.0f)) {
         return {0.0f, 0.0f, 0.0f, 0.0f};
     }
-    const bool grid = c.astroGrid[3] > 0.0f;
-    const float ix = grid ? GridCoordinate(px, c.astroGrid[0], c.astroGrid[2], c.target[0], c.image[0])
-                          : (px - c.view[1]) / c.view[0];
-    const float iy = grid ? GridCoordinate(py, c.astroGrid[1], c.astroGrid[2], c.target[1], c.image[1])
-                          : (py - c.view[2]) / c.view[0];
-    if (ix < 0.0f || iy < 0.0f || ix >= c.image[0] || iy >= c.image[1]) {
+    float ix = (px - c.view[1]) / c.view[0];
+    float iy = (py - c.view[2]) / c.view[0];
+    float opacity = 1.0f;
+    if (c.astroGrid[3] >= 1.0f) {
+        ix = GridCoordinate(px, c.astroGrid[0], c.astroGrid[2], c.target[0], c.image[0]);
+        iy = GridCoordinate(py, c.astroGrid[1], c.astroGrid[2], c.target[1], c.image[1]);
+    } else if (c.astroGrid[3] > 0.0f) {
+        const float gx = MovingGridCoordinate(px, c.astroGrid[0], c.image[0], c.astroColumns[3], c.astroColumns);
+        const float gy = MovingGridCoordinate(py, c.astroGrid[1], c.image[1], c.astroColumns[3], c.astroRows);
+        if (gx >= 0.0f && gy >= 0.0f) {
+            ix = gx;
+            iy = gy;
+        } else {
+            opacity = c.astroRows[3];
+        }
+    }
+    if (opacity <= 0.0f || ix < 0.0f || iy < 0.0f || ix >= c.image[0] || iy >= c.image[1]) {
         return {0.0f, 0.0f, 0.0f, 0.0f};  // outside the picture: transparent (Mica shows through)
     }
 
@@ -262,7 +307,10 @@ std::array<float, 4> ShadePixel(const RenderConstants& c, float px, float py, co
     }
     const float inv = 1.0f - a;
     const float bgScale = c.peaks[2] > 0.0f ? c.peaks[2] : c.tone[2];
-    return {out[0] + bg[0] * bgScale * inv, out[1] + bg[1] * bgScale * inv, out[2] + bg[2] * bgScale * inv, 1.0f};
+    const float matte = opacity < 1.0f ? SrgbToLinear((c.peaks[3] > 0.5f ? 28.0f : 243.0f) / 255.0f) * bgScale : 0.0f;
+    return {std::lerp(matte, out[0] + bg[0] * bgScale * inv, opacity),
+            std::lerp(matte, out[1] + bg[1] * bgScale * inv, opacity),
+            std::lerp(matte, out[2] + bg[2] * bgScale * inv, opacity), 1.0f};
 }
 
 }  // namespace yaiv::core

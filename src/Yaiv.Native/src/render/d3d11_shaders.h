@@ -6,7 +6,7 @@
 // The pixel shader is a line-by-line transcription of the CPU reference in
 // Yaiv.Core (render_model.cpp ShadePixel, color_transfer.cpp ShoulderCurve /
 // ToneMap / DisplayMap), which is covered by the Debian unit tests. Keep both
-// in sync. The cbuffer mirrors yaiv::core::RenderConstants (12 float4 rows).
+// in sync. The cbuffer mirrors yaiv::core::RenderConstants.
 #pragma once
 
 namespace yaiv::native::render {
@@ -30,7 +30,9 @@ cbuffer RenderConstants : register(b0)
     float4 FrostedPanelsParam[3]; // cornerRadius, opacity, 0, 0
     float4 FrostedStyle;          // buttonOpacity, buttonBlur, panelOpacity, panelBlur
     float4 FrostedBrightness;     // buttonBrightness, panelBrightness, premulAlpha, sdrEncode
-    float4 AstroGrid;             // cell width, cell height, gap, enabled
+    float4 AstroGrid;             // cell width, cell height, gap, progress
+    float4 AstroColumns;          // three moving left edges, tile scale
+    float4 AstroRows;             // three moving top edges, backdrop opacity
 };
 
 cbuffer BlurConstants : register(b1)
@@ -160,6 +162,20 @@ float2 GridImagePosition(float2 p)
     return floor((Image.xy - extent) * index * 0.5) + inner;
 }
 
+// A single texture sample paints each output pixel. Interpolated edges locate
+// the tile, while the source region remains fixed throughout the transition.
+float MovingGridCoordinate(float pixel, float cell, float source, float scale, float3 edges)
+{
+    float extent = min(cell, source);
+    float width = extent * scale;
+    bool first = 2.0 * pixel < edges.x + edges.y + width;
+    bool second = 2.0 * pixel < edges.y + edges.z + width;
+    float index = first ? 0.0 : second ? 1.0 : 2.0;
+    float edge = first ? edges.x : second ? edges.y : edges.z;
+    float inner = (pixel - edge) / scale;
+    return inner >= 0.0 && inner < extent ? floor((source - extent) * index * 0.5) + inner : -1.0;
+}
+
 float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAniso, out bool insideImage)
 {
     float bgScale = Peaks.z > 0.0 ? Peaks.z : Tone.z;
@@ -168,9 +184,30 @@ float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAnis
         insideImage = false;
         return CanvasClearColor(bgScale);
     }
-    bool grid = AstroGrid.w > 0.0;
-    float2 ip = grid ? GridImagePosition(p) : (p - View.yz) / View.x;
-    if (ip.x < 0.0 || ip.y < 0.0 || ip.x >= Image.x || ip.y >= Image.y)
+    float scale = View.x;
+    float opacity = 1.0;
+    float2 ip = (p - View.yz) / scale;
+    if (AstroGrid.w >= 1.0)
+    {
+        ip = GridImagePosition(p);
+        scale = 1.0;
+    }
+    else if (AstroGrid.w > 0.0)
+    {
+        float tileScale = AstroColumns.w;
+        float2 moving = float2(MovingGridCoordinate(p.x, AstroGrid.x, Image.x, tileScale, AstroColumns.xyz),
+                               MovingGridCoordinate(p.y, AstroGrid.y, Image.y, tileScale, AstroRows.xyz));
+        if (all(moving >= 0.0))
+        {
+            ip = moving;
+            scale = tileScale;
+        }
+        else
+        {
+            opacity = AstroRows.w;
+        }
+    }
+    if (opacity <= 0.0 || ip.x < 0.0 || ip.y < 0.0 || ip.x >= Image.x || ip.y >= Image.y)
     {
         insideImage = false;
         return CanvasClearColor(bgScale);
@@ -182,7 +219,7 @@ float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAnis
     bool in1 = LayerParams[1].x != 0.0 && uv1.x >= 0.0 && uv1.y >= 0.0 && uv1.x < 1.0 && uv1.y < 1.0;
     bool in0 = LayerParams[0].x != 0.0 && uv0.x >= 0.0 && uv0.y >= 0.0 && uv0.x < 1.0 && uv0.y < 1.0;
 
-    float invScale = grid ? mipBoost : mipBoost / View.x;
+    float invScale = mipBoost / scale;
     float4 s = float4(0.0, 0.0, 0.0, 0.0);
     float encoding = 1.0;
     [branch] if (in1)
@@ -235,7 +272,8 @@ float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAnis
         float parity = frac((cell.x + cell.y) * 0.5);
         bg = parity < 0.25 ? BgColorA.rgb : BgColorB.rgb;
     }
-    return outc + bg * bgScale * (1.0 - a);
+    float3 color = outc + bg * bgScale * (1.0 - a);
+    return opacity < 1.0 ? lerp(CanvasClearColor(bgScale), color, opacity) : color;
 }
 
 float3 SampleScene(float2 p, float mipBoost, bool allowNearest, out bool insideImage)

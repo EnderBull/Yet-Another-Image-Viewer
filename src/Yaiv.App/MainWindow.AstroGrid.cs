@@ -24,7 +24,7 @@ public sealed partial class MainWindow
             return;
         }
         _astroGridEnabled = !_astroGridEnabled;
-        Viewer.SetAstroGrid(AstroGridActive);
+        Viewer.SetAstroGrid(AstroGridActive, animate: true);
         SyncAstroGridPrefetch();
         UpdateImageTools();
         if (AstroGridActive)
