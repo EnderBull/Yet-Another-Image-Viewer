@@ -277,6 +277,27 @@ if(MSVC AND TARGET TIFF::TIFF AND TARGET lcms2::lcms2)
     set_target_properties(Yaiv.TiffThumbnail PROPERTIES PREFIX "")
 endif()
 
+if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2 AND TARGET ZLIB::ZLIB)
+    add_library(Yaiv.PhotoshopThumbnail SHARED
+        src/shell/photoshop_thumbnail_provider.cpp
+        src/shell/stream_thumbnail_provider.cpp
+        src/shell/jpeg_thumbnail_provider.def
+        src/codecs/psd_native_decoder.cpp
+        src/codecs/jpeg_decoder.cpp
+        src/codecs/codec_common.cpp
+        src/color/icc_transform.cpp
+    )
+    target_include_directories(Yaiv.PhotoshopThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(Yaiv.PhotoshopThumbnail PRIVATE YAIV_HAVE_TURBOJPEG=1 YAIV_HAVE_LCMS2=1)
+    target_link_libraries(Yaiv.PhotoshopThumbnail PRIVATE Yaiv::Core libjpeg-turbo::turbojpeg-static
+        lcms2::lcms2 ole32 gdi32 uuid)
+    if(YAIV_LCMS2_FASTFLOAT_LIB)
+        target_link_libraries(Yaiv.PhotoshopThumbnail PRIVATE "${YAIV_LCMS2_FASTFLOAT_LIB}")
+        target_compile_definitions(Yaiv.PhotoshopThumbnail PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
+    endif()
+    set_target_properties(Yaiv.PhotoshopThumbnail PROPERTIES PREFIX "")
+endif()
+
 option(YAIV_BUILD_PNG_THUMBNAIL "Build the isolated PNG thumbnail provider in development builds" OFF)
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" AND TARGET PNG::PNG AND
    (YAIV_REQUIRE_RELEASE_CODECS OR YAIV_BUILD_PNG_THUMBNAIL))
@@ -333,7 +354,7 @@ if(YAIV_REQUIRE_RELEASE_CODECS)
         list(APPEND _yaiv_missing "lcms2 fastfloat")
     endif()
     if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail OR NOT TARGET Yaiv.AvifWebpThumbnail OR
-       NOT TARGET Yaiv.PngThumbnail OR NOT TARGET Yaiv.TiffThumbnail)
+       NOT TARGET Yaiv.PngThumbnail OR NOT TARGET Yaiv.TiffThumbnail OR NOT TARGET Yaiv.PhotoshopThumbnail)
         list(APPEND _yaiv_missing "Explorer thumbnail providers")
     endif()
     if(_yaiv_missing)

@@ -19,6 +19,11 @@
 #define AvifWebpClsid(int Index) "C8DDCE8A-0667-4802-9A15-7F6B43179A" + Copy(AvifWebpTypes[Index], Pos("|", AvifWebpTypes[Index]) + 1, 2)
 #define AvifWebpIndex
 
+#dim PhotoshopTypes[2] { "PSD|01", "PSB|02" }
+#define PhotoshopProgId(int Index) "Yaiv.Image." + Copy(PhotoshopTypes[Index], 1, Pos("|", PhotoshopTypes[Index]) - 1)
+#define PhotoshopClsid(int Index) "F0B8E0D3-7202-4D80-9AFF-00A9C4C3EB" + Copy(PhotoshopTypes[Index], Pos("|", PhotoshopTypes[Index]) + 1, 2)
+#define PhotoshopIndex
+
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
 #dim Formats[33] { \
@@ -91,6 +96,7 @@ Source: "{#AstroRawThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#Astro
 Source: "{#AvifWebpThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AvifWebpThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#PngThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PngThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#TiffThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#TiffThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#PhotoshopThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PhotoshopThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
 #endsub
@@ -161,6 +167,14 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}"; ValueType:
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#TiffThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
 Root: HKA; Subkey: "Software\Classes\Yaiv.Image.TIFF\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#TiffThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+
+#sub RegisterPhotoshopThumbnail
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}"; ValueType: string; ValueData: "Yaiv Photoshop Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#PhotoshopThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\{#PhotoshopProgId(PhotoshopIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#PhotoshopClsid(PhotoshopIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+#endsub
+#for {PhotoshopIndex = 0; PhotoshopIndex < DimOf(PhotoshopTypes); PhotoshopIndex++} RegisterPhotoshopThumbnail
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime

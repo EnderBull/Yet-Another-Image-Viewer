@@ -460,3 +460,14 @@ Windows 11 x64 本机使用 Photoshop 28.0.0 和工作区照片制作真实多�
 - 独立进程 256 像素请求的额外私有提交峰值取三次中位数。三张 TIFF 的 Windows 为 1.12、1.89、1.78 MiB，当前盯帧正式组件为 109.81、12.23、12.20 MiB，原型为 2.80、3.01、2.65 MiB。两种大型 PSD／PSB 的原型峰值为 2.73–2.91 MiB。
 - 此前把分层 TIFF 统一描述为 Windows 回退过于笼统。当前组件对 68 MB 样片确实回退，与 Windows 逐像素一致。710 和 903 MB 两张已有与新路径逐像素相同的画面，独立请求速度也接近。新路径为这种大样片节省约 9–10 MiB 额外峰值内存，并对 68 MB 样片同时改善首次出图和原组件的峰值内存。目录表明确采用 Windows 对照。
 - 原型、脚本与数据位于 `.cache/phase15/layered-photoshop-prototype/`，包括 `report.json`、`direct-results.json`、`current-tiff-parity.json`、`memory.json` 和 `viewport-f9553f2aa0/` 的真实窗口截图。临时登记已清理并复查。本轮主要覆盖 Photoshop 28 的 8／16 位 RGB、文件最大约 903 MB。建议接入三条已验证的路径，复杂布局和大于本轮样本的文件继续在正式接入前补验。正式接入待用户确认。
+
+### 2026-12-10 分层 TIFF、PSD 与 PSB 缩略图正式接入
+
+用户批准正式接入上一轮通过隔离实测的三种缩略图优化，暂不打包。开工基线 `06f4c99`。分层 TIFF 复用正式 TIFF 组件和现有登记，先避开可识别的图层数据再缩小保存好的合成图。PSD 和 PSB 通过独立 Windows 组件复用应用的合成图与预览回退。验证正式 Release 目标、原型画面对照、没有可用合成图和预览时的失败行为、Windows 出图和缓存复取，以及安装器文件类型映射与卸载清理项。
+
+#### 正式接入验收
+
+- 分层 TIFF 正式组件在满足条件的单页文件目录中只从内存视图跳过 Photoshop 图层项，源文件内容和合成图像素偏移不变。复用条带或瓦片缩小。PSD 与 PSB 使用独立 `Yaiv.PhotoshopThumbnail.dll`，与盯帧复用合成图及内嵌预览解码。正式组件保持原型的较高密度取样和最终缩小。
+- Windows 11 x64 完整编解码 Release 原生构建通过，CTest 26/26。真实样片在 96、256、512 和 1024 像素下核对画面，连同普通 TIFF 对照共 56 组，52 组出图逐像素一致，4 组缺少合成图和预览的 PSD 请求均按原型行为无图。另有 3 个损坏文件正常失败。补做一组带 Photoshop 图层数据的受控 BigTIFF，与同像素的普通 BigTIFF 在 256 像素下逐像素一致。
+- 正式组件经 Windows Shell 临时类型验证。13 张中 12 张按预期出图并复取缓存，缺少资源的 PSD 保持无图。已确认临时类别和文件类型均已清理。交替直调复测了 68 MB、903 MB TIFF 和 16 位 PSD、PSB。正式组件和同轮原型的出图一致，四张样片的直接调用耗时处于同一量级。首次安装后的目录速度仍待后续验证。
+- 两份构建产物的 SHA-256、安装器的 PSD／PSB 文件类型映射、x64 条件与卸载清理项已核对。未生成安装包。证据在 `.cache/phase15/layered-photoshop-integration/`，包括 `native-build.log`、`direct.json`、`bigtiff.log`、`paired-timing.json` 和 `shell-48fc950f8e/shell-results.json`。

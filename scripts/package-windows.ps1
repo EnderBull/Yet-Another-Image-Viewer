@@ -195,6 +195,7 @@ try {
     $avifWebpThumbnail = Stage-ThumbnailDll 'Yaiv.AvifWebpThumbnail' $packageDir
     $pngThumbnail = Stage-ThumbnailDll 'Yaiv.PngThumbnail' $packageDir
     $tiffThumbnail = Stage-ThumbnailDll 'Yaiv.TiffThumbnail' $packageDir
+    $photoshopThumbnail = Stage-ThumbnailDll 'Yaiv.PhotoshopThumbnail' $packageDir
     $iscc = Get-InnoCompiler
     $runtimeInstaller = Get-DotNetRuntimeInstaller $DotNetRuntimeInstaller $tempDir
     $baseName = "Yaiv-Setup-$Version-x64"
@@ -208,7 +209,8 @@ try {
         "/DAstroRawThumbnailSource=$($astroRawThumbnail.Source)", "/DAstroRawThumbnailFileName=$($astroRawThumbnail.FileName)",
         "/DAvifWebpThumbnailSource=$($avifWebpThumbnail.Source)", "/DAvifWebpThumbnailFileName=$($avifWebpThumbnail.FileName)",
         "/DPngThumbnailSource=$($pngThumbnail.Source)", "/DPngThumbnailFileName=$($pngThumbnail.FileName)",
-        "/DTiffThumbnailSource=$($tiffThumbnail.Source)", "/DTiffThumbnailFileName=$($tiffThumbnail.FileName)", $innoScript)
+        "/DTiffThumbnailSource=$($tiffThumbnail.Source)", "/DTiffThumbnailFileName=$($tiffThumbnail.FileName)",
+        "/DPhotoshopThumbnailSource=$($photoshopThumbnail.Source)", "/DPhotoshopThumbnailFileName=$($photoshopThumbnail.FileName)", $innoScript)
 
     $compiled = Get-Item -LiteralPath (Join-Path $buildOutput "$baseName.exe")
     if ($compiled.Length -le 0) {

@@ -169,7 +169,9 @@ DecodeResult DecodeStoredPreview(core::IByteSource& source, const core::PsdInfo&
     return Fail(DecodeStatus::NoComposite, "PSD: no usable composite or embedded preview");
 }
 
-DecodeResult DecodeDocument(core::IByteSource& source, const core::DecodeRequest& request) {
+}  // namespace
+
+DecodeResult DecodePsdDocument(core::IByteSource& source, const core::DecodeRequest& request) {
     std::uint8_t magic[6];
     if (source.Size() < sizeof(magic)) {
         return Fail(DecodeStatus::Unsupported, "not a Photoshop document");
@@ -244,8 +246,6 @@ DecodeResult DecodeDocument(core::IByteSource& source, const core::DecodeRequest
     return r;
 }
 
-}  // namespace
-
 std::vector<std::string> PsdNativeDecoder::Extensions() const {
     return core::ExtensionFilter::PhotoshopDefaults().Extensions();
 }
@@ -260,14 +260,14 @@ DecodeResult PsdNativeDecoder::Decode(std::string_view utf8Path, const core::Dec
         return Fail(DecodeStatus::NotFound, "PSD: cannot read file");
     }
     if (mapped.IsMapped()) {
-        return DecodeDocument(mapped, request);
+        return DecodePsdDocument(mapped, request);
     }
 #endif
     core::FileByteSource source(utf8Path);
     if (!source.IsOpen()) {
         return Fail(source.Exists() ? DecodeStatus::Failed : DecodeStatus::NotFound, "PSD: cannot read file");
     }
-    return DecodeDocument(source, request);
+    return DecodePsdDocument(source, request);
 }
 
 }  // namespace yaiv::native::codecs

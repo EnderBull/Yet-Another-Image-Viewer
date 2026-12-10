@@ -9,7 +9,13 @@
 
 #include "yaiv/core/image_decoder.h"
 
+namespace yaiv::core {
+class IByteSource;
+}
+
 namespace yaiv::native::codecs {
+
+core::DecodeResult DecodePsdDocument(core::IByteSource& source, const core::DecodeRequest& request);
 
 class PsdNativeDecoder final : public core::IImageDecoder {
 public:

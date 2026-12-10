@@ -5,15 +5,110 @@
 #include <lcms2.h>
 #include <tiffio.h>
 
+#include <array>
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <span>
 #include <vector>
 
 namespace yaiv::native::shell {
 namespace {
+
+// libtiff reads private variable-length tags at open time. Present a virtual
+// first directory without Photoshop's layer payload, keeping all pixel offsets.
+class TiffCompositeStream final : public core::IByteSource {
+public:
+    explicit TiffCompositeStream(core::IByteSource& input) : input_(input) {}
+
+    std::uint64_t Size() const noexcept override { return input_.Size(); }
+
+    bool Read(std::uint64_t offset, void* output, std::size_t bytes) override {
+        if (offset > Size() || bytes > Size() - offset) return false;
+        if (bytes == 0) return true;
+        const auto tail = originalDirectory_ + directory_.size();
+        if (offset >= tail || offset + bytes <= originalDirectory_) return input_.Read(offset, output, bytes);
+        auto* dest = static_cast<std::uint8_t*>(output);
+        const auto overlapFirst = std::max(offset, originalDirectory_);
+        const auto overlapLast = std::min(offset + bytes, tail);
+        const auto before = static_cast<std::size_t>(overlapFirst - offset);
+        const auto replaced = static_cast<std::size_t>(overlapLast - overlapFirst);
+        const auto after = bytes - before - replaced;
+        if (before && !input_.Read(offset, dest, before)) return false;
+        std::memcpy(dest + before, directory_.data() + (overlapFirst - originalDirectory_), replaced);
+        return after == 0 || input_.Read(overlapLast, dest + before + replaced, after);
+    }
+
+    bool SkipPhotoshopLayers() {
+        std::array<std::uint8_t, 16> header{};
+        if (!input_.Read(0, header.data(), header.size())) return false;
+        if (header[0] == 'I' && header[1] == 'I') littleEndian_ = true;
+        else if (header[0] != 'M' || header[1] != 'M') return false;
+        const auto version = Integer(header.data() + 2, 2);
+        const bool big = version == 43;
+        if (version != 42 && !big) return false;
+        if (big && (Integer(header.data() + 4, 2) != 8 || Integer(header.data() + 6, 2) != 0)) return false;
+        const std::size_t prefix = big ? 8 : 2;
+        const std::size_t stride = big ? 20 : 12;
+        const std::size_t offsetBytes = big ? 8 : 4;
+        originalDirectory_ = Integer(header.data() + (big ? 8 : 4), offsetBytes);
+        std::array<std::uint8_t, 8> sizeBytes{};
+        if (originalDirectory_ < (big ? 16u : 8u) ||
+            !input_.Read(originalDirectory_, sizeBytes.data(), prefix)) return false;
+        const auto count = Integer(sizeBytes.data(), prefix);
+        if (!count || count > 4096) return false;
+        const auto length = prefix + static_cast<std::size_t>(count) * stride + offsetBytes;
+        directory_.resize(length);
+        if (!input_.Read(originalDirectory_, directory_.data(), length) ||
+            Integer(directory_.data(), prefix) != count ||
+            Integer(directory_.data() + length - offsetBytes, offsetBytes) != 0) return false;
+
+        constexpr std::uint16_t imageSourceData = 37724;
+        std::size_t layers = 0;
+        std::uint64_t payload = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto entry = prefix + i * stride;
+            if (Integer(directory_.data() + entry, 2) != imageSourceData) continue;
+            if (layers) return false;
+            const auto kind = Integer(directory_.data() + entry + 2, 2);
+            if (kind != 7 && kind != 1) return false;
+            payload = Integer(directory_.data() + entry + 4, offsetBytes);
+            if (payload > offsetBytes) {
+                const auto position = Integer(directory_.data() + entry + 4 + offsetBytes, offsetBytes);
+                if (position < (big ? 16u : 8u) || position > Size() || payload > Size() - position ||
+                    (position < originalDirectory_ + length && position + payload > originalDirectory_)) return false;
+            }
+            layers = entry;
+        }
+        if (!layers || count < 2) return false;
+        directory_.erase(directory_.begin() + layers, directory_.begin() + layers + stride);
+        WriteInteger(directory_.data(), prefix, count - 1);
+        return true;
+    }
+
+private:
+    std::uint64_t Integer(const std::uint8_t* bytes, std::size_t count) const noexcept {
+        std::uint64_t value = 0;
+        for (std::size_t i = 0; i < count; ++i) {
+            value = (value << 8) | bytes[littleEndian_ ? count - 1 - i : i];
+        }
+        return value;
+    }
+
+    void WriteInteger(std::uint8_t* bytes, std::size_t count, std::uint64_t value) const noexcept {
+        for (std::size_t i = 0; i < count; ++i) {
+            bytes[littleEndian_ ? i : count - 1 - i] = static_cast<std::uint8_t>(value & 255u);
+            value >>= 8;
+        }
+    }
+
+    core::IByteSource& input_;
+    bool littleEndian_ = false;
+    std::uint64_t originalDirectory_ = 0;
+    std::vector<std::uint8_t> directory_;
+};
 
 struct TiffStream {
     core::IByteSource& input;
@@ -190,7 +285,8 @@ bool ChooseReducedTiff(TIFF* tiff, const Layout& main, const std::vector<std::ui
 }
 
 core::DecodeResult DecodeTiffThumbnail(core::IByteSource& input, const core::DecodeRequest& request, std::string_view) {
-    TiffStream stream{input};
+    TiffCompositeStream composite(input);
+    TiffStream stream{composite.SkipPhotoshopLayers() ? static_cast<core::IByteSource&>(composite) : input};
     const auto holder = OpenTiff(stream);
     auto* tiff = holder.get();
     if (!tiff || !TIFFLastDirectory(tiff)) return {};

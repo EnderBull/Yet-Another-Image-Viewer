@@ -162,7 +162,7 @@ if (-not $SkipTests) {
 }
 
 if ($RequireReleaseCodecs) {
-    foreach ($name in @('Yaiv.Native.dll', 'Yaiv.JpegThumbnail.dll', 'Yaiv.AstroRawThumbnail.dll', 'Yaiv.AvifWebpThumbnail.dll', 'Yaiv.PngThumbnail.dll', 'Yaiv.TiffThumbnail.dll')) {
+    foreach ($name in @('Yaiv.Native.dll', 'Yaiv.JpegThumbnail.dll', 'Yaiv.AstroRawThumbnail.dll', 'Yaiv.AvifWebpThumbnail.dll', 'Yaiv.PngThumbnail.dll', 'Yaiv.TiffThumbnail.dll', 'Yaiv.PhotoshopThumbnail.dll')) {
         $dll = Join-Path $NativeBinDir $name
         $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash
         Set-Content -LiteralPath "$dll.release-codecs.sha256" -Value $hash -Encoding Ascii
