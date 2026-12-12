@@ -149,6 +149,8 @@ public sealed partial class MainWindow : Window
     private int _infoRequest;
     private bool _shownIsEmbeddedPreview;
     private bool _shownIsDocumentPreview;
+    private bool _shownAnimated;
+    private bool _shownMultiSize;
 
     private sealed record DeletedRecord(string Path, DateTime DeletedUtc, string Directory);
 
@@ -186,6 +188,7 @@ public sealed partial class MainWindow : Window
         _deleteDoubleTapTimer = CreateTimer(DeleteDoubleTapWindow, OnDeleteDoubleTapExpired);
 
         SetupWindowChrome();
+        AppWindow.Closing += OnAppWindowClosing;
         ApplyAppearance();
         InitializeDockedTreeLayout();
         if (string.IsNullOrWhiteSpace(initialPath))
@@ -243,6 +246,7 @@ public sealed partial class MainWindow : Window
         Viewer.DisplayChanged += (_, _) => UpdateImageTools();
         Viewer.VectorRasterWanted += OnVectorRasterWanted;
         Viewer.RendererStateChanged += (_, _) => UpdateFloatingBackdropMode();
+        Viewer.DisplayIssue += (_, message) => ShowHint(message);
         StatusBar.SizeChanged += (_, _) => UpdateStatusBarLayout();
 
         TreeGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
@@ -327,7 +331,7 @@ public sealed partial class MainWindow : Window
 
     internal void OpenForwardedPath(string path)
     {
-        if (_singleInstanceHost is null)
+        if (_singleInstanceHost is null || _confirmingClose || _closing)
         {
             return;
         }
@@ -664,11 +668,12 @@ public sealed partial class MainWindow : Window
 
         try
         {
-            long bytes = new FileInfo(path).Length;
-            FileSizeText.Text = FormatFileSize(bytes);
+            _displayedFile = ViewedFile.Read(path);
+            FileSizeText.Text = FormatFileSize(_displayedFile.Value.Length);
         }
         catch
         {
+            _displayedFile = null;
             FileSizeText.Text = "—";
         }
 
@@ -1015,6 +1020,7 @@ public sealed partial class MainWindow : Window
             }
             _list?.Dispose();
             _list = list;
+            InvalidateRescannedThumbnails();
             _emptyGalleryDirectory = openEmptyGallery ? path : null;
             if (!isFile)
             {
@@ -1125,6 +1131,7 @@ public sealed partial class MainWindow : Window
         NativeStatus.NotFound => "文件或文件夹不存在",
         NativeStatus.Unsupported => "不支持的图片格式",
         NativeStatus.Corrupt => "图片已损坏或不完整",
+        NativeStatus.ProtectedSource => "目标文件受保护，请另存为新文件以保留原始数据",
         NativeStatus.OutOfMemory => "内存不足",
         NativeStatus.NoComposite => "找不到可显示的合成图或预览图。请在 Photoshop 中启用「最大兼容性」后另存，或导出为 TIFF。",
         NativeStatus.Empty => "该文件夹中没有可显示的图片",
@@ -1351,13 +1358,7 @@ public sealed partial class MainWindow : Window
             {
                 return;  // (FITS: an Auto-STF cache frame must not replace the chosen rendition)
             }
-            Viewer.SetFull(image);
-            RefreshFullInfo(image);
-            if (image.IsEmbeddedPreview && !_rawFallbackHintShown)
-            {
-                _rawFallbackHintShown = true;
-                ShowHint("未检测到系统 RAW 解码扩展，当前显示内嵌最大预览图");
-            }
+            ShowFullFrame(image);
         }
     }
 
@@ -1440,6 +1441,7 @@ public sealed partial class MainWindow : Window
         _playDirection = direction < 0 ? -1 : 1;
         _awaitIndex = -1;
         _awaitFullIndex = -1;
+        _fullRequestedSequence = -1;
         _dwellTimer.Stop();
         _loader.CancelFull();
         // The cache adapts its read-ahead to the ready frames in this direction.
@@ -1460,9 +1462,10 @@ public sealed partial class MainWindow : Window
         // continues seamlessly), then trims to the normal budget and returns the
         // pages to the OS.
         _cache?.SetBurst(false, 0);
-        if (_currentPath is not null && _shownIndex == _currentIndex)
+        if (_currentPath is not null && _shownIndex == _currentIndex && _shownSequence == _sequence)
         {
             RefreshColorProfile(_currentPath);  // also refreshes an open info drawer
+            StartShownImageTools(_currentPath);
         }
         else if (_currentIndex >= 0 && _currentPath is not null)
         {
@@ -1556,7 +1559,7 @@ public sealed partial class MainWindow : Window
             {
                 return;  // Phase 5: the editor owns the viewer
             }
-            if (frame.Sequence < _shownSequence || (_cache is not null && frame.Sequence != _sequence))
+            if (frame.Sequence != _sequence)
             {
                 return;  // a newer frame is already on screen / requested
             }
@@ -1599,9 +1602,25 @@ public sealed partial class MainWindow : Window
             {
                 return;  // (FITS: the stretch toggle supplies its own full-resolution rendition)
             }
-            Viewer.SetFull(frame.Image!);
-            RefreshFullInfo(frame.Image!);
+            ShowFullFrame(frame.Image!);
         }
+    }
+
+    private void ShowFullFrame(NativeImage image)
+    {
+        if (_shownIsEmbeddedPreview)
+        {
+            _shownIsEmbeddedPreview = image.IsEmbeddedPreview;
+            ResolutionText.Text = $"{image.Info.SourceWidth} × {image.Info.SourceHeight}";
+            UpdateStatusBarLayout();
+            if (image.IsEmbeddedPreview && !_rawFallbackHintShown)
+            {
+                _rawFallbackHintShown = true;
+                ShowHint("未能解码 RAW 原图，当前显示最大内嵌预览图");
+            }
+        }
+        Viewer.SetFull(image);
+        RefreshFullInfo(image);
     }
 
     private void RestartDwellTimer()
@@ -1649,14 +1668,15 @@ public sealed partial class MainWindow : Window
         {
             return;  // animations already show full-resolution canvas frames
         }
-        if (_shownIsDocumentPreview || (_shownIsEmbeddedPreview && !AppConfig.Browse.RawAutoRefine))
+        if (_shownIsDocumentPreview || (_shownIsEmbeddedPreview &&
+            (!AppConfig.Browse.RawAutoRefine || _playing || _heldKey != VirtualKey.None)))
         {
             return;  // Phase 4 setting: keep the fast embedded RAW preview (no LibRaw stage two)
         }
         _fullRequestedSequence = _sequence;
         if (_cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
         {
-            // Stage two through the cache: RAW -> system codec / largest embedded preview.
+            // Stage two uses LibRaw first, then falls back to a system codec or embedded preview.
             _cache.Request(_currentIndex, QualityTier.Full);
             _awaitFullIndex = _currentIndex;
             _awaitFullSequence = _sequence;
@@ -1670,6 +1690,10 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_confirmingClose || _closing)
+        {
+            return;
+        }
         bool repeat = e.KeyStatus.WasKeyDown;
         bool ctrl = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
 
@@ -1721,7 +1745,7 @@ public sealed partial class MainWindow : Window
         }
         if (ctrl && e.Key == VirtualKey.Z)
         {
-            if (!repeat && _lastDeleted is not null && !_settingsOpen && !_deleteDialogOpen)
+            if (!repeat && _lastDeleted is not null && !AnyDialogOpen && !_deleteInProgress)
             {
                 UndoDelete();
                 e.Handled = true;
@@ -1916,6 +1940,8 @@ public sealed partial class MainWindow : Window
         _astroImageFormat = image is { IsAstronomical: true } ? image.FormatName : null;
         _shownIsEmbeddedPreview = image?.IsEmbeddedPreview ?? false;
         _shownIsDocumentPreview = image?.IsDocumentPreview ?? false;
+        _shownAnimated = image?.IsAnimated == true;
+        _shownMultiSize = image?.IsMultiSize == true;
         _infoRenderedSequence = -1;
         if (!playback)
         {
@@ -1934,19 +1960,24 @@ public sealed partial class MainWindow : Window
         {
             ApplyFitsRendition(path);  // session is in linear mode: replace the Auto-STF cache frame
         }
-        if (image is not null && !playback)
+        if (!playback)
         {
-            if (image.IsAnimated)
-            {
-                StartAnimationLoad(path);
-            }
-            if (image.IsMultiSize)
-            {
-                LoadIcoSizes(path, image.Info.SourceWidth, image.Info.SourceHeight);
-            }
+            StartShownImageTools(path);
         }
         UpdateImageTools();
         WatchAstroGridDetail(playback);
+    }
+
+    private void StartShownImageTools(string path)
+    {
+        if (_shownAnimated && _animation is null && _animationCancel is null)
+        {
+            StartAnimationLoad(path);
+        }
+        if (_shownMultiSize && _icoSizes.Count == 0)
+        {
+            LoadIcoSizes(path, (uint)Viewer.SourceWidth, (uint)Viewer.SourceHeight);
+        }
     }
 
     private void UpdateImageTools()
@@ -2436,7 +2467,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        if (sequence != _shownSequence || sizes.Count < 2)
+        if (sequence != _shownSequence || sequence != _sequence || _playing || sizes.Count < 2)
         {
             return;
         }
@@ -2480,7 +2511,7 @@ public sealed partial class MainWindow : Window
         }
         using (image)
         {
-            if (sequence != _shownSequence || status != NativeStatus.Ok || image is null)
+            if (sequence != _shownSequence || sequence != _sequence || status != NativeStatus.Ok || image is null)
             {
                 return;
             }
@@ -2708,7 +2739,7 @@ public sealed partial class MainWindow : Window
 
     private async Task ShowSettingsAsync()
     {
-        if (_settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _editing || RootGrid.XamlRoot is null)
+        if (AnyDialogOpen || _editing || RootGrid.XamlRoot is null)
         {
             return;
         }
@@ -2743,6 +2774,10 @@ public sealed partial class MainWindow : Window
             ApplyFilmstripSettings();
             UpdateImageTools();
             ConfigureThumbnailCache();
+            if (_viewerMode && _shownIsEmbeddedPreview && AppConfig.Browse.RawAutoRefine)
+            {
+                RestartDwellTimer();
+            }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -2937,12 +2972,12 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private async Task EnterEditorAsync()
     {
-        if (_editing || _editorStarting || !_viewerMode || _settingsOpen || _deleteDialogOpen || _restoreInProgress)
+        if (_editing || _editorStarting || !_viewerMode || AnyDialogOpen || _restoreInProgress)
         {
             return;
         }
         string? path = _currentPath;
-        if (path is null || !Viewer.HasImage || _shownSequence != _sequence)
+        if (path is null || !IsShownFile(path, _sequence))
         {
             ShowHint("当前没有可编辑的图片");
             return;
@@ -2952,14 +2987,20 @@ public sealed partial class MainWindow : Window
             ShowHint("当前显示的是内嵌预览图。请在 Photoshop 中启用「最大兼容性」后另存再编辑。");
             return;
         }
-        bool animated = _animation is not null;
+        bool animated = _shownAnimated;
+        int sequence = _sequence;
+        NativeImage? source = _animation?.RenderFrame();
+        if (_animation is not null && source is null)
+        {
+            ShowHint("暂时无法读取动图当前帧，请重试");
+            return;
+        }
         _editorStarting = true;
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         HideFilmstrip();
         SetInfoOpen(false);
         SetTreeOpen(false);
-        NativeImage? source = null;
         int status = NativeStatus.Failed;
         try
         {
@@ -2972,8 +3013,6 @@ public sealed partial class MainWindow : Window
             {
                 ShowHint("正在准备编辑…");
             }
-            NativeAnimation? animation = _animation;
-            source = animation?.RenderFrame();
             if (source is not null)
             {
                 status = NativeStatus.Ok;
@@ -2997,8 +3036,7 @@ public sealed partial class MainWindow : Window
         {
             _editorStarting = false;
         }
-        if (status != NativeStatus.Ok || source is null || !string.Equals(path, _currentPath, StringComparison.Ordinal) ||
-            !_viewerMode)
+        if (status != NativeStatus.Ok || source is null || !IsShownFile(path, sequence))
         {
             source?.Dispose();
             if (status != NativeStatus.Ok)
@@ -3068,14 +3106,15 @@ public sealed partial class MainWindow : Window
         }
         UpdateGlassSuppression();
         string? exported = exit.Path;
+        if (exported is not null)
+        {
+            _galleryThumbs?.Remove(exported);
+            _thumbnails?.Remove(exported);
+        }
         switch (exit.Kind)
         {
             case EditorExitKind.Overwritten:
                 // The file changed on disk: forget every cached rendition of it.
-                if (exported is not null)
-                {
-                    _thumbnails?.Remove(exported);
-                }
                 _cache?.Clear();
                 ReloadCurrentAfterEdit();
                 ShowHint("已保存");
@@ -3160,7 +3199,8 @@ public sealed partial class MainWindow : Window
         }
         _list?.Dispose();
         _list = list;
-        _cache?.SyncList(list);  // frames of unchanged files are kept
+        InvalidateRescannedThumbnails();
+        _cache?.SyncList(list);
         _currentIndex = list.CurrentIndex;
         UpdateIndexText(_currentIndex);
         RefreshFilmstripSource();
@@ -3624,24 +3664,25 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RequestDelete()
     {
-        if (_list is null || _currentPath is null || _currentIndex < 0 || _deleteDialogOpen || _settingsOpen ||
-            _restoreInProgress || _editing || RootGrid.XamlRoot is null)
+        if (_list is null || _currentPath is null || _currentIndex < 0 || AnyDialogOpen ||
+            _restoreInProgress || _deleteInProgress || RootGrid.XamlRoot is null || !IsShownFile(_currentPath, _sequence))
         {
             return;
         }
         if (_deleteDoubleTapTimer.IsRunning &&
             _pendingDeletePath is string fastPath &&
             string.Equals(fastPath, _currentPath, StringComparison.Ordinal) &&
-            _pendingDeleteIndex == _currentIndex)
+            _pendingDeleteIndex == _currentIndex && _pendingDeleteSequence == _sequence)
         {
             int fastIndex = _pendingDeleteIndex;
             CancelPendingDeleteDoubleTap();
             ReleaseHeldKey();
-            _ = DeleteCurrentAsync(fastPath, fastIndex);
+            _ = DeleteCurrentAsync(fastPath, fastIndex, _sequence);
             return;
         }
         _pendingDeletePath = _currentPath;
         _pendingDeleteIndex = _currentIndex;
+        _pendingDeleteSequence = _sequence;
         _deleteDoubleTapTimer.Stop();
         _deleteDoubleTapTimer.Start();
     }
@@ -3651,15 +3692,15 @@ public sealed partial class MainWindow : Window
         string? path = _pendingDeletePath;
         int index = _pendingDeleteIndex;
         CancelPendingDeleteDoubleTap();
-        if (path is null || index < 0 || !string.Equals(path, _currentPath, StringComparison.Ordinal) ||
-            index != _currentIndex)
+        if (path is null || index < 0 || index != _currentIndex || AnyDialogOpen ||
+            !IsShownFile(path, _pendingDeleteSequence))
         {
             return;
         }
-        _ = ShowDeleteConfirmDialogAsync(path, index);
+        _ = ShowDeleteConfirmDialogAsync(path, index, _pendingDeleteSequence);
     }
 
-    private async Task ShowDeleteConfirmDialogAsync(string path, int index)
+    private async Task ShowDeleteConfirmDialogAsync(string path, int index, int sequence)
     {
         if (_list is null || _deleteDialogOpen || _settingsOpen || _restoreInProgress || RootGrid.XamlRoot is null)
         {
@@ -3718,9 +3759,9 @@ public sealed partial class MainWindow : Window
             ModalScrim.Opacity = 0.0;
             UpdateGlassSuppression();
         }
-        if (confirmed && string.Equals(path, _currentPath, StringComparison.Ordinal) && index == _currentIndex)
+        if (confirmed)
         {
-            await DeleteCurrentAsync(path, index);
+            await DeleteCurrentAsync(path, index, sequence);
         }
         if (_viewerMode)
         {
@@ -3728,7 +3769,24 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task DeleteCurrentAsync(string path, int index)
+    private async Task DeleteCurrentAsync(string path, int index, int sequence)
+    {
+        if (_deleteInProgress || _list is null || index != _currentIndex || !IsShownFile(path, sequence))
+        {
+            return;
+        }
+        _deleteInProgress = true;
+        try
+        {
+            await RecycleShownFileAsync(path, index, sequence);
+        }
+        finally
+        {
+            _deleteInProgress = false;
+        }
+    }
+
+    private async Task RecycleShownFileAsync(string path, int index, int sequence)
     {
         // Let go of everything that may still read the file (animation player, FITS
         // rendition, full-resolution decode) before handing it to the shell.
@@ -3742,6 +3800,10 @@ public sealed partial class MainWindow : Window
         if (result.Outcome == RecycleOutcome.Failed)
         {
             await Task.Delay(150);  // a decoder thread may have had the file open for a moment
+            if (index != _currentIndex || !IsShownFile(path, sequence))
+            {
+                return;
+            }
             result = RecycleBin.MoveToRecycleBin(path, hwnd);
         }
         switch (result.Outcome)
@@ -3769,6 +3831,11 @@ public sealed partial class MainWindow : Window
         }
         if (_list is null)
         {
+            return;
+        }
+        if (_sequence != sequence || index != _currentIndex || !string.Equals(path, _list.GetPath(index), StringComparison.OrdinalIgnoreCase))
+        {
+            await ReloadFolderAsync(_currentPath);
             return;
         }
         int next = _list.Remove(index);
@@ -3925,7 +3992,8 @@ public sealed partial class MainWindow : Window
         ReleaseHeldKey();
         _list?.Dispose();
         _list = list;
-        _cache?.SyncList(list);  // every other picture keeps its decoded frames
+        InvalidateRescannedThumbnails();
+        _cache?.SyncList(list);
         RefreshFilmstripSource();
         int index = list.CurrentIndex;
         if (index >= 0)

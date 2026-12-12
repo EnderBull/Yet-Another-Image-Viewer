@@ -76,7 +76,7 @@ public sealed partial class MainWindow
     private readonly TranslateTransform _dockedTreeSlide = new();
     private int _galleryReloadGeneration;
 
-    private bool AnyDialogOpen => _settingsOpen || _deleteDialogOpen || _galleryDialogOpen;
+    private bool AnyDialogOpen => _settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _confirmingClose || _closing;
     private bool IsWelcomeMode => !_viewerMode && !_galleryMode;
     private bool DockedTreeCollapsed => IsWelcomeMode
         ? _welcomeTreeCollapsed ?? true
@@ -95,6 +95,7 @@ public sealed partial class MainWindow
         ConfigureThumbnailCache();
         _galleryThumbs = new GalleryThumbnailService(DispatcherQueue);
         _gallery = new ThumbnailGalleryView();
+        _gallery.DragFailed += (_, message) => ShowHint(message);
         GallerySettings g = AppConfig.Gallery;
         _gallery.SetToolbarState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending, g.GroupByFormat,
                                  g.CombineRawJpg, g.GalleryTileSize);
@@ -468,6 +469,17 @@ public sealed partial class MainWindow
         _galleryThumbs?.ClearMemory();
     }
 
+    private void InvalidateRescannedThumbnails()
+    {
+        _galleryThumbs?.ClearMemory();
+        _thumbnails?.ClearMemory();
+        _shownMetadataPath = null;
+        lock (_recentLuminance)
+        {
+            _recentLuminance.Clear();
+        }
+    }
+
     private void UpdateBackButton()
     {
         BackButton.Visibility = _viewerMode && !_editing && _list is not null && _list.Count > 0
@@ -788,15 +800,22 @@ public sealed partial class MainWindow
 
     private void ShowViewerContextMenu(Point position)
     {
-        if (!_viewerMode || _editing || _editorStarting || AnyDialogOpen || _currentPath is null || !Viewer.HasImage)
+        if (AnyDialogOpen || _currentPath is null || !IsShownFile(_currentPath, _sequence))
         {
             return;
         }
         string currentPath = _currentPath;
         var menu = new MenuFlyout();
 
-        void PickForCurrent(TransferKind kind) => PickAndTransferFiles(kind, new IReadOnlyList<string>[] { new[] { currentPath } });
-        void DirectForCurrent(TransferKind kind, string folder) => StartTransfer(kind, new IReadOnlyList<string>[] { new[] { currentPath } }, folder, remember: true);
+        int sequence = _sequence;
+        void PickForCurrent(TransferKind kind) => PickForDisplayedFile(kind, currentPath, sequence);
+        void DirectForCurrent(TransferKind kind, string folder)
+        {
+            if (IsShownFile(currentPath, sequence))
+            {
+                StartTransfer(kind, new IReadOnlyList<string>[] { new[] { currentPath } }, folder, remember: true);
+            }
+        }
 
         menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
         menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
@@ -835,7 +854,13 @@ public sealed partial class MainWindow
             Icon = new FontIcon { Glyph = "\uE74D" },
             KeyboardAcceleratorTextOverride = "Delete",
         };
-        delete.Click += (_, _) => RequestDelete();
+        delete.Click += (_, _) =>
+        {
+            if (IsShownFile(currentPath, sequence))
+            {
+                RequestDelete();
+            }
+        };
         menu.Items.Add(delete);
         menu.Items.Add(new MenuFlyoutSeparator());
 
@@ -851,9 +876,9 @@ public sealed partial class MainWindow
         menu.ShowAt(Viewer, new FlyoutShowOptions { Position = position });
     }
 
-    private void PickAndTransferFiles(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups)
+    private void PickForDisplayedFile(TransferKind kind, string path, int sequence)
     {
-        if (groups.Count == 0 || AnyDialogOpen)
+        if (AnyDialogOpen || !IsShownFile(path, sequence))
         {
             return;
         }
@@ -864,16 +889,16 @@ public sealed partial class MainWindow
         }
         string? folder = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this),
                                                   kind == TransferKind.Copy ? "复制到文件夹" : "移动到文件夹", initial);
-        if (string.IsNullOrEmpty(folder))
+        if (string.IsNullOrEmpty(folder) || !IsShownFile(path, sequence))
         {
             return;
         }
-        StartTransfer(kind, groups, folder, remember: true);
+        StartTransfer(kind, new IReadOnlyList<string>[] { new[] { path } }, folder, remember: true);
     }
 
     private void CopyCurrentPathToClipboard()
     {
-        if (string.IsNullOrEmpty(_currentPath))
+        if (string.IsNullOrEmpty(_currentPath) || !IsShownFile(_currentPath, _sequence))
         {
             return;
         }
@@ -910,7 +935,8 @@ public sealed partial class MainWindow
 
     private async Task SaveCurrentAsAsync()
     {
-        if (!_viewerMode || _editing || _editorStarting || AnyDialogOpen || _currentPath is null || !Viewer.HasImage)
+        int sequence = _sequence;
+        if (AnyDialogOpen || _currentPath is null || !IsShownFile(_currentPath, sequence))
         {
             return;
         }
@@ -945,6 +971,11 @@ public sealed partial class MainWindow
         {
             return;
         }
+        if (!IsShownFile(path, sequence))
+        {
+            return;
+        }
+        using var operation = TrackFileOperation();
         ShowHint("正在保存…");
         using NativeImage? full = await DecodeCurrentFullForExportAsync(path);
         if (full is null)
@@ -969,7 +1000,8 @@ public sealed partial class MainWindow
 
     private async Task ResizeCurrentImageAsync()
     {
-        if (!_viewerMode || _editing || _editorStarting || AnyDialogOpen || _currentPath is null || !Viewer.HasImage)
+        int sequence = _sequence;
+        if (AnyDialogOpen || _currentPath is null || !IsShownFile(_currentPath, sequence))
         {
             return;
         }
@@ -1005,6 +1037,11 @@ public sealed partial class MainWindow
         {
             return;
         }
+        if (!IsShownFile(path, sequence))
+        {
+            return;
+        }
+        using var operation = TrackFileOperation();
         ShowHint("正在调整大小并保存…");
         using NativeImage? full = await DecodeCurrentFullForExportAsync(path);
         if (full is null)
@@ -1033,6 +1070,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        using var operation = TrackFileOperation();
         IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
         if (selected.Count == 0)
         {
@@ -1305,7 +1343,7 @@ public sealed partial class MainWindow
 
     private void StartTransfer(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string folder, bool remember)
     {
-        if (groups.Count == 0)
+        if (groups.Count == 0 || _confirmingClose || _closing)
         {
             return;
         }
@@ -1346,6 +1384,10 @@ public sealed partial class MainWindow
 
     private void OnTransferFinished(TransferTask task)
     {
+        if (_closing || _confirmingClose && !RootGrid.IsHitTestVisible)
+        {
+            return;
+        }
         string? current = BrowseDirectory is string d ? Path.TrimEndingDirectorySeparator(d) : null;
         bool touchesCurrent = current is not null &&
             (string.Equals(Path.TrimEndingDirectorySeparator(task.Destination), current, StringComparison.OrdinalIgnoreCase) ||
@@ -1364,10 +1406,11 @@ public sealed partial class MainWindow
     /// <summary>UI thread: one conflict question at a time (after any other dialog has closed).</summary>
     private async Task<ConflictAnswer> ResolveConflictAsync(ConflictRequest request)
     {
-        while (AnyDialogOpen)
+        while (AnyDialogOpen || _editor?.IsBusy == true)
         {
-            await Task.Delay(200);
+            await Task.Delay(200, request.CancellationToken);
         }
+        request.CancellationToken.ThrowIfCancellationRequested();
         XamlRoot? root = RootGrid.XamlRoot;
         if (root is null)
         {
@@ -1385,7 +1428,8 @@ public sealed partial class MainWindow
             var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
             panel.Children.Add(new TextBlock
             {
-                Text = $"目标文件夹已存在同名文件：\n{Path.GetFileName(request.TargetPath)}",
+                Text = $"本组有 {request.TargetPaths.Count} 个同名文件。选择覆盖将替换以下文件：\n" +
+                    string.Join("\n", request.TargetPaths.Select(p => Path.GetFileName(p))),
                 TextWrapping = TextWrapping.Wrap,
             });
             panel.Children.Add(choices);
@@ -1404,7 +1448,9 @@ public sealed partial class MainWindow
                 DefaultButton = ContentDialogButton.Primary,
             };
             SettingsDialog.AttachSmoothDim(dialog, active => ModalScrim.Opacity = active ? 1.0 : 0.0);
+            using var registration = request.CancellationToken.Register(() => DispatcherQueue.TryEnqueue(dialog.Hide));
             ContentDialogResult result = await dialog.ShowAsync();
+            request.CancellationToken.ThrowIfCancellationRequested();
             ConflictChoice choice = result != ContentDialogResult.Primary
                 ? ConflictChoice.Skip
                 : choices.SelectedIndex switch
@@ -1546,14 +1592,18 @@ public sealed partial class MainWindow
             return;
         }
 
+        using var operation = TrackFileOperation();
+        _lastDeleted = null;
+        HideUndoToast();
         foreach (string f in files)
         {
             _galleryThumbs?.Remove(f);  // release any decode still reading the file
         }
         nint hwnd = WindowNative.GetWindowHandle(this);
-        (int recycled, RecycleResult? failure) = await Task.Run(() =>
+        (int recycled, int missing, RecycleResult? failure) = await Task.Run(() =>
         {
             int done = 0;
+            int absent = 0;
             foreach (string f in files)
             {
                 RecycleResult r = RecycleBin.MoveToRecycleBin(f, hwnd);
@@ -1562,27 +1612,33 @@ public sealed partial class MainWindow
                     Thread.Sleep(150);  // a decoder may have had the file open for a moment
                     r = RecycleBin.MoveToRecycleBin(f, hwnd);
                 }
-                if (r.Succeeded || r.Outcome == RecycleOutcome.NotFound)
+                if (r.Outcome == RecycleOutcome.NotFound)
+                {
+                    absent++;
+                    continue;
+                }
+                if (r.Succeeded)
                 {
                     done++;
                     continue;
                 }
-                return (done, (RecycleResult?)r);
+                return (done, absent, (RecycleResult?)r);
             }
-            return (done, (RecycleResult?)null);
+            return (done, absent, (RecycleResult?)null);
         });
+        string summary = $"已移至回收站 {recycled} 个文件" + (missing > 0 ? $"，{missing} 个已不存在" : "");
         if (failure is RecycleResult f2)
         {
-            ShowHint(f2.Outcome switch
+            ShowHint(summary + "。" + (f2.Outcome switch
             {
                 RecycleOutcome.Unsupported => "该位置不支持回收站，已停止删除（为安全不会永久删除）",
                 RecycleOutcome.Cancelled => "已取消删除",
                 _ => $"无法移至回收站：{f2.Message ?? "文件可能正被占用"}",
-            });
+            }));
         }
         else
         {
-            ShowHint(string.Create(CultureInfo.CurrentCulture, $"已移至回收站：{recycled} 个文件"));
+            ShowHint(summary + (recycled > 0 ? "。如需恢复，请前往回收站" : ""));
         }
         await ReloadFolderAsync(focusPath: null);
     }
@@ -1591,7 +1647,7 @@ public sealed partial class MainWindow
 
     /// <summary>
     /// Rescans the open folder after files changed (transfer / rename / delete): new image list,
-    /// prefetch cache synchronised (frames of unchanged files kept), grid rebuilt.
+    /// start a fresh cache generation (same names may now refer to new files), rebuild the grid.
     /// </summary>
     private async Task ReloadFolderAsync(string? focusPath)
     {
@@ -1606,7 +1662,8 @@ public sealed partial class MainWindow
         list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
         GalleryBuildOptions? options = _galleryMode ? GalleryBuildOptions.Capture(AppConfig.Gallery) : null;
         var (status, prepared) = await Task.Run(() => OpenGalleryModel(list, directory, options));
-        if (generation != _galleryReloadGeneration || openGeneration != _openGeneration || _list is null)
+        if (generation != _galleryReloadGeneration || openGeneration != _openGeneration || _list is null ||
+            _editing || _editorStarting || _closing)
         {
             list.Dispose();
             return;
@@ -1618,9 +1675,17 @@ public sealed partial class MainWindow
             return;
         }
         string? current = _currentPath;
+        int index = _viewerMode && current is not null ? list.IndexOf(current) : -1;
+        if (_viewerMode && list.Count > 0)
+        {
+            index = index >= 0 ? index : Math.Clamp(_currentIndex, 0, list.Count - 1);
+            list.Select(index);
+            _currentIndex = index;
+        }
         _list.Dispose();
         _list = list;
         _emptyGalleryDirectory = status == NativeStatus.Empty ? directory : null;
+        InvalidateRescannedThumbnails();
         if (_cacheListBound)
         {
             _cache?.SyncList(list);
@@ -1638,19 +1703,8 @@ public sealed partial class MainWindow
                 ReturnToWelcome();
                 return;
             }
-            int index = current is null ? -1 : list.IndexOf(current);
-            if (index >= 0)
-            {
-                list.Select(index);
-                _currentIndex = index;
-                _shownIndex = index;
-                _cache?.SetCurrent(index);
-                UpdateIndexText(index);
-            }
-            else
-            {
-                ShowIndex(Math.Clamp(_currentIndex, 0, list.Count - 1));
-            }
+            ReleaseHeldKey();
+            ShowIndex(index); // A rescan can replace the photo without changing its name.
         }
     }
 

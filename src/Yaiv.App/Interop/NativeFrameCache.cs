@@ -46,8 +46,8 @@ internal sealed class NativeFrameCache : IDisposable
     }
 
     /// <summary>
-    /// Phase 4: the same folder re-sorted or with entries removed / restored. Frames whose
-    /// path is still listed are kept (re-indexed) instead of being decoded again.
+    /// Reuse frames after sorting or removing entries from the same scan.
+    /// A fresh enumeration discards frames even if the paths still match.
     /// </summary>
     public void SyncList(NativeImageList list) => NativeMethods.CacheSyncList(Handle, list.DangerousHandle);
 

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <utility>
@@ -21,6 +22,8 @@ static_assert(sizeof(yaiv_cache_stats) == 72, "yaiv_cache_stats layout is mirror
 
 struct yaiv_cache {
     std::unique_ptr<yaiv::core::PrefetchEngine> engine;
+    std::mutex bindMutex;
+    std::uint64_t scanId = 0;
 };
 
 namespace {
@@ -95,6 +98,44 @@ yaiv_status Guard(Fn&& fn) noexcept {
     }
 }
 
+// A rescan may replace any file, even keeping its timestamp and length. Drop
+// both tiers and failures without opening each path on the UI thread. A sort
+// or deletion within the same scan can still remap the existing hot frames.
+yaiv_status BindList(yaiv_cache* cache, const yaiv_list* list, bool sync, const yaiv_image* preview,
+                     uint32_t width, uint32_t height) {
+    if (!cache || !list) {
+        return YAIV_E_INVALID_ARG;
+    }
+    return Guard([&] {
+        std::lock_guard binding(cache->bindMutex);
+        std::vector<std::string> paths;
+        std::uint64_t scanId;
+        std::int64_t current;
+        {
+            std::lock_guard lock(list->mutex);
+            paths = list->list.Paths();
+            scanId = list->list.ScanId();
+            const std::size_t i = list->list.CurrentIndex();
+            current = i == yaiv::core::ImageList::npos ? -1 : static_cast<std::int64_t>(i);
+        }
+        if (sync && scanId == cache->scanId) {
+            cache->engine->RemapList(std::move(paths), current);
+            return YAIV_OK;
+        }
+        std::shared_ptr<yaiv::core::CachedFrame> frame;
+        if (preview && current >= 0) {
+            frame = std::make_shared<yaiv::core::CachedFrame>();
+            frame->status = yaiv::core::DecodeStatus::Ok;
+            frame->image = preview->image;
+            frame->boxWidth = width;
+            frame->boxHeight = height;
+        }
+        cache->engine->SetList(std::move(paths), current, std::move(frame));
+        cache->scanId = scanId;
+        return YAIV_OK;
+    });
+}
+
 }  // namespace
 
 extern "C" {
@@ -167,51 +208,11 @@ yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv_list* li
 
 yaiv_status YAIV_CALL yaiv_cache_set_list_with_preview(yaiv_cache* cache, const yaiv_list* list,
                                                       const yaiv_image* preview, uint32_t width, uint32_t height) {
-    if (cache == nullptr || list == nullptr) {
-        return YAIV_E_INVALID_ARG;
-    }
-    return Guard([&] {
-        std::vector<std::string> paths;
-        std::int64_t current = -1;
-        {
-            std::lock_guard lock(list->mutex);
-            paths = list->list.Paths();
-            const std::size_t i = list->list.CurrentIndex();
-            current = i == yaiv::core::ImageList::npos ? -1 : static_cast<std::int64_t>(i);
-        }
-        std::shared_ptr<yaiv::core::CachedFrame> frame;
-        if (preview && current >= 0) {
-            frame = std::make_shared<yaiv::core::CachedFrame>();
-            frame->status = yaiv::core::DecodeStatus::Ok;
-            frame->image = preview->image;
-            frame->boxWidth = width;
-            frame->boxHeight = height;
-        }
-        cache->engine->SetList(std::move(paths), current, std::move(frame));
-        return YAIV_OK;
-    });
+    return BindList(cache, list, false, preview, width, height);
 }
 
 yaiv_status YAIV_CALL yaiv_cache_sync_list(yaiv_cache* cache, const yaiv_list* list) {
-    if (cache == nullptr || list == nullptr) {
-        return YAIV_E_INVALID_ARG;
-    }
-    try {
-        std::vector<std::string> paths;
-        std::int64_t current = -1;
-        {
-            std::lock_guard lock(list->mutex);
-            paths = list->list.Paths();
-            const std::size_t i = list->list.CurrentIndex();
-            current = i == yaiv::core::ImageList::npos ? -1 : static_cast<std::int64_t>(i);
-        }
-        cache->engine->RemapList(std::move(paths), current);
-        return YAIV_OK;
-    } catch (const std::bad_alloc&) {
-        return YAIV_E_OUT_OF_MEMORY;
-    } catch (...) {
-        return YAIV_E_FAILED;
-    }
+    return BindList(cache, list, true, nullptr, 0, 0);
 }
 
 yaiv_status YAIV_CALL yaiv_cache_set_viewport(yaiv_cache* cache, uint32_t width, uint32_t height) {

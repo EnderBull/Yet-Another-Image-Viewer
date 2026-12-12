@@ -8,6 +8,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -28,6 +29,27 @@ namespace yaiv::native::color {
 namespace {
 
 using core::DecodeStatus;
+
+// Start bands from the bottom so a failed launch leaves a single contiguous
+// range for the caller. Already started threads finish before the pixels move.
+template <typename Band>
+void RunColorBands(unsigned count, std::uint32_t height, Band& run) {
+    std::array<std::jthread, 7> workers;
+    count = std::min(count, static_cast<unsigned>(workers.size() + 1));
+    auto end = height;
+    for (unsigned i = 1; i < count; ++i) {
+        const auto begin = static_cast<std::uint32_t>(static_cast<std::uint64_t>(height) * (count - i) / count);
+        try {
+            workers[i - 1] = std::jthread(run, begin, end);
+        } catch (const std::system_error&) {
+            break;
+        } catch (const std::bad_alloc&) {
+            break;
+        }
+        end = begin;
+    }
+    run(0, end);
+}
 
 bool ModelMatches(core::IccColorSpace space, core::ColorModel model) noexcept {
     switch (space) {
@@ -170,21 +192,7 @@ DecodeStatus MatrixShaperConvert(core::DecodedImage& image, const ConvertRequest
     const std::uint64_t pixels = static_cast<std::uint64_t>(v.width) * v.height;
     const unsigned hw = core::ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (pixels >= 500'000 && v.height >= 64 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
-    if (threads <= 1) {
-        runBand(0, v.height);
-    } else {
-        std::vector<std::thread> workers;
-        workers.reserve(threads - 1);
-        for (unsigned t = 1; t < threads; ++t) {
-            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
-            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
-            workers.emplace_back(runBand, b, e);
-        }
-        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
-        for (auto& w : workers) {
-            w.join();
-        }
-    }
+    RunColorBands(threads, v.height, runBand);
     if (cancelled.load(std::memory_order_relaxed)) {
         return DecodeStatus::Cancelled;
     }
@@ -430,21 +438,7 @@ DecodeStatus LcmsConvert(core::DecodedImage& image, const ConvertRequest& r, boo
     const std::uint64_t pixels = static_cast<std::uint64_t>(v.width) * v.height;
     const unsigned hw = core::ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency());
     const unsigned threads = (pixels >= 500'000 && v.height >= 128 && hw >= 2) ? std::min<unsigned>(8u, hw) : 1u;
-    if (threads <= 1) {
-        runBand(0, v.height);
-    } else {
-        std::vector<std::thread> workers;
-        workers.reserve(threads - 1);
-        for (unsigned t = 1; t < threads; ++t) {
-            const std::uint32_t b = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * t) / threads);
-            const std::uint32_t e = static_cast<std::uint32_t>((static_cast<std::uint64_t>(v.height) * (t + 1)) / threads);
-            workers.emplace_back(runBand, b, e);
-        }
-        runBand(0, static_cast<std::uint32_t>(static_cast<std::uint64_t>(v.height) / threads));
-        for (auto& w : workers) {
-            w.join();
-        }
-    }
+    RunColorBands(threads, v.height, runBand);
     if (oom.load(std::memory_order_relaxed)) {
         return DecodeStatus::OutOfMemory;
     }

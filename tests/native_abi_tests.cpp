@@ -1639,6 +1639,55 @@ TEST_CASE("abi phase 5: render preview — SDR BGRA8 / HDR RGBA16F kept above SD
     yaiv_edit_trim();
 }
 
+TEST_CASE("export and resize check PNG depth and WebP animation on the destination itself") {
+    yaiv::test::ScopedTempDir dir("abi-guard");
+    const std::string jpg = dir.Touch("still.jpg");
+    yaiv_image* decoded = nullptr;
+    REQUIRE(yaiv_decode_file(jpg.c_str(), nullptr, &decoded) == YAIV_OK);
+    std::unique_ptr<yaiv_image, decltype(&yaiv_image_release)> src(decoded, yaiv_image_release);
+    const auto params = EditParams();
+    using Bytes = std::vector<std::uint8_t>;
+    const auto write = [&](const char* name, const Bytes& bytes) {
+        const std::string path = dir.Utf8() + "/" + name;
+        std::ofstream(yaiv::core::PathFromUtf8(path), std::ios::binary)
+            .write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+        return path;
+    };
+    const auto checkProtected = [&](const std::string& dest, yaiv_export_format format) {
+        auto options = ExportOptions(format);
+        options.allow_overwrite = 1;
+        const Bytes before = ReadBytes(dest);
+        for (const std::string* from : {&jpg, &dest}) {
+            CHECK_EQ(yaiv_edit_export_file(src.get(), from->c_str(), dest.c_str(), &params, nullptr, 0, nullptr, 0,
+                                           &options, nullptr), YAIV_E_PROTECTED_SOURCE);
+            CHECK_EQ(yaiv_edit_export_resized_file(src.get(), from->c_str(), dest.c_str(), 8, 6, &options, nullptr),
+                     YAIV_E_PROTECTED_SOURCE);
+        }
+        CHECK(ReadBytes(dest) == before);
+    };
+
+    // Only container headers are needed for the protection checks, which
+    // must run before any of the optional platform encoders are invoked.
+    Bytes png = {137,'P','N','G',13,10,26,10, 0,0,0,13,'I','H','D','R', 0,0,0,1, 0,0,0,1, 8,0,0,0,0, 0,0,0,0};
+    CHECK_EQ(yaiv_edit_can_overwrite_file(write("plain.png", png).c_str()), 1);
+    png[24] = 16;
+    const auto deep = write("grey.png", png);
+    CHECK_EQ(yaiv_edit_can_overwrite_file(deep.c_str()), 0);
+    checkProtected(deep, YAIV_EXPORT_PNG);
+    png.insert(png.end(), {0,0,0,4, 'c','I','C','P', 9,16,0,1, 0,0,0,0});
+    const auto hdr = write("hdr.png", png);
+    CHECK_EQ(yaiv_edit_can_overwrite_file(hdr.c_str()), 1);
+    checkProtected(hdr, YAIV_EXPORT_PNG);  // SDR output would lose precision
+
+    Bytes webp = {'R','I','F','F', 22,0,0,0, 'W','E','B','P', 'V','P','8','X', 10,0,0,0, 8,0,0,0, 1,0,0, 1,0,0};
+    CHECK_EQ(yaiv_edit_can_overwrite_file(write("still.webp", webp).c_str()), 1);
+    webp[20] |= 0x02;
+    const auto animated = write("animated.webp", webp);
+    CHECK_EQ(yaiv_edit_can_overwrite_file(animated.c_str()), 0);
+    checkProtected(animated, YAIV_EXPORT_WEBP);
+    CHECK_EQ(yaiv_edit_can_overwrite_file(write("disguised.jpg", webp).c_str()), 0);
+}
+
 TEST_CASE("abi phase 5: export — BMP written atomically, protected sources, existing files, cancellation") {
     yaiv::test::ScopedTempDir dir("abi-p5-export");
     const std::string jpg = dir.Touch("原图.jpg");

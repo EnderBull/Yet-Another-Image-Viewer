@@ -421,8 +421,8 @@ YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv
 // Width and height are the original preview request's box, in physical pixels.
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_list_with_preview(yaiv_cache* cache, const yaiv_list* list,
                                                              const yaiv_image* preview, uint32_t width, uint32_t height);
-/* Phase 4: same folder re-sorted / with entries removed or restored. Frames
- * whose path is still listed are kept (re-indexed) instead of decoded again. */
+/* Reindex frames on sort/removal within a scan. A new scan invalidates
+ * previous frames even when the paths are identical. */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_sync_list(yaiv_cache* cache, const yaiv_list* list);
 /* Preview box in physical pixels (canvas size). */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_viewport(yaiv_cache* cache, uint32_t width, uint32_t height);

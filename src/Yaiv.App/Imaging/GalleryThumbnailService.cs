@@ -26,24 +26,23 @@ internal sealed class GalleryThumbnailService : IDisposable
 
     private readonly DispatcherQueue _dispatcher;
     private readonly object _gate = new();
-    private readonly Dictionary<string, Job> _jobs = new(StringComparer.OrdinalIgnoreCase);
+    // Keep the slot through UI delivery so removal also invalidates queued results.
+    private readonly Dictionary<string, Job> _jobs = new(StringComparer.Ordinal);
     private readonly List<Thread> _workers = new();
     private readonly int _workerLimit = Math.Clamp(Environment.ProcessorCount / 3, 2, 6);
     private bool _disposed;
     private volatile bool _useDiskCache;
 
     // UI thread only.
-    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, LinkedListNode<Entry>> _entries = new(StringComparer.Ordinal);
     private readonly LinkedList<Entry> _lru = new();
-    private readonly HashSet<string> _failed = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
     private long _bytes;
-    private int _memoryGeneration;
     private uint _decodeEdge = 360;
 
     private sealed class Job
     {
         public required string Path { get; init; }
-        public required int MemoryGeneration { get; init; }
         public required uint DecodeEdge { get; init; }
         public int Priority { get; set; }
         public bool Running { get; set; }
@@ -125,7 +124,7 @@ internal sealed class GalleryThumbnailService : IDisposable
     /// </summary>
     public void SetWanted(IReadOnlyList<(string Path, int Priority)> wanted)
     {
-        var keep = new Dictionary<string, int>(wanted.Count, StringComparer.OrdinalIgnoreCase);
+        var keep = new Dictionary<string, int>(wanted.Count, StringComparer.Ordinal);
         foreach ((string path, int priority) in wanted)
         {
             if (!_entries.ContainsKey(path) && !_failed.Contains(path))
@@ -142,40 +141,27 @@ internal sealed class GalleryThumbnailService : IDisposable
             List<string>? drop = null;
             foreach ((string path, Job job) in _jobs)
             {
-                if (keep.TryGetValue(path, out int priority) && !job.Cancellation.IsCancelled)
+                if (keep.Remove(path, out int priority))
                 {
                     job.Priority = priority;
-                    keep.Remove(path);
-                }
-                else if (keep.ContainsKey(path))
-                {
-                    if (!job.Running)
-                    {
-                        (drop ??= new List<string>()).Add(path);
-                    }
                 }
                 else
                 {
-                    job.Cancellation.Cancel();  // scrolled out of view: stop the native decode
-                    if (!job.Running)
-                    {
-                        (drop ??= new List<string>()).Add(path);
-                    }
+                    (drop ??= new List<string>()).Add(path);
                 }
             }
             if (drop is not null)
             {
                 foreach (string path in drop)
                 {
-                    _jobs.Remove(path, out Job? job);
-                    job?.Cancellation.Dispose();
+                    CancelLocked(path);
                 }
             }
             foreach ((string path, int priority) in keep)
             {
                 _jobs[path] = new Job
                 {
-                    Path = path, Priority = priority, MemoryGeneration = _memoryGeneration, DecodeEdge = _decodeEdge,
+                    Path = path, Priority = priority, DecodeEdge = _decodeEdge,
                 };
             }
             EnsureWorkersLocked();
@@ -194,9 +180,18 @@ internal sealed class GalleryThumbnailService : IDisposable
         }
         lock (_gate)
         {
-            if (_jobs.TryGetValue(path, out Job? job))
+            CancelLocked(path);
+        }
+    }
+
+    private void CancelLocked(string path)
+    {
+        if (_jobs.Remove(path, out Job? job))
+        {
+            job.Cancellation.Cancel();
+            if (!job.Running)
             {
-                job.Cancellation.Cancel();
+                job.Cancellation.Dispose();  // running jobs release their own flag
             }
         }
     }
@@ -207,7 +202,6 @@ internal sealed class GalleryThumbnailService : IDisposable
     /// <summary>UI thread: drops the memory cache (e.g. the disk cache was cleared in the settings).</summary>
     public void ClearMemory()
     {
-        _memoryGeneration++;
         CancelAll();
         _entries.Clear();
         _lru.Clear();
@@ -224,9 +218,9 @@ internal sealed class GalleryThumbnailService : IDisposable
                 return;
             }
             _disposed = true;
-            foreach (Job job in _jobs.Values)
+            foreach (string path in _jobs.Keys.ToArray())
             {
-                job.Cancellation.Cancel();
+                CancelLocked(path);
             }
             Monitor.PulseAll(_gate);
         }
@@ -281,27 +275,23 @@ internal sealed class GalleryThumbnailService : IDisposable
                 status = NativeStatus.Failed;
             }
 
-            bool cancelled;
-            lock (_gate)
-            {
-                cancelled = _disposed || job.Cancellation.IsCancelled || status == NativeStatus.Cancelled;
-                if (_jobs.TryGetValue(job.Path, out Job? current) && ReferenceEquals(current, job))
-                {
-                    _jobs.Remove(job.Path);
-                }
-            }
+            bool cancelled = job.Cancellation.IsCancelled || status == NativeStatus.Cancelled;
             job.Cancellation.Dispose();  // the native call has returned
-            if (cancelled)
-            {
-                image?.Dispose();
-                continue;
-            }
             NativeImage? delivered = image;
-            string path = job.Path;
-            if (!_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Deliver(path, delivered, job.MemoryGeneration)))
+            if (cancelled || !_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Deliver(job, delivered)))
             {
+                Retire(job);
                 delivered?.Dispose();
             }
+        }
+    }
+
+    private bool Retire(Job job)
+    {
+        lock (_gate)
+        {
+            return _jobs.TryGetValue(job.Path, out Job? current) && ReferenceEquals(current, job)
+                && _jobs.Remove(job.Path);
         }
     }
 
@@ -319,11 +309,12 @@ internal sealed class GalleryThumbnailService : IDisposable
     }
 
     /// <summary>UI thread: native frame -> WriteableBitmap, LRU insert / evict, notify.</summary>
-    private void Deliver(string path, NativeImage? image, int memoryGeneration)
+    private void Deliver(Job job, NativeImage? image)
     {
+        string path = job.Path;
         using (image)
         {
-            if (_disposed || memoryGeneration != _memoryGeneration)
+            if (!Retire(job))
             {
                 return;
             }

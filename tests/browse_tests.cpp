@@ -127,4 +127,42 @@ TEST_CASE("directory scan: captures size and modified time for every file") {
     CHECK_EQ(one.infos.size(), one.files.size());
 }
 
+TEST_CASE("directory scan: a casing alias is selected once, distinct files are both preserved") {
+    namespace fs = std::filesystem;
+    yaiv::test::ScopedTempDir dir("scan-case");
+    const auto first = dir.Path() / "IMG_2.jpg";
+    const auto second = dir.Path() / "img_2.JPG";
+    std::ofstream(first, std::ios::binary) << "first";
+    std::ofstream(dir.Path() / "IMG_1.jpg", std::ios::binary) << "other";
+    const bool alias = fs::exists(second);
+    if (!alias) {
+        std::ofstream(second, std::ios::binary) << "second";
+    }
+    const ExtensionFilter filter({"jpg"});
+    auto scan = ScanImageTarget(PathToUtf8(second), filter);
+    REQUIRE(scan.status == ScanStatus::Ok);
+    REQUIRE(scan.files.size() == (alias ? 2u : 3u));
+    REQUIRE(scan.infos.size() == scan.files.size());
+    CHECK_EQ(scan.selectedPath, PathToUtf8(alias ? first : second));
+    ImageList list;
+    list.Assign(std::move(scan.files), std::move(scan.infos), &filter);
+    REQUIRE(list.SelectPath(scan.selectedPath));
+    CHECK_EQ(*list.Current(), PathToUtf8(alias ? first : second));
+    CHECK_EQ(list.Infos()[list.CurrentIndex()].size, alias ? 5u : 6u);
+    REQUIRE(list.SelectPath(PathToUtf8(first)));
+    CHECK_EQ(*list.Current(), PathToUtf8(first));
+}
+
+TEST_CASE("image list: only a fresh scan changes the cache identity") {
+    ImageList list = Sample();
+    const auto first = list.ScanId();
+    CHECK(first != 0);
+    list.SetSortOrder({SortKey::FileSize, true});
+    REQUIRE(list.Remove(0));
+    CHECK_EQ(list.ScanId(), first);
+    list.Assign(list.Paths(), list.Infos());  // even identical metadata may hide a replaced file
+    CHECK(list.ScanId() != first);
+    CHECK(list.ScanId() != Sample().ScanId());
+}
+
 YAIV_TEST_MAIN()

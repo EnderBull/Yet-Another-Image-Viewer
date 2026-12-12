@@ -2,6 +2,7 @@
 #include "yaiv/core/image_list.h"
 
 #include <algorithm>
+#include <atomic>
 #include <numeric>
 
 #include "yaiv/core/gallery_model.h"
@@ -83,6 +84,8 @@ void ImageList::Assign(std::vector<std::string> utf8Paths, std::vector<ImageFile
         paths.push_back(std::move(utf8Paths[i]));
         kept.push_back(infos[i]);
     }
+    static std::atomic<std::uint64_t> nextScan{1};
+    scanId_ = nextScan.fetch_add(1, std::memory_order_relaxed);
     paths_ = std::move(paths);
     infos_ = std::move(kept);
     if (!(sort_ == SortOrder{})) {
@@ -92,6 +95,7 @@ void ImageList::Assign(std::vector<std::string> utf8Paths, std::vector<ImageFile
 }
 
 void ImageList::Clear() noexcept {
+    scanId_ = 0;
     paths_.clear();
     infos_.clear();
     current_ = npos;

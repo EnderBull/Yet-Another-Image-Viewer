@@ -190,14 +190,21 @@ var
 function HasDotNet10In(const SharedDir: String): Boolean;
 var
   FindRec: TFindRec;
+  RuntimeDir: String;
 begin
   Result := False;
   if FindFirst(SharedDir + '\10.*', FindRec) then
   begin
     try
       repeat
+        RuntimeDir := AddBackslash(SharedDir) + FindRec.Name + '\';
         if ((FindRec.Attributes and FILE_ATTRIBUTE_DIRECTORY) <> 0) and
-           FileExists(SharedDir + '\' + FindRec.Name + '\coreclr.dll') then
+           (Pos('10.0.', FindRec.Name) = 1) and
+           (StrToIntDef(Copy(FindRec.Name, 6, Length(FindRec.Name)), -1) >= 0) and
+           FileExists(RuntimeDir + 'coreclr.dll') and
+           FileExists(RuntimeDir + 'hostpolicy.dll') and
+           FileExists(RuntimeDir + 'System.Private.CoreLib.dll') and
+           FileExists(RuntimeDir + 'Microsoft.NETCore.App.deps.json') then
         begin
           Result := True;
           Exit;
@@ -211,16 +218,10 @@ end;
 
 function NeedsDotNet10Runtime(): Boolean;
 var
-  Names: TArrayOfString;
-  Index: Integer;
   InstallLocation: String;
 begin
   Result := False;
-  if RegGetValueNames(HKLM32, DotNetX64Key + '\sharedfx\Microsoft.NETCore.App', Names) then
-    for Index := 0 to GetArrayLength(Names) - 1 do
-      if Copy(Names[Index], 1, 3) = '10.' then
-        Exit;
-
+  { A removed runtime can leave version names behind. Only trust files in x64 locations. }
   if RegQueryStringValue(HKLM32, DotNetX64Key, 'InstallLocation', InstallLocation) and
      (InstallLocation <> '') then
     if HasDotNet10In(AddBackslash(InstallLocation) + 'shared\Microsoft.NETCore.App') then

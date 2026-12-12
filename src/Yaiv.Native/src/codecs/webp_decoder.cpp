@@ -15,9 +15,9 @@
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
 #include "yaiv/core/animation.h"
-#include "yaiv/core/exif_preserve.h"
 #include "yaiv/core/icc_profile.h"
 #include "yaiv/core/image_probe.h"
+#include "yaiv/core/jpeg_metadata.h"
 
 namespace yaiv::native::codecs {
 
@@ -119,10 +119,7 @@ int WebpOrientation(WebPDemuxer* demux) {
     if (tiff.size() >= 6 && std::memcmp(tiff.data(), "Exif\0\0", 6) == 0) {
         tiff = tiff.subspan(6);
     }
-    if (tiff.empty() || tiff.size() > 1024u * 1024u) {
-        return 1;
-    }
-    return core::ReadExifOrientation(std::vector<std::uint8_t>(tiff.begin(), tiff.end()));
+    return std::max(1, core::ParseTiffOrientation(tiff.data(), tiff.size()));
 }
 
 DecodeResult DecodeWebp(std::span<const std::uint8_t> bytes, const core::DecodeRequest& request, bool shellThumbnail) {
@@ -150,6 +147,7 @@ DecodeResult DecodeWebp(std::span<const std::uint8_t> bytes, const core::DecodeR
         iccIsSrgb = !s.valid || core::IccIsSrgbEquivalent(s);
     }
     const bool animated = frames > 1;
+    const int orientation = request.applyExifOrientation ? WebpOrientation(demux.Get()) : 1;
     const bool allowThreads = shellThumbnail && (flags & ANIMATION_FLAG) == 0 && pixels >= 1000000;
     const WebPIterator& it = *iter;
     const bool fullCanvas = it.x_offset == 0 && it.y_offset == 0 && static_cast<std::uint32_t>(it.width) == canvasW &&
@@ -159,7 +157,11 @@ DecodeResult DecodeWebp(std::span<const std::uint8_t> bytes, const core::DecodeR
     image.formatName = "WebP";
     if (iccIsSrgb) {
         // Premultiplied BGRA straight into the frame; scaled decoding for previews.
-        auto [w, h] = fullCanvas ? core::FitWithin(canvasW, canvasH, request.maxWidth, request.maxHeight)
+        // libwebp scales the stored pixels before FinishFrame rotates them.
+        const bool swap = core::OrientationSwapsAxes(orientation);
+        const auto maxW = swap ? request.maxHeight : request.maxWidth;
+        const auto maxH = swap ? request.maxWidth : request.maxHeight;
+        auto [w, h] = fullCanvas ? core::FitWithin(canvasW, canvasH, maxW, maxH)
                                  : std::pair<std::uint32_t, std::uint32_t>{canvasW, canvasH};
         image.frame = core::FrameBuffer::Allocate(w, h, core::PixelFormat::Bgra8Premultiplied);
         if (!image.frame.Valid()) {
@@ -223,7 +225,6 @@ DecodeResult DecodeWebp(std::span<const std::uint8_t> bytes, const core::DecodeR
         image.flags |= core::kImageFlagAnimated;
         image.frameCount = frames;
     }
-    const int orientation = shellThumbnail && (flags & EXIF_FLAG) != 0 ? WebpOrientation(demux.Get()) : 1;
     if (FinishFrame(image, orientation, canvasW, canvasH, request) != DecodeStatus::Ok || !ApplyFormatPolicy(image, request)) {
         return Fail(DecodeStatus::OutOfMemory, "WebP: out of memory");
     }
@@ -269,8 +270,12 @@ core::AnimationDecodeResult WebpDecoder::DecodeAnimation(std::string_view utf8Pa
         return r;
     }
     core::AnimationData& anim = r.animation;
-    anim.canvasWidth = WebPDemuxGetI(demux.Get(), WEBP_FF_CANVAS_WIDTH);
-    anim.canvasHeight = WebPDemuxGetI(demux.Get(), WEBP_FF_CANVAS_HEIGHT);
+    const int orientation = WebpOrientation(demux.Get());
+    const bool swap = core::OrientationSwapsAxes(orientation);
+    const auto canvasW = WebPDemuxGetI(demux.Get(), WEBP_FF_CANVAS_WIDTH);
+    const auto canvasH = WebPDemuxGetI(demux.Get(), WEBP_FF_CANVAS_HEIGHT);
+    anim.canvasWidth = swap ? canvasH : canvasW;
+    anim.canvasHeight = swap ? canvasW : canvasH;
     anim.totalPlays = core::WebPTotalPlays(WebPDemuxGetI(demux.Get(), WEBP_FF_LOOP_COUNT));
     anim.hasAlpha = (WebPDemuxGetI(demux.Get(), WEBP_FF_FORMAT_FLAGS) & ALPHA_FLAG) != 0;
     anim.formatName = "WebP";
@@ -289,7 +294,9 @@ core::AnimationDecodeResult WebpDecoder::DecodeAnimation(std::string_view utf8Pa
                 return r;
             }
             const WebPIterator& it = *iter;
-            if (it.width <= 0 || it.height <= 0) {
+            if (it.width <= 0 || it.height <= 0 || it.x_offset < 0 || it.y_offset < 0 ||
+                it.width > static_cast<int>(canvasW) - it.x_offset ||
+                it.height > static_cast<int>(canvasH) - it.y_offset) {
                 r.status = DecodeStatus::Corrupt;
                 return r;
             }
@@ -314,6 +321,22 @@ core::AnimationDecodeResult WebpDecoder::DecodeAnimation(std::string_view utf8Pa
             }
             frame.left = it.x_offset;
             frame.top = it.y_offset;
+            if (orientation != 1) {
+                // Transform each delta rectangle and its position in the
+                // stored canvas, so blending and disposal stay aligned.
+                if (orientation == 2 || orientation == 3 || orientation == 7 || orientation == 8) {
+                    frame.left = static_cast<int>(canvasW) - it.x_offset - it.width;
+                }
+                if (orientation == 3 || orientation == 4 || orientation == 6 || orientation == 7) {
+                    frame.top = static_cast<int>(canvasH) - it.y_offset - it.height;
+                }
+                if (swap) std::swap(frame.left, frame.top);
+                frame.pixels = core::ApplyExifOrientation(frame.pixels, orientation);
+                if (!frame.pixels.Valid()) {
+                    r.status = DecodeStatus::OutOfMemory;
+                    return r;
+                }
+            }
             frame.delayMs = it.duration > 0 ? static_cast<std::uint32_t>(it.duration) : 0u;
             frame.disposal = it.dispose_method == WEBP_MUX_DISPOSE_BACKGROUND ? core::DisposalMethod::RestoreBackground
                                                                               : core::DisposalMethod::None;

@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Phase 6 (decision Q23): drive type check, on-disk thumbnail cache and the fast
 // thumbnail decode of the gallery (yaiv_is_removable_drive, yaiv_thumb_cache_*,
-// yaiv_decode_thumbnail). Platform neutral except the drive type / default
-// folder lookups (#ifdef _WIN32). No COM: nothing here holds a COM object.
+// yaiv_decode_thumbnail). No COM: nothing here holds a COM object.
 #include "yaiv_native.h"
 
 #include <algorithm>
@@ -14,6 +13,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <unordered_map>
@@ -30,6 +30,8 @@
 #if defined(_WIN32)
 #  include <windows.h>
 #  include <winioctl.h>
+#else
+#  include <sys/stat.h>
 #endif
 
 #if defined(YAIV_HAVE_TURBOJPEG)
@@ -148,6 +150,54 @@ bool IsRemovable(std::string_view utf8Path) {
 bool HasLocalCacheLocation() {
     const auto path = Cache().Config().cacheDir;
     return !path.empty() && !IsRemovable(path);
+}
+
+// Queried only by thumbnail workers. Never reuse an on-disk thumbnail if the
+// source cannot be identified reliably, but still allow a direct decode.
+std::optional<core::ThumbCacheKey> SourceKey(const fs::path& path, const char* utf8Path, std::uint32_t edge) {
+    core::ThumbCacheKey key;
+    key.path = utf8Path;
+    key.maxEdge = edge;
+#if defined(_WIN32)
+    const HANDLE file = ::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+    FILE_ID_INFO id{};
+    FILE_BASIC_INFO basic{};
+    FILE_STANDARD_INFO size{};
+    const bool ok = ::GetFileInformationByHandleEx(file, FileIdInfo, &id, sizeof(id)) &&
+                    ::GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic)) &&
+                    ::GetFileInformationByHandleEx(file, FileStandardInfo, &size, sizeof(size));
+    ::CloseHandle(file);
+    if (!ok || size.Directory || !basic.ChangeTime.QuadPart) {
+        return std::nullopt;
+    }
+    key.volume = id.VolumeSerialNumber;
+    std::memcpy(&key.fileIdLow, id.FileId.Identifier, 8);
+    std::memcpy(&key.fileIdHigh, id.FileId.Identifier + 8, 8);
+    key.fileSize = static_cast<std::uint64_t>(size.EndOfFile.QuadPart);
+    key.mtimeUtcNs = core::FileTimeToUnixNs(fs::file_time_type(fs::file_time_type::duration(basic.LastWriteTime.QuadPart)));
+    key.changeTime = static_cast<std::uint64_t>(basic.ChangeTime.QuadPart);
+#else
+    struct stat info{};
+    if (::stat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) {
+        return std::nullopt;
+    }
+    key.volume = static_cast<std::uint64_t>(info.st_dev);
+    key.fileIdLow = static_cast<std::uint64_t>(info.st_ino);
+    key.fileSize = static_cast<std::uint64_t>(info.st_size);
+#if defined(__APPLE__)
+    const auto modified = info.st_mtimespec, changed = info.st_ctimespec;
+#else
+    const auto modified = info.st_mtim, changed = info.st_ctim;
+#endif
+    key.mtimeUtcNs = modified.tv_sec * 1'000'000'000ll + modified.tv_nsec;
+    key.changeTime = static_cast<std::uint64_t>(changed.tv_sec) * 1'000'000'000ull +
+                     static_cast<std::uint64_t>(changed.tv_nsec);
+#endif
+    return key;
 }
 
 std::shared_ptr<const core::DecodedImage> FromBlob(const std::vector<std::uint8_t>& blob) {
@@ -347,25 +397,25 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
         if (cancel.IsCancelled()) {
             return YAIV_E_CANCELLED;
         }
-        std::error_code ec;
         const fs::path path = core::PathFromUtf8(utf8Path);
-        const std::uintmax_t size = fs::file_size(path, ec);
-        if (ec) {
-            return fs::exists(path, ec) ? YAIV_E_IO : YAIV_E_NOT_FOUND;
-        }
-        const fs::file_time_type mtime = fs::last_write_time(path, ec);
-        if (ec) {
-            return YAIV_E_IO;
-        }
-
-        const core::ThumbCacheKey key{utf8Path, static_cast<std::uint64_t>(size), core::FileTimeToUnixNs(mtime), edge};
         const bool disk = useDiskCache != 0 && Cache().Enabled() && !IsRemovable(utf8Path) && HasLocalCacheLocation();
-        if (disk) {
-            if (const auto blob = Cache().Get(key)) {
+        auto key = disk ? SourceKey(path, utf8Path, edge) : std::nullopt;
+        if (key) {
+            if (const auto blob = Cache().Get(*key)) {
                 if (auto cached = FromBlob(*blob)) {
-                    *outImage = new yaiv_image{std::move(cached)};
-                    return YAIV_OK;
+                    const auto now = SourceKey(path, utf8Path, edge);
+                    if (now == key) {
+                        *outImage = new yaiv_image{std::move(cached)};
+                        return YAIV_OK;
+                    }
+                    key = now;
                 }
+            }
+        }
+        if (!key) {
+            std::error_code ec;
+            if (!fs::exists(path, ec)) {
+                return ec ? YAIV_E_IO : YAIV_E_NOT_FOUND;
             }
         }
 
@@ -397,10 +447,13 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
             image.flags &= ~static_cast<std::uint32_t>(core::kImageFlagHdr);
             image.contentPeakNits = 0.0f;
         }
-        if (disk && !cancel.IsCancelled() && HasLocalCacheLocation()) {
+        if (key && !cancel.IsCancelled() && HasLocalCacheLocation()) {
             const std::vector<std::uint8_t> blob = ToBlob(image);
-            if (!blob.empty()) {
-                Cache().Put(key, blob);  // best effort: a failed write is just a future miss
+            if (SourceKey(path, utf8Path, edge) != key) {
+                return YAIV_E_IO;  // file changed mid-decode, do not publish the stale pixels
+            }
+            if (!blob.empty() && !cancel.IsCancelled()) {
+                Cache().Put(*key, blob);  // best effort: a failed write is just a future miss
             }
         }
         *outImage = new yaiv_image{std::make_shared<const core::DecodedImage>(std::move(image))};

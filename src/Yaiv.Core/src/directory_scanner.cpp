@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "yaiv/core/directory_scanner.h"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <system_error>
 
 #include "yaiv/core/utf8.h"
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace yaiv::core {
 
@@ -32,6 +40,30 @@ ImageFileInfo InfoOfPath(const fs::path& path) noexcept {
     std::error_code ec;
     const fs::directory_entry entry(path, ec);
     return ec ? ImageFileInfo{} : InfoOf(entry);
+}
+
+// Resolve a differently cased open request to the spelling returned by the
+// directory. Only check file identity for plausible aliases, not every photo.
+bool IsSpellingOf(const fs::path& target, const fs::path& listed) {
+#if defined(_WIN32)
+    if (::CompareStringOrdinal(target.c_str(), -1, listed.c_str(), -1, TRUE) != CSTR_EQUAL) {
+        return false;
+    }
+#else
+    const auto& a = target.native();
+    const auto& b = listed.native();
+    std::size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (SimpleCaseFold(DecodeUtf8(a, i)) != SimpleCaseFold(DecodeUtf8(b, j))) {
+            return false;
+        }
+    }
+    if (i != a.size() || j != b.size()) {
+        return false;
+    }
+#endif
+    std::error_code ec;
+    return fs::equivalent(target, listed, ec) && !ec;
 }
 
 }  // namespace
@@ -111,17 +143,15 @@ ScanResult ScanImageTarget(std::string_view utf8Target, const ExtensionFilter& f
         result.infos.push_back(InfoOf(*it));
     }
 
-    if (!result.selectedPath.empty()) {
-        bool found = false;
-        for (const std::string& f : result.files) {
-            if (f == result.selectedPath) {
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            // e.g. the listing used a different spelling; ImageList::IndexOf
-            // does a case-insensitive match, otherwise make sure it is present.
+    if (!result.selectedPath.empty() &&
+        std::find(result.files.begin(), result.files.end(), result.selectedPath) == result.files.end()) {
+        const auto alias = std::find_if(result.files.begin(), result.files.end(), [&](const std::string& file) {
+            return IsSpellingOf(target, PathFromUtf8(file));
+        });
+        if (alias != result.files.end()) {
+            result.selectedPath = *alias;
+        } else {
+            // The listing may be incomplete even when the requested file can be opened.
             result.files.push_back(result.selectedPath);
             result.infos.push_back(InfoOfPath(target));
         }

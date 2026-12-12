@@ -97,6 +97,10 @@ std::uint64_t HashKey(const ThumbCacheKey& key, std::uint64_t seed) noexcept {
     hasher.U64(key.fileSize);
     hasher.U64(static_cast<std::uint64_t>(key.mtimeUtcNs));
     hasher.U64(key.maxEdge);
+    hasher.U64(key.volume);
+    hasher.U64(key.fileIdLow);
+    hasher.U64(key.fileIdHigh);
+    hasher.U64(key.changeTime);
     return Mix(hasher.h);
 }
 

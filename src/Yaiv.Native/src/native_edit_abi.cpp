@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -68,7 +69,7 @@ constexpr std::uint64_t kMaxExifScanBytes = 512ull << 20;  // whole file up to t
 constexpr std::uint64_t kExifHeadBytes = 64ull << 20;
 constexpr float kHdrWhite = core::kHdrReferenceWhiteNits / core::kScRgbWhiteNits;
 
-bool CanReplaceFile(const char* path) {
+bool CanReplaceFile(const char* path, bool canWriteHdrPng) {
     const auto format = core::OverwriteFormatForPath(path);
     if (!format) {
         return false;
@@ -77,16 +78,34 @@ bool CanReplaceFile(const char* path) {
     if (!file) {
         return false;
     }
-    std::uint8_t header[8]{};
+    std::uint8_t header[30]{};  // RIFF + WEBP + complete VP8X header
     file.read(reinterpret_cast<char*>(header), sizeof(header));
-    const auto container = core::SniffImageContainer(header, static_cast<std::size_t>(file.gcount()));
+    const auto size = static_cast<std::size_t>(file.gcount());
+    const auto container = core::SniffImageContainer(header, size);
     if (container == core::ImageContainer::Png) {
         const auto png = core::ProbePngFile(path);
-        return *format == core::ExportFormat::Png && png && png->animationFrames == 0;
+        if (*format != core::ExportFormat::Png || !png || png->animationFrames != 0) {
+            return false;
+        }
+        // SDR export packs 8-bit samples. Only the HDR pipeline can keep a
+        // 16-bit PNG, and it must not be used to replace a 16-bit SDR source.
+        return png->bitDepth <= 8 || (canWriteHdrPng && png->cicp && core::IsHdrCicp(*png->cicp));
+    }
+    if (container == core::ImageContainer::WebP) {
+        if (*format != core::ExportFormat::Webp || file.bad() || size < 20) {
+            return false;
+        }
+        // Animation requires an extended VP8X header with its animation bit
+        // set. Check the destination even if the source is a still picture.
+        if (std::memcmp(header + 12, "VP8X", 4) == 0) {
+            return size == sizeof(header) && (header[20] & 0x02u) == 0;
+        }
+        return std::memcmp(header + 12, "VP8 ", 4) == 0 || std::memcmp(header + 12, "VP8L", 4) == 0;
     }
     const bool tiff = container == core::ImageContainer::Tiff;
     if (!tiff) {
-        return *format != core::ExportFormat::Tiff && !file.bad();
+        return *format != core::ExportFormat::Tiff && *format != core::ExportFormat::Webp &&
+               *format != core::ExportFormat::Png && !file.bad();
     }
 #if defined(YAIV_HAVE_LIBTIFF)
     return *format == core::ExportFormat::Tiff && yaiv::native::codecs::CanOverwriteTiff(path);
@@ -262,7 +281,9 @@ int32_t YAIV_CALL yaiv_is_overwritable_path(const char* utf8Path) {
 
 int32_t YAIV_CALL yaiv_edit_can_overwrite_file(const char* utf8Path) {
     try {
-        return utf8Path != nullptr && CanReplaceFile(utf8Path) ? 1 : 0;
+        // This query checks the original format. Export also checks the
+        // actual output mode before encoding and again before replacement.
+        return utf8Path != nullptr && CanReplaceFile(utf8Path, true) ? 1 : 0;
     } catch (...) {
         return 0;
     }
@@ -384,6 +405,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
         const bool hdrContent = IsHdrSource(src);
         const auto format = static_cast<core::ExportFormat>(options->format);
         const bool hdr = options->hdr != 0 && hdrContent;  // SDR sources always export SDR
+        const bool writesHdrPng = hdr && format == core::ExportFormat::Png;
         const bool allowOverwrite = options->allow_overwrite != 0;
         const bool destExists = [&] {
             std::error_code ec;
@@ -394,7 +416,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
             core::PathsReferToSameFile(utf8SourcePath, utf8DestPath)) {
             const std::optional<core::ExportFormat> keep = core::OverwriteFormatForPath(utf8SourcePath);
             if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite ||
-                !CanReplaceFile(utf8SourcePath)) {
+                !CanReplaceFile(utf8SourcePath, writesHdrPng)) {
                 return YAIV_E_PROTECTED_SOURCE;
             }
             if (*keep != format) {
@@ -402,7 +424,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
             }
         }
         if (destExists) {
-            if (!CanReplaceFile(utf8DestPath)) {
+            if (!CanReplaceFile(utf8DestPath, writesHdrPng)) {
                 return YAIV_E_PROTECTED_SOURCE;  // never replace a RAW / PSD / ... file with an export
             }
             if (!allowOverwrite) {
@@ -453,7 +475,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_file(const yaiv_image* source, const char
         if (renderOptions.cancel.IsCancelled()) {
             return YAIV_E_CANCELLED;
         }
-        if (destExists && !CanReplaceFile(utf8DestPath)) {
+        if (destExists && !CanReplaceFile(utf8DestPath, writesHdrPng)) {
             return YAIV_E_PROTECTED_SOURCE;
         }
         const edit::WriteResult written =
@@ -488,6 +510,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
         const bool hdrContent = IsHdrSource(src);
         const auto format = static_cast<core::ExportFormat>(options->format);
         const bool hdr = options->hdr != 0 && hdrContent;
+        const bool writesHdrPng = hdr && format == core::ExportFormat::Png;
         const bool allowOverwrite = options->allow_overwrite != 0;
         const bool destExists = [&] {
             std::error_code ec;
@@ -497,7 +520,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
             core::PathsReferToSameFile(utf8SourcePath, utf8DestPath)) {
             const std::optional<core::ExportFormat> keep = core::OverwriteFormatForPath(utf8SourcePath);
             if (!keep || (src.flags & core::kImageFlagAnimated) != 0 || !allowOverwrite ||
-                !CanReplaceFile(utf8SourcePath)) {
+                !CanReplaceFile(utf8SourcePath, writesHdrPng)) {
                 return YAIV_E_PROTECTED_SOURCE;
             }
             if (*keep != format) {
@@ -505,7 +528,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
             }
         }
         if (destExists) {
-            if (!CanReplaceFile(utf8DestPath)) {
+            if (!CanReplaceFile(utf8DestPath, writesHdrPng)) {
                 return YAIV_E_PROTECTED_SOURCE;
             }
             if (!allowOverwrite) {
@@ -556,7 +579,7 @@ yaiv_status YAIV_CALL yaiv_edit_export_resized_file(const yaiv_image* source, co
         if (cancel.IsCancelled()) {
             return YAIV_E_CANCELLED;
         }
-        if (destExists && !CanReplaceFile(utf8DestPath)) {
+        if (destExists && !CanReplaceFile(utf8DestPath, writesHdrPng)) {
             return YAIV_E_PROTECTED_SOURCE;
         }
         const edit::WriteResult written =

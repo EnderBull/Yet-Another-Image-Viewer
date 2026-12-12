@@ -282,10 +282,12 @@ internal static class BatchRenameDialog
         }
         var editor = new CapsuleEditor(initialTemplate);
         NativeBatchRename? session = null;
+        DecodeCancellation? pendingRead = null;
         int okCount = 0;
         int conflictCount = 0;
         bool templateValid = true;
-        string? executeError = null;
+        string? readyTemplate = null;
+        bool executing = false;
         BatchRenameOutcome? outcome = null;
 
         // ---- layout
@@ -474,7 +476,7 @@ internal static class BatchRenameDialog
 
         void Replan()
         {
-            if (session is null || recovery.Visibility == Visibility.Visible)
+            if (session is null || executing || editor.IsEditingCapsule || recovery.Visibility == Visibility.Visible)
             {
                 return;
             }
@@ -497,7 +499,8 @@ internal static class BatchRenameDialog
             {
                 summary.Text = string.Create(CultureInfo.CurrentCulture, $"将重命名 {okCount} 项，扩展名自动保留");
             }
-            dialog.IsPrimaryButtonEnabled = templateValid && conflictCount == 0 && okCount > 0;
+            readyTemplate = templateValid && conflictCount == 0 && okCount > 0 ? template : null;
+            dialog.IsPrimaryButtonEnabled = readyTemplate is not null;
             preview.ItemsSource = null;
             preview.ItemsSource = Enumerable.Range(0, inputs.Count).ToList();
         }
@@ -506,18 +509,40 @@ internal static class BatchRenameDialog
         editor.Changed += (_, _) =>
         {
             debounce.Stop();
-            debounce.Start();
+            readyTemplate = null;
+            dialog.IsPrimaryButtonEnabled = false;
+            if (editor.IsEditingCapsule)
+            {
+                summary.Text = "按 Enter 或点击输入框外部，更新变量和预览。";
+            }
+            else
+            {
+                debounce.Start();
+            }
         };
 
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             editor.CommitInlineEdit();
-            if (session is null || recovery.Visibility == Visibility.Visible)
+            debounce.Stop();
+            if (session is null || executing || recovery.Visibility == Visibility.Visible)
             {
                 args.Cancel = true;
                 return;
             }
+            // A click or Enter can arrive while the last edit is still being committed.
+            // Let the user see the updated preview before accepting a different plan.
+            string template = editor.Template;
+            if (!string.Equals(template, readyTemplate, StringComparison.Ordinal))
+            {
+                args.Cancel = true;
+                Replan();
+                return;
+            }
             ContentDialogButtonClickDeferral deferral = args.GetDeferral();
+            var content = (ScrollViewer)dialog.Content;
+            executing = true;
+            content.IsEnabled = false;
             try
             {
                 dialog.IsPrimaryButtonEnabled = false;
@@ -530,7 +555,7 @@ internal static class BatchRenameDialog
                 });
                 if (status == NativeStatus.Ok)
                 {
-                    outcome = new BatchRenameOutcome(renamed, editor.Template);
+                    outcome = new BatchRenameOutcome(renamed, template);
                     return;
                 }
                 args.Cancel = true;
@@ -542,29 +567,46 @@ internal static class BatchRenameDialog
                     recovery.Visibility = Visibility.Visible;
                     return;
                 }
-                executeError = status switch
+                executing = false;
+                Replan();
+                summary.Text = status switch
                 {
                     NativeStatus.FileExists => "文件夹内容已变化，出现了同名文件，未做任何修改。",
                     NativeStatus.IoError => "重命名中途失败（文件可能正被占用），已全部恢复原名。",
                     _ => "重命名失败，请检查文件夹后重试。",
                 };
-                summary.Text = executeError;
-                Replan();
             }
             finally
             {
+                executing = false;
+                content.IsEnabled = true;
                 deferral.Complete();
             }
         };
 
+        dialog.Closing += (_, args) =>
+        {
+            // Keep the session alive until execution/rollback has finished.
+            if (executing)
+            {
+                args.Cancel = true;
+            }
+        };
         dialog.Opened += async (_, _) =>
         {
             using var cancel = new DecodeCancellation();
+            pendingRead = cancel;
             (int status, NativeBatchRename? created) = await Task.Run(() =>
             {
                 int st = NativeBatchRename.Create(inputs, cancel, out NativeBatchRename? made);
                 return (st, made);
             });
+            pendingRead = null;
+            if (cancel.IsCancelled)
+            {
+                created?.Dispose();
+                return;
+            }
             if (status != NativeStatus.Ok || created is null)
             {
                 summary.Text = "无法读取所选文件（可能已被移动或删除）";
@@ -582,7 +624,9 @@ internal static class BatchRenameDialog
         finally
         {
             debounce.Stop();
+            pendingRead?.Cancel();
             session?.Dispose();
+            session = null;
         }
         return outcome;
     }
@@ -772,6 +816,7 @@ internal static class BatchRenameDialog
             _editingCapsuleIndex = -1;
             _inlineCapsuleBox = null;
             Rebuild(focusToken: Math.Min(idx + 1, _tokens.Count - 1), focusOffset: 0);
+            Changed?.Invoke(this, EventArgs.Empty);
         }
 
         private void UpdateChrome()
@@ -865,7 +910,7 @@ internal static class BatchRenameDialog
                     };
                     StripInnerTextBoxChrome(box);
                     Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(box, "模板文字");
-                    box.TextChanged += (_, _) =>
+                    box.TextChanging += (_, _) =>
                     {
                         token.Text = box.Text;
                         _caretToken = index;
@@ -1056,6 +1101,7 @@ internal static class BatchRenameDialog
                 e.Handled = true;
                 _editingCapsuleIndex = index;
                 Rebuild(focusToken: -1, focusOffset: 0);
+                Changed?.Invoke(this, EventArgs.Empty);
             };
 
             var remove = new Button

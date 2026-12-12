@@ -6,8 +6,8 @@
 //     that folder, and only files matching that exact pattern (plus our own
 //     ".ytc.tmp*" leftovers) are ever touched there;
 //   - key = 64-bit hash of the folded (lower-case, '/' separated) path, the
-//     file size, the modified time (UTC ns) and the thumbnail edge: editing or
-//     replacing a picture changes the key, stale entries simply age out;
+//     file size, modified time, thumbnail edge and source file identity /
+//     change time. Stale entries simply age out;
 //   - writes go to a unique temporary file that is renamed over the target
 //     (atomic: readers never see half a thumbnail);
 //   - every Get / Put refreshes the entry's access time (the file's mtime);
@@ -47,6 +47,12 @@ struct ThumbCacheKey {
     std::uint64_t fileSize = 0;
     std::int64_t mtimeUtcNs = 0;
     std::uint32_t maxEdge = 0;
+    std::uint64_t volume = 0;
+    std::uint64_t fileIdLow = 0;
+    std::uint64_t fileIdHigh = 0;
+    std::uint64_t changeTime = 0;  // metadata change stamp (platform clock)
+
+    friend bool operator==(const ThumbCacheKey&, const ThumbCacheKey&) = default;
 };
 
 struct ThumbCacheStats {

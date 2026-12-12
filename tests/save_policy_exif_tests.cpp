@@ -2,6 +2,7 @@
 // Phase 5 (decision Q6): overwritable vs. export-only formats, EXIF extraction
 // with Orientation -> 1 (both byte orders), TIFF / RAW EXIF re-serialisation
 // and the zero-dependency BMP writer.
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -246,6 +247,33 @@ TEST_CASE("EXIF: raw block extraction from JPEG / PNG / WebP, Orientation -> 1 i
     const Bytes before = noOrientation;
     CHECK(NormalizeExifOrientation(noOrientation));
     CHECK(noOrientation == before);
+}
+
+TEST_CASE("EXIF: exports remove the thumbnail bytes, including already unlinked previews") {
+    const Bytes thumbnail = Jpeg({});
+    for (bool little : {true, false}) {
+        const TiffBuilder tb(little);
+        Bytes exif = tb.Exif(6);
+        exif.resize(68);  // replace the IFD1 stub with a JPEG thumbnail
+        tb.U16(exif, 3);
+        tb.Entry(exif, 0x0103, 3, 1, 6);
+        tb.Entry(exif, 0x0201, 4, 1, 110);
+        tb.Entry(exif, 0x0202, 4, 1, static_cast<std::uint32_t>(thumbnail.size()));
+        tb.U32(exif, 0);
+        exif.insert(exif.end(), thumbnail.begin(), thumbnail.end());
+        for (bool linked : {true, false}) {
+            if (!linked) std::fill_n(exif.begin() + 34, 4, std::uint8_t{0});
+            for (const Bytes& input : {Jpeg(exif), Png(exif), Webp(exif, true)}) {
+                const Bytes out = PrepareExifForExport(input.data(), input.size(), 400, 600);
+                REQUIRE(out.size() == 68);
+                CHECK(std::search(out.begin(), out.end(), thumbnail.begin(), thumbnail.end()) == out.end());
+                CHECK_EQ(ReadU32(out, 34, little), 0u);
+                CHECK_EQ(ReadExifOrientation(out), 1);
+                CHECK_EQ(ReadU32(out, 48, little), 400u);
+                CHECK_EQ(ReadU32(out, 60, little), 600u);
+            }
+        }
+    }
 }
 
 TEST_CASE("EXIF: TIFF / RAW sources are re-serialised (descriptive tags + Exif + GPS only)") {

@@ -112,7 +112,8 @@ internal static class SaveExportDialog
             ExportFormat f = Selected();
             quality.Visibility = IsLossy(f) ? Visibility.Visible : Visibility.Collapsed;
             quality.Header = f is ExportFormat.Webp or ExportFormat.Jxl ? "质量（100 = 无损）" : "质量";
-            bool canOverwrite = allowOverwriteOption && overwritable && keep is ExportFormat k && NativeEdit.IsFormatSupported(k, hdr);
+            bool pngDepthLoss = sourceHdr && keep == ExportFormat.Png && !hdr;
+            bool canOverwrite = !pngDepthLoss && overwritable && keep is ExportFormat k && NativeEdit.IsFormatSupported(k, hdr);
             dialog.IsSecondaryButtonEnabled = canOverwrite;
             if (!allowOverwriteOption)
             {
@@ -120,6 +121,11 @@ internal static class SaveExportDialog
                     ? "动图将导出当前帧为新文件，不会改动原文件。"
                     : "将另存为新文件，原图保持不变。";
                 note.Foreground = Resource("TextFillColorSecondaryBrush") as Brush ?? note.Foreground;
+            }
+            else if (pngDepthLoss || (!overwritable && keep == ExportFormat.Png))
+            {
+                note.Text = "此 PNG 的原始数据受保护。普通 SDR PNG 将以 8 位导出，请另存为新文件。";
+                note.Foreground = Resource("SystemFillColorCautionBrush") as Brush ?? note.Foreground;
             }
             else if (!overwritable)
             {

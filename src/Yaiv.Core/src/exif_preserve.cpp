@@ -497,26 +497,28 @@ bool UpdateExifPixelDimensions(std::vector<std::uint8_t>& tiff, std::uint32_t wi
 }
 
 bool DropExifThumbnail(std::vector<std::uint8_t>& tiff) noexcept {
-    Tiff t(tiff.data(), tiff.size());
-    if (!t.Open()) {
+    // Unlinking IFD1 alone would leave the original thumbnail recoverable.
+    // Rebuild even when the link is already zero (older exports), copying
+    // only metadata and leaving out MakerNotes, IFD1 and orphaned bytes.
+    try {
+        tiff = RebuildTiffExif(tiff.data(), tiff.size());
+        return !tiff.empty();
+    } catch (const std::bad_alloc&) {
+        tiff.clear();
         return false;
     }
-    const std::size_t ifd0 = t.Ifd0();
-    if (ifd0 == 0) {
-        return false;
-    }
-    t.W32(ifd0 + 2 + static_cast<std::size_t>(t.U16(ifd0)) * 12, 0);
-    return true;
 }
 
 std::vector<std::uint8_t> PrepareExifForExport(const std::uint8_t* data, std::size_t size, std::uint32_t width,
                                                std::uint32_t height, std::size_t maxBytes) {
     std::vector<std::uint8_t> tiff = ExtractExifTiff(data, size);
+    // Limit input before walking nested IFDs. Repacking shared values can
+    // also enlarge a block, so check the resulting APP1 payload separately.
     if (tiff.empty() || tiff.size() > maxBytes) {
         return {};
     }
-    if (!NormalizeExifOrientation(tiff) || !UpdateExifPixelDimensions(tiff, width, height) ||
-        !DropExifThumbnail(tiff)) {
+    if (!DropExifThumbnail(tiff) || tiff.size() > maxBytes ||
+        !NormalizeExifOrientation(tiff) || !UpdateExifPixelDimensions(tiff, width, height)) {
         return {};
     }
     return tiff;

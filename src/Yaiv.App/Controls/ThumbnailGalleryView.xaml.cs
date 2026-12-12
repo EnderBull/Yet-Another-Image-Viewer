@@ -100,7 +100,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private readonly Stack<GroupHeaderView> _headerPool = new();
     private readonly HashSet<int> _selected = new();
     private readonly List<LayoutRow> _rows = new();
-    private readonly Dictionary<string, int> _thumbIndex = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _thumbIndex = new(StringComparer.Ordinal);
     private readonly List<int> _visibleOrder = new();
 
     private GallerySnapshot _snapshot = GallerySnapshot.Empty;
@@ -193,6 +193,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
     internal event EventHandler<GalleryAction>? ActionRequested;
 
+    internal event EventHandler<string>? DragFailed;
+
     internal event EventHandler<(SortKey Key, bool Descending)>? SortChanged;
 
     internal event EventHandler<bool>? GroupingChanged;
@@ -242,7 +244,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
         HashSet<string>? keep = null;
         if (_selected.Count > 0)
         {
-            keep = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            keep = new HashSet<string>(StringComparer.Ordinal);
             foreach (int i in _selected)
             {
                 if (i < _snapshot.Entries.Count)
@@ -296,14 +298,20 @@ public sealed partial class ThumbnailGalleryView : UserControl
     internal int IndexOfPath(string path)
     {
         IReadOnlyList<GalleryEntry> entries = _snapshot.Entries;
+        int fallback = -1;
         for (int i = 0; i < entries.Count; i++)
         {
-            if (entries[i].Contains(path))
+            GalleryEntry entry = entries[i];
+            if (entry.PrimaryPath == path || entry.CompanionPath == path)
             {
                 return i;
             }
+            if (fallback < 0 && entry.Contains(path))
+            {
+                fallback = i;
+            }
         }
-        return -1;
+        return fallback;
     }
 
     /// <summary>Focuses (and optionally selects only) a card, expanding its group and scrolling it into view.</summary>
@@ -1444,25 +1452,30 @@ public sealed partial class ThumbnailGalleryView : UserControl
         args.Data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
         args.Data.SetData(GalleryDragContext.FormatId, "1");
         args.DragUI.SetContentFromDataPackage();
-        string[] files = GalleryDragContext.Paths.Take(500).ToArray();
+        IReadOnlyList<string> files = GalleryDragContext.Paths;
+        var dispatcher = DispatcherQueue;
         // Real files for Explorer & co., produced only when a target asks for them.
         args.Data.SetDataProvider(StandardDataFormats.StorageItems, async request =>
         {
             DataProviderDeferral deferral = request.GetDeferral();
             try
             {
-                var items = new List<IStorageItem>(files.Length);
-                foreach (string file in files)
+                // Publish the complete selection once. Missing items must never silently
+                // truncate a drag or separate a RAW file from its JPEG companion.
+                var items = new List<IStorageItem>(files.Count);
+                foreach (string[] batch in files.Chunk(16))
                 {
-                    try
-                    {
-                        items.Add(await StorageFile.GetFileFromPathAsync(file));
-                    }
-                    catch (Exception ex) when (ex is FileNotFoundException or UnauthorizedAccessException or ArgumentException)
-                    {
-                    }
+                    StorageFile[] resolved = await Task.WhenAll(batch.Select(
+                        path => StorageFile.GetFileFromPathAsync(path).AsTask()));
+                    items.AddRange(resolved);
                 }
                 request.SetData(items);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+                                       InvalidOperationException or OperationCanceledException or System.Runtime.InteropServices.COMException)
+            {
+                dispatcher.TryEnqueue(() => DragFailed?.Invoke(this,
+                    $"无法拖出全部 {files.Count} 个文件，请检查原文件或使用“复制到…”重试。"));
             }
             finally
             {

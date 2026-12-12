@@ -82,6 +82,9 @@ public:
     const std::string* Current() const noexcept;
     const std::string& PathAt(std::size_t index) const { return paths_.at(index); }
     const std::vector<std::string>& Paths() const noexcept { return paths_; }
+    // Unique per assignment, even if the paths, sizes and timestamps match.
+    // Sorting and removing items leave the remaining files in the same scan.
+    std::uint64_t ScanId() const noexcept { return scanId_; }
 
     // Exact match first, then a case-insensitive match that also treats '/'
     // and '\\' as equivalent (Windows paths are case-insensitive).
@@ -112,6 +115,7 @@ private:
 
     std::vector<std::string> paths_;
     std::vector<ImageFileInfo> infos_;  // parallel to paths_
+    std::uint64_t scanId_ = 0;
     SortOrder sort_{};
     std::size_t current_ = npos;
     BoundaryPolicy policy_ = BoundaryPolicy::Stop;

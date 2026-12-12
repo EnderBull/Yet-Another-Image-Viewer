@@ -188,6 +188,19 @@ public sealed partial class EditorOverlay : UserControl
 
     internal bool IsActive => _active;
 
+    internal bool IsBusy => _busy;
+
+    internal bool HasPendingChanges()
+    {
+        if (!_active)
+        {
+            return false;
+        }
+        AnnotationLayer.CommitText();
+        CommitLive();
+        return _history.IsDirty;
+    }
+
     internal void Begin(ImageViewer viewer, NativeImage source, string sourcePath, bool animated)
     {
         _viewer = viewer;
@@ -1466,7 +1479,7 @@ public sealed partial class EditorOverlay : UserControl
 
     private static string Describe(int status) => status switch
     {
-        NativeStatus.ProtectedSource => "专业原片格式受保护，请使用“另存为…”导出",
+        NativeStatus.ProtectedSource => "目标文件受保护，请另存为新文件以保留原始数据",
         NativeStatus.FileExists => "目标文件已存在",
         NativeStatus.Unsupported => "当前构建不支持该导出格式",
         NativeStatus.NotFound => "目标文件夹不存在",

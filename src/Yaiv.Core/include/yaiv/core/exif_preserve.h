@@ -36,7 +36,8 @@ int ReadExifOrientation(const std::vector<std::uint8_t>& tiff) noexcept;
 bool NormalizeExifOrientation(std::vector<std::uint8_t>& tiff) noexcept;
 // Exif IFD PixelXDimension (0xA002) / PixelYDimension (0xA003), if present.
 bool UpdateExifPixelDimensions(std::vector<std::uint8_t>& tiff, std::uint32_t width, std::uint32_t height) noexcept;
-// Unlinks IFD1 (embedded thumbnail of the original).
+// Rebuilds the metadata without IFD1, private MakerNotes or unreferenced
+// thumbnail bytes. Clears the block if no metadata can be recovered.
 bool DropExifThumbnail(std::vector<std::uint8_t>& tiff) noexcept;
 
 // ExtractExifTiff + Orientation -> 1 + new pixel size + no thumbnail.

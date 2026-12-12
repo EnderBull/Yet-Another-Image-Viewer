@@ -60,6 +60,7 @@ public sealed partial class ImageViewer : UserControl
 
     private NativeViewport _viewport;
     private bool _hasImage;
+    private bool _basePresented;
     private double _sourceWidth;
     private double _sourceHeight;
     private bool _fullWantedRaised;
@@ -67,6 +68,8 @@ public sealed partial class ImageViewer : UserControl
     // Per-image properties (both paths).
     private double _previewPixelWidth;   // width of the base layer (0 = none yet)
     private bool _fullLoaded;
+    private bool _cameraPreview;
+    private bool _rawActualSizeRequested;
     private bool _isVector;
     private bool _hasAlpha;
     private bool _hdrContent;
@@ -243,8 +246,10 @@ public sealed partial class ImageViewer : UserControl
 
     /// <summary>Raised when the D3D11 renderer becomes ready or falls back to software.</summary>
     public event EventHandler? RendererStateChanged;
+    internal event EventHandler<string>? DisplayIssue;
 
     public bool HasImage => _hasImage;
+    internal bool HasPresentedImage => _hasImage && (_useFallback ? PictureImage.Source is not null : _basePresented);
 
     /// <summary>
     /// Phase 4 (decision Q10 setting): the wheel switches images instead of zooming;
@@ -265,10 +270,10 @@ public sealed partial class ImageViewer : UserControl
 
     internal Interop.ZoomMode Mode => _viewport.Mode;
 
-    public bool HasFullResolution => _fullLoaded || !PreviewIsDownscaled;
+    public bool HasFullResolution => _fullLoaded || (!_cameraPreview && !PreviewIsDownscaled);
 
     /// <summary>True while only a reduced-size raster preview is loaded for the current image.</summary>
-    public bool NeedsFullResolution => _hasImage && !_fullLoaded && !_isVector && PreviewIsDownscaled;
+    public bool NeedsFullResolution => _hasImage && !_fullLoaded && !_isVector && (_cameraPreview || PreviewIsDownscaled);
 
     /// <summary>Generation of the image on screen (bumped by every <see cref="BeginImage"/>).</summary>
     public int ImageGeneration => _imageGeneration;
@@ -423,6 +428,7 @@ public sealed partial class ImageViewer : UserControl
         }
         NativeImageInfo info = image.Info;
         _previewPixelWidth = info.Width;
+        _cameraPreview = image.IsEmbeddedPreview && !image.IsDocumentPreview;
         _hasAlpha = image.HasAlpha;
         _isVector = image.IsVector;
         _hdrContent = image.IsHdr;
@@ -482,11 +488,19 @@ public sealed partial class ImageViewer : UserControl
         {
             return;
         }
+        if (_cameraPreview && image.Info.SourceWidth > 0 && image.Info.SourceHeight > 0 &&
+            (_sourceWidth != image.Info.SourceWidth || _sourceHeight != image.Info.SourceHeight))
+        {
+            CorrectRawDimensions(image.Info.SourceWidth, image.Info.SourceHeight);
+        }
         if (_useFallback)
         {
-            using NativeImage? sdr = ToBgra8(image);
-            _fullBitmap = BitmapBridge.ToWriteableBitmap(sdr ?? image, null);
+            _fullBitmap = SoftwareBitmap(image, null);
             _fullLoaded = _fullBitmap is not null;
+            if (!_fullLoaded)
+            {
+                DisplayIssue?.Invoke(this, "原图显示资源不足，已保留预览图");
+            }
             UpdateSource();
             return;
         }
@@ -497,6 +511,30 @@ public sealed partial class ImageViewer : UserControl
             return;
         }
         UploadDetailAsync(image, null, isVector: false, scale: 0);
+    }
+
+    // The camera JPEG can have a different crop and size. Preserve the point
+    // in the middle of the viewport when the true RAW canvas becomes known.
+    private void CorrectRawDimensions(uint width, uint height)
+    {
+        NativeViewport previous = _transitionActive ? _transTargetViewport : _viewport;
+        StopAnimation();
+        _sourceWidth = PictureImage.Width = width;
+        _sourceHeight = PictureImage.Height = height;
+        NativeMethods.ViewportInit(ref _viewport, width, height, previous.ViewWidth, previous.ViewHeight);
+        if ((_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit) &&
+            previous.Scale > 0 && previous.ImageWidth > 0 && previous.ImageHeight > 0)
+        {
+            double x = previous.ViewWidth / 2, y = previous.ViewHeight / 2;
+            double centerX = (x - previous.OffsetX) / (previous.Scale * previous.ImageWidth);
+            double centerY = (y - previous.OffsetY) / (previous.Scale * previous.ImageHeight);
+            NativeMethods.ViewportZoomTo(ref _viewport, _rawActualSizeRequested ? 1.0 : previous.Scale, x, y);
+            NativeMethods.ViewportPan(ref _viewport,
+                x - centerX * width * _viewport.Scale - _viewport.OffsetX,
+                y - centerY * height * _viewport.Scale - _viewport.OffsetY);
+        }
+        _targetScale = _viewport.Scale;
+        ApplyView();
     }
 
     /// <summary>Re-rasterised SVG (whole image or a region, intrinsic units) at <paramref name="scale"/>.</summary>
@@ -546,10 +584,13 @@ public sealed partial class ImageViewer : UserControl
 
     private void ResetImageContent()
     {
+        _basePresented = false;
         _astroGridTransitionStart = 0;
         _imageGeneration++;
         _fullWantedRaised = false;
         _previewPixelWidth = 0;
+        _cameraPreview = false;
+        _rawActualSizeRequested = false;
         _fullLoaded = false;
         _isVector = false;
         _hasAlpha = false;
@@ -585,20 +626,42 @@ public sealed partial class ImageViewer : UserControl
     private static NativeImage? ToBgra8(NativeImage image) =>
         image.Info.PixelFormat == NativePixelFormat.Bgra8Premultiplied ? null : image.ConvertToBgra8();
 
+    private static WriteableBitmap? SoftwareBitmap(NativeImage image, WriteableBitmap? reuse)
+    {
+        try
+        {
+            using NativeImage? sdr = ToBgra8(image);
+            return BitmapBridge.ToWriteableBitmap(sdr ?? image, reuse);
+        }
+        catch (Exception ex) when (ex is OutOfMemoryException or OverflowException or
+                                   System.Runtime.InteropServices.COMException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     private void SetBaseImage(NativeImage image)
     {
         if (_useFallback)
         {
-            using NativeImage? sdr = ToBgra8(image);
             WriteableBitmap? reuse = _previewBitmap ?? _recycledPreview;
             _recycledPreview = null;
-            _previewBitmap = BitmapBridge.ToWriteableBitmap(sdr ?? image, reuse);
+            _previewBitmap = SoftwareBitmap(image, reuse);
+            if (_previewBitmap is null)
+            {
+                ShowError("无法显示图片", "显示资源不足，请关闭其他图片窗口后重试");
+            }
             return;
         }
         if (_renderer is null)
         {
             _pendingBase?.Dispose();
             _pendingBase = image.Retain();
+            if (_pendingBase is null)
+            {
+                ShowError("无法显示图片", "内存不足，请关闭其他图片窗口后重新打开此图片");
+                return;
+            }
             EnsureRenderer();
             return;
         }
@@ -607,10 +670,12 @@ public sealed partial class ImageViewer : UserControl
         if (texture is null)
         {
             Debug.WriteLine($"[ImageViewer] texture upload failed: {NativeMethods.StatusMessage(status)} {_renderer.LastError}");
-            if (status == NativeStatus.DeviceLost)
+            // Use the live frame even if there is not enough memory to retain
+            // another handle. A previous animation frame must not take its place.
+            SwitchToFallback(NativeMethods.StatusMessage(status), image);
+            if (_hasImage)
             {
-                SwitchToFallback("device lost");
-                SetBaseImage(image);
+                DisplayIssue?.Invoke(this, "显卡无法加载图片，已切换到普通显示模式");
             }
             return;
         }
@@ -629,6 +694,7 @@ public sealed partial class ImageViewer : UserControl
         if (clone is null || renderer is null)
         {
             clone?.Dispose();
+            DisplayIssue?.Invoke(this, "暂时无法加载高清图，已保留预览图");
             return;
         }
         int generation = _imageGeneration;
@@ -648,7 +714,7 @@ public sealed partial class ImageViewer : UserControl
                     }
                 }
             }
-            catch (Exception ex) when (ex is ObjectDisposedException or DllNotFoundException or EntryPointNotFoundException)
+            catch (Exception ex) when (ex is ObjectDisposedException or DllNotFoundException or EntryPointNotFoundException or OutOfMemoryException)
             {
                 texture = null;
             }
@@ -656,8 +722,17 @@ public sealed partial class ImageViewer : UserControl
             {
                 source.Dispose();
             }
-            if (texture is not null &&
-                !DispatcherQueue.TryEnqueue(() => ApplyDetail(texture, generation, region, isVector, scale)))
+            if (texture is null)
+            {
+                DispatcherQueue.TryEnqueue(() =>
+                {
+                    if (generation == _imageGeneration && _hasImage && !_fullLoaded && ReferenceEquals(_renderer, target))
+                    {
+                        DisplayIssue?.Invoke(this, "无法显示高清图，已保留预览图。请关闭其他窗口后重新打开此图片");
+                    }
+                });
+            }
+            else if (!DispatcherQueue.TryEnqueue(() => ApplyDetail(texture, generation, region, isVector, scale)))
             {
                 texture.Dispose();
             }
@@ -694,6 +769,7 @@ public sealed partial class ImageViewer : UserControl
 
     public void FitToWindow(bool animate = true)
     {
+        _rawActualSizeRequested = false;
         if (!_hasImage)
         {
             return;
@@ -715,6 +791,7 @@ public sealed partial class ImageViewer : UserControl
 
     public void ZoomToActualSize(bool animate = true)
     {
+        _rawActualSizeRequested = _cameraPreview && !_fullLoaded;
         if (!_hasImage)
         {
             return;
@@ -737,6 +814,7 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>Sets zoom directly from the bottom slider, anchored at the viewport center.</summary>
     public void ZoomToScale(double targetScale, bool animate = false)
     {
+        _rawActualSizeRequested = false;
         if (!_hasImage || targetScale <= 0)
         {
             return;
@@ -886,7 +964,7 @@ public sealed partial class ImageViewer : UserControl
         if (_useFallback)
         {
             WriteableBitmap? choice = _previewBitmap;
-            if (_fullBitmap is not null && (_previewBitmap is null || beyondPreview))
+            if (_fullBitmap is not null && (_cameraPreview || _previewBitmap is null || beyondPreview))
             {
                 choice = _fullBitmap;
             }
@@ -912,7 +990,7 @@ public sealed partial class ImageViewer : UserControl
             UpdateVectorRaster();
             return;
         }
-        if (beyondPreview && NeedsFullResolution && !_fullWantedRaised)
+        if ((beyondPreview || _rawActualSizeRequested) && NeedsFullResolution && !_fullWantedRaised)
         {
             _fullWantedRaised = true;
             FullResolutionWanted?.Invoke(this, EventArgs.Empty);
@@ -1097,29 +1175,21 @@ public sealed partial class ImageViewer : UserControl
     }
 
     /// <summary>No Direct3D 11 device (not even WARP): Phase 1 WriteableBitmap path.</summary>
-    private void SwitchToFallback(string? reason)
+    private void SwitchToFallback(string? reason, NativeImage? borrowedFrame = null)
     {
         Debug.WriteLine($"[ImageViewer] software fallback: {reason}");
         _useFallback = true;
         ShutdownRenderer();
         RenderPanel.Visibility = Visibility.Collapsed;
         PictureCanvas.Visibility = _hasImage ? Visibility.Visible : Visibility.Collapsed;
-        NativeImage? current = _pendingBase ?? _baseSource;
-        if (ReferenceEquals(current, _pendingBase))
-        {
-            _baseSource?.Dispose();
-        }
+        using NativeImage? pending = _pendingBase;
+        using NativeImage? previous = _baseSource;
+        NativeImage? current = borrowedFrame ?? pending ?? previous;
         _pendingBase = null;
         _baseSource = null;
-        if (current is not null)
+        if (_hasImage && current is not null)
         {
-            using (current)
-            {
-                if (_hasImage)
-                {
-                    SetBaseImage(current);  // the picture on screen survives the switch
-                }
-            }
+            SetBaseImage(current);
         }
         if (_pendingFull is NativeImage pendingFull)
         {
@@ -1342,6 +1412,10 @@ public sealed partial class ImageViewer : UserControl
             AstroGridProgress = (float)easedGridProgress,
         };
         int status = _renderer.Render(in parameters);
+        if (status == NativeStatus.Ok && _baseTexture is not null)
+        {
+            _basePresented = true;
+        }
         if (status == NativeStatus.DeviceLost)
         {
             // The native side already tried to recreate the device once.
@@ -1569,6 +1643,7 @@ public sealed partial class ImageViewer : UserControl
         double r = RasterScale;
         NativeViewport target = _viewport;
         NativeMethods.ViewportToggleFitActual(ref target, position.X * r, position.Y * r);
+        _rawActualSizeRequested = _cameraPreview && !_fullLoaded && target.Scale == 1.0;
         BeginTransitionTo(target);
         e.Handled = true;
     }

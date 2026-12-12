@@ -215,9 +215,17 @@ public sealed partial class TransferProgressTray : UserControl
             SelectionMode = ListViewSelectionMode.None,
         });
         var flyout = new Flyout { Content = content, Placement = FlyoutPlacementMode.Top };
-        if (task.CanRetry)
+        if (task.UnverifiedFiles > 0)
         {
-            var retry = new Button { Content = "重试未完成的文件" };
+            content.Children.Add(new TextBlock
+            {
+                Text = $"有 {task.UnverifiedFiles} 个文件未能核对来源（含配对文件），重试时将跳过它们。请重新选择这些文件。",
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        if (task.CanRetry && task.Remaining is { } remaining)
+        {
+            var retry = new Button { Content = $"重试未完成的 {remaining.Sum(g => g.Count)} 个文件" };
             retry.Click += (_, _) =>
             {
                 flyout.Hide();

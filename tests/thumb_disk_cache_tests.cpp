@@ -73,6 +73,22 @@ TEST_CASE("key: folded path / separators, size, mtime and edge all matter") {
     CHECK_EQ(ThumbCacheKeyHash(Key("/a")), ThumbCacheKeyHash(Key("/a")));  // stable
 }
 
+TEST_CASE("key: replacement or in-place edit with the original size and time misses") {
+    auto key = Key("/photos/IMG_2.jpg");
+    const auto before = ThumbCacheKeyHash(key);
+    key.volume = 1;
+    CHECK(ThumbCacheKeyHash(key) != before);
+    const auto volume = ThumbCacheKeyHash(key);
+    key.fileIdLow = 42;
+    CHECK(ThumbCacheKeyHash(key) != volume);
+    const auto original = ThumbCacheKeyHash(key);
+    key.fileIdHigh = 1;
+    CHECK(ThumbCacheKeyHash(key) != original);
+    key.fileIdHigh = 0;
+    key.changeTime = 1;
+    CHECK(ThumbCacheKeyHash(key) != original);
+}
+
 TEST_CASE("cache: PID-scoped temp collisions never truncate an existing writer") {
     yaiv::test::ScopedTempDir dir("thumbcache-temp-collision");
 #if defined(_WIN32)
