@@ -89,11 +89,17 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.3.0-x64.exe`。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.3.1-x64.exe`。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
-- 安装包已自包含 Windows App SDK 并**内嵌微软官方签名的 `.NET 10` x64 运行时**；若目标电脑已安装 `.NET 10` 运行时，安装程序会自动检测并跳过，绝不重复安装。
+- 安装包包含 Windows App SDK 和**微软官方签名的 `.NET 10` x64 运行时**。安装程序会检查运行时的关键文件，已满足要求时跳过安装。
 - 安装时可选择单用户或所有用户，并注册图片文件关联候选。已有 .NET 10 x64 运行时的电脑可以免管理员进行单用户安装；首次安装运行时需要管理员授权。
+
+### [1.3.1 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.3.1)
+
+- **文件操作**。切图时会核对当前画面。若发现正在查看的照片已被其他程序改写，删除或移动前会提示重新打开。移动遇到同名冲突或重试时也会复查原文件。
+- **编辑与保存**。导出时清除旧的 EXIF 预览图，避免裁剪前的画面残留。无法保留原有位深或动画时，阻止覆盖 16 位 SDR PNG 和 WebP 动图。
+- **看图与图库**。修复部分 RAW 放大后仍显示机内小图、WebP 方向错误、动图编辑取错帧，以及批量改名和拖出超过 500 个文件时的问题。
 
 ---
 
