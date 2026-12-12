@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <thread>
+#include <chrono>
 #include <vector>
 
 #if defined(YAIV_HAVE_LIBTIFF)
@@ -661,6 +663,56 @@ TEST_CASE("abi v2: cache config defaults and argument checks") {
     CHECK_EQ(yaiv_cache_get_stats(nullptr, &stats), YAIV_E_INVALID_ARG);
     yaiv_cache_destroy(cache);
     yaiv_cache_destroy(nullptr);
+}
+
+TEST_CASE("viewer versions follow decoded pixels across edits, replacement and cache hits") {
+    namespace fs = std::filesystem;
+    yaiv::test::ScopedTempDir dir("viewer-version");
+    const auto name = dir.Touch("photo.jpg");
+    const auto path = yaiv::core::PathFromUtf8(name);
+    const auto stamp = fs::last_write_time(path);
+    yaiv_source_version initial{}, displayed{}, now{};
+    REQUIRE(yaiv_get_file_version(name.c_str(), &initial) == 1);
+    CHECK_EQ(initial.size, 1u);
+    yaiv_image* image = nullptr;
+    REQUIRE(yaiv_decode_file(name.c_str(), nullptr, &image) == YAIV_OK);
+    REQUIRE(yaiv_image_get_source_version(image, &displayed) == 1);
+    CHECK_EQ(std::memcmp(&initial, &displayed, sizeof(initial)), 0);
+    yaiv_image_release(image);
+
+    yaiv_list* list = yaiv_list_create();
+    REQUIRE(yaiv_list_open(list, dir.Utf8().c_str()) == YAIV_OK);
+    yaiv_cache* cache = yaiv_cache_create(nullptr);
+    REQUIRE(yaiv_cache_set_list(cache, list) == YAIV_OK);
+    REQUIRE(yaiv_cache_wait(cache, 0, YAIV_TIER_PREVIEW, 5000, &image) == YAIV_OK);
+    yaiv_image_release(image);
+    // Allow coarse system clocks to advance, then restore the user-visible timestamp.
+    std::this_thread::sleep_for(std::chrono::milliseconds(32));
+    std::ofstream(path, std::ios::binary) << "y";
+    fs::last_write_time(path, stamp);
+    REQUIRE(yaiv_get_file_version(name.c_str(), &now) == 1);
+    CHECK_EQ(now.size, initial.size);
+    CHECK_EQ(now.written, initial.written);
+    CHECK_EQ(now.file_id, initial.file_id);
+    CHECK(now.changed != initial.changed);
+    REQUIRE(yaiv_cache_try_get(cache, 0, YAIV_TIER_PREVIEW, &image) == YAIV_OK);
+    REQUIRE(yaiv_image_get_source_version(image, &displayed) == 1);
+    CHECK_EQ(std::memcmp(&initial, &displayed, sizeof(initial)), 0);
+    yaiv_image_release(image);
+    yaiv_cache_destroy(cache);
+    yaiv_list_destroy(list);
+
+    fs::rename(path, path.parent_path() / "previous.jpg");
+    CHECK_EQ(yaiv_get_file_version(name.c_str(), &now), 0);
+    CHECK_EQ(now.changed, 0u);
+    std::ofstream(path, std::ios::binary) << "z";
+    fs::last_write_time(path, stamp);
+    REQUIRE(yaiv_get_file_version(name.c_str(), &now) == 1);
+    CHECK(now.file_id != initial.file_id);
+    REQUIRE(yaiv_decode_file(name.c_str(), nullptr, &image) == YAIV_OK);
+    REQUIRE(yaiv_image_get_source_version(image, &displayed) == 1);
+    CHECK_EQ(std::memcmp(&now, &displayed, sizeof(now)), 0);
+    yaiv_image_release(image);
 }
 
 TEST_CASE("abi v2: cache prefetch, burst playback in order, burst release, Full tier, clear") {

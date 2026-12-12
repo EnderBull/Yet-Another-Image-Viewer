@@ -25,6 +25,7 @@ struct yaiv_image {
 
 namespace yaiv::native::abi {
 
+core::DecodeResult DecodeViewerFile(const std::string& path, const core::DecodeRequest& request);
 yaiv_status FromDecodeStatus(core::DecodeStatus status) noexcept;
 yaiv_status CopyString(const std::string& value, char* buffer, int32_t bufferSize, int32_t* requiredSize);
 

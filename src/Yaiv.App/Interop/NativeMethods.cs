@@ -227,6 +227,11 @@ internal unsafe struct NativeDecodeOptions
     public int Reserved;
 }
 
+/// <summary>Mirror of yaiv_source_version. Compare the complete version, including the filesystem change stamp.</summary>
+[StructLayout(LayoutKind.Sequential)]
+internal readonly record struct NativeFileVersion(
+    ulong Volume, ulong FileId, long Length, ulong Created, ulong Written, ulong Changed);
+
 /// <summary>Mirror of <c>yaiv_image_info</c> (48 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeImageInfo
@@ -698,6 +703,12 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_get_info")]
     public static partial int ImageGetInfo(nint image, out NativeImageInfo info);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_image_get_source_version")]
+    public static partial int ImageGetSourceVersion(NativeImage image, out NativeFileVersion version);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_get_file_version", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int GetFileVersion(string path, out NativeFileVersion version);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_get_pixels")]
     public static partial byte* ImageGetPixels(nint image);

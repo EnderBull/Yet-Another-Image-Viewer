@@ -173,7 +173,7 @@ yaiv_cache* YAIV_CALL yaiv_cache_create(const yaiv_cache_config* config) {
             pc.fullMaxEdge = c.full_max_edge;
         }
         auto decode = [](const std::string& path, const yaiv::core::DecodeRequest& request) {
-            return yaiv::native::Registry().Decode(path, request);
+            return yaiv::native::abi::DecodeViewerFile(path, request);
         };
         auto cache = std::make_unique<yaiv_cache>();
         cache->engine = std::make_unique<PrefetchEngine>(std::move(pc), std::move(decode));

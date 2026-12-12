@@ -266,6 +266,15 @@ typedef struct yaiv_image_info {
     uint64_t pixels_size;    /* bytes */
 } yaiv_image_info;
 
+/* Opaque comparison fields except for size (bytes). A zero change stamp is
+ * invalid. Captured before decode, preserved even for prefetched images. */
+typedef struct yaiv_source_version {
+    uint64_t volume, file_id, size, created, written, changed;
+} yaiv_source_version;
+
+YAIV_API int32_t YAIV_CALL yaiv_image_get_source_version(const yaiv_image* image, yaiv_source_version* out_version);
+YAIV_API int32_t YAIV_CALL yaiv_get_file_version(const char* utf8_path, yaiv_source_version* out_version);
+
 /* Decodes the first frame. Thread-safe; call off the UI thread.
  * options may be NULL (full resolution BGRA8, orientation applied). */
 YAIV_API yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8_path, const yaiv_decode_options* options,

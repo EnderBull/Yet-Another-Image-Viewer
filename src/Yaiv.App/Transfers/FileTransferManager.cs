@@ -43,6 +43,7 @@ internal sealed class TransferItem(string source, string? target = null)
 {
     public string Source { get; } = source;
     public FileTransferManager.SourceVersion? Original { get; set; }
+    public Func<string, bool>? MatchesShownFile { get; init; }
     public string? Target { get; set; } = target;
     public TransferOutcome Outcome { get; set; }
     public string? Error { get; set; }
@@ -332,9 +333,10 @@ internal sealed partial class FileTransferManager : IDisposable
     /// UI thread: starts a task. <paramref name="groups"/>: the files of each card (a RAW+JPG
     /// pair is one group and is renamed consistently on conflicts).
     /// </summary>
-    public TransferTask Start(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string destination)
-        => StartWork(kind, groups.Select(g => (IReadOnlyList<TransferItem>)g.Select(f => new TransferItem(f)).ToArray())
-                                 .ToArray(), destination);
+    public TransferTask Start(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string destination,
+                              Func<string, bool>? matchesShownFile = null)
+        => StartWork(kind, groups.Select(g => (IReadOnlyList<TransferItem>)g.Select(f =>
+            new TransferItem(f) { MatchesShownFile = matchesShownFile }).ToArray()).ToArray(), destination);
 
     private TransferTask StartWork(TransferKind kind, IReadOnlyList<IReadOnlyList<TransferItem>> groups, string destination,
                                    FileSnapshot? originalDestination = null)
@@ -505,6 +507,7 @@ internal sealed partial class FileTransferManager : IDisposable
                     .Select(f => new TransferItem(f.Source, f.Target)
                     {
                         Original = f.Original,
+                        MatchesShownFile = f.MatchesShownFile,
                         KeepTargetName = f.KeepTargetName || partialPair,
                     })
                     .ToArray();
@@ -741,6 +744,12 @@ internal sealed partial class FileTransferManager : IDisposable
         SafeFileHandle readHandle = resolvedHandle ?? sourceHandle;
         FileSnapshot snapshot = resolvedHandle is null ? sourceEntry : Snapshot(readHandle);
         original.Verify(sourceEntry, snapshot);
+        // The user may have left a conflict prompt open. Check the original
+        // displayed version while the source handle excludes writers, also on retry.
+        if (item.MatchesShownFile is { } matches && !matches(source))
+        {
+            throw new IOException("原文件已变化或暂时无法读取，请重新打开后再操作。");
+        }
         if (move && sourceEntry.Volume == task.OriginalDestination?.Volume)
         {
             token.ThrowIfCancellationRequested();

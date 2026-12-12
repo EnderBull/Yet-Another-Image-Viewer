@@ -129,6 +129,17 @@ enum ImageFlags : std::uint32_t {
     kImageFlagXisf = 1u << 11,        // XISF with the same stretch control as FITS
 };
 
+// Version of the file that supplied the pixels. A zero change time means the
+// version is unknown (e.g. a generated image) and cannot authorize file actions.
+struct SourceFileVersion {
+    std::uint64_t volume = 0;
+    std::uint64_t fileId = 0;
+    std::uint64_t size = 0;
+    std::uint64_t created = 0;
+    std::uint64_t written = 0;
+    std::uint64_t changed = 0;
+};
+
 struct DecodedImage {
     FrameBuffer frame;
     // Full source dimensions in display orientation (after EXIF rotation).
@@ -139,6 +150,7 @@ struct DecodedImage {
     int exifOrientation = 1;
     std::string formatName;  // e.g. "JPEG"
     float contentPeakNits = 0.0f;  // HDR frames: robust brightest level (nits), 0 = SDR / unknown
+    SourceFileVersion sourceVersion{};
 };
 
 struct DecodeResult {

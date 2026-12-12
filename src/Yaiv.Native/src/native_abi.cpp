@@ -22,12 +22,23 @@
 #include "yaiv/core/natural_sort.h"
 #include "yaiv/core/pixel_convert.h"
 #include "yaiv/core/viewport.h"
+#include "yaiv/core/utf8.h"
+
+#if defined(_WIN32)
+#  ifndef NOMINMAX
+#    define NOMINMAX
+#  endif
+#  include <windows.h>
+#else
+#  include <sys/stat.h>
+#endif
 
 static_assert(sizeof(yaiv_viewport) == 64, "yaiv_viewport layout is mirrored in C#");
 static_assert(sizeof(yaiv_decode_options) == 64, "yaiv_decode_options layout is mirrored in C#");
 static_assert(offsetof(yaiv_decode_options, sub_image_index) == 32, "v2 prefix of yaiv_decode_options is 32 bytes");
 static_assert(offsetof(yaiv_decode_options, region_height) == 56, "yaiv_decode_options layout is mirrored in C#");
 static_assert(sizeof(yaiv_image_info) == 48, "yaiv_image_info layout is mirrored in C#");
+static_assert(sizeof(yaiv_source_version) == 48, "yaiv_source_version layout is mirrored in C#");
 static_assert(offsetof(yaiv_image_info, content_peak_nits) == 36, "yaiv_image_info layout is mirrored in C#");
 static_assert(sizeof(yaiv_sub_image) == 16, "yaiv_sub_image layout is mirrored in C#");
 // Phase 4
@@ -68,6 +79,70 @@ const core::DecoderRegistry& Registry() {
 }
 
 namespace abi {
+
+// Never read image bytes or hash a file here. ChangeTime records writes even
+// when an editor restores LastWriteTime; volume + file ID catch a replacement.
+static core::SourceFileVersion ReadSourceVersion(const char* path) noexcept {
+    if (!path || !*path) {
+        return {};
+    }
+#if defined(_WIN32)
+    try {
+        const auto name = core::PathFromUtf8(path);
+        const HANDLE file = ::CreateFileW(name.c_str(), FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            return {};
+        }
+        BY_HANDLE_FILE_INFORMATION info{};
+        FILE_BASIC_INFO basic{};
+        const bool ok = ::GetFileInformationByHandle(file, &info) &&
+                        ::GetFileInformationByHandleEx(file, FileBasicInfo, &basic, sizeof(basic));
+        ::CloseHandle(file);
+        if (!ok || (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || !basic.ChangeTime.QuadPart) {
+            return {};
+        }
+        const auto combine = [](DWORD high, DWORD low) { return (std::uint64_t{high} << 32) | low; };
+        return {info.dwVolumeSerialNumber, combine(info.nFileIndexHigh, info.nFileIndexLow),
+                combine(info.nFileSizeHigh, info.nFileSizeLow),
+                static_cast<std::uint64_t>(basic.CreationTime.QuadPart),
+                static_cast<std::uint64_t>(basic.LastWriteTime.QuadPart),
+                static_cast<std::uint64_t>(basic.ChangeTime.QuadPart)};
+    } catch (...) {
+        return {};
+    }
+#else
+    struct stat info{};
+    if (::stat(path, &info) != 0 || !S_ISREG(info.st_mode)) {
+        return {};
+    }
+    const auto ns = [](timespec t) { return static_cast<std::uint64_t>(t.tv_sec) * 1000000000ull + t.tv_nsec; };
+#  if defined(__APPLE__)
+    const auto modified = info.st_mtimespec, changed = info.st_ctimespec;
+#  else
+    const auto modified = info.st_mtim, changed = info.st_ctim;
+#  endif
+    return {static_cast<std::uint64_t>(info.st_dev), static_cast<std::uint64_t>(info.st_ino),
+            static_cast<std::uint64_t>(info.st_size), 0, ns(modified), ns(changed)};
+#endif
+}
+
+core::DecodeResult DecodeViewerFile(const std::string& path, const core::DecodeRequest& request) {
+    // A file modified while decoding must never acquire the newer version
+    // just because its old pixels were presented later from the cache.
+    const auto version = request.cancel.IsCancelled() ? core::SourceFileVersion{} : ReadSourceVersion(path.c_str());
+    auto result = Registry().Decode(path, request);
+    result.image.sourceVersion = version;
+    return result;
+}
+
+static int32_t CopyVersion(const core::SourceFileVersion& v, yaiv_source_version* out) noexcept {
+    if (!out) {
+        return 0;
+    }
+    *out = {v.volume, v.fileId, v.size, v.created, v.written, v.changed};
+    return v.changed != 0;
+}
 
 yaiv_status FromDecodeStatus(core::DecodeStatus s) noexcept {
     switch (s) {
@@ -527,7 +602,7 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
             }
         }
 
-        yaiv::core::DecodeResult result = yaiv::native::Registry().Decode(utf8Path, request);
+        yaiv::core::DecodeResult result = yaiv::native::abi::DecodeViewerFile(utf8Path, request);
         if (result.status != yaiv::core::DecodeStatus::Ok) {
             return FromDecodeStatus(result.status);
         }
@@ -542,6 +617,15 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
     } catch (...) {
         return YAIV_E_FAILED;
     }
+}
+
+int32_t YAIV_CALL yaiv_image_get_source_version(const yaiv_image* image, yaiv_source_version* out) {
+    return yaiv::native::abi::CopyVersion(image && image->image ? image->image->sourceVersion
+                                                               : yaiv::core::SourceFileVersion{}, out);
+}
+
+int32_t YAIV_CALL yaiv_get_file_version(const char* path, yaiv_source_version* out) {
+    return yaiv::native::abi::CopyVersion(yaiv::native::abi::ReadSourceVersion(path), out);
 }
 
 yaiv_status YAIV_CALL yaiv_image_get_info(const yaiv_image* image, yaiv_image_info* outInfo) {
@@ -628,6 +712,7 @@ yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_
         copy.flags = src.flags & ~static_cast<std::uint32_t>(yaiv::core::kImageFlagHdr);
         copy.exifOrientation = src.exifOrientation;
         copy.formatName = src.formatName;
+        copy.sourceVersion = src.sourceVersion;
         *outImage = new yaiv_image{std::make_shared<const yaiv::core::DecodedImage>(std::move(copy))};
         return YAIV_OK;
     } catch (const std::bad_alloc&) {

@@ -2,19 +2,16 @@
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml.Controls;
 using Yaiv.App.Controls;
+using Yaiv.App.Interop;
 
 namespace Yaiv.App;
 
 public sealed partial class MainWindow
 {
-    private readonly record struct ViewedFile(string Path, long Length, DateTime Modified, DateTime Created)
+    private readonly record struct ViewedFile(string Path, NativeFileVersion Version)
     {
-        internal static ViewedFile Read(string path)
-        {
-            // FileInfo caches the metadata fetched for the status bar. No second open during playback.
-            var file = new FileInfo(path);
-            return new(path, file.Length, file.LastWriteTimeUtc, file.CreationTimeUtc);
-        }
+        public bool Matches(string path) => path == Path &&
+            NativeMethods.GetFileVersion(path, out var current) != 0 && Version == current;
     }
 
     private ViewedFile? _displayedFile;
@@ -29,20 +26,13 @@ public sealed partial class MainWindow
     {
         if (!_viewerMode || !Viewer.HasPresentedImage || _playing || _editing || _editorStarting || _closing ||
             sequence != _sequence || sequence != _shownSequence || _currentIndex != _shownIndex ||
-            path != _currentPath || _displayedFile is not { } displayed || displayed.Path != path)
+            path != _currentPath)
         {
             return false;
         }
-        try
+        if (_displayedFile is { } displayed && displayed.Matches(path))
         {
-            if (displayed == ViewedFile.Read(path))
-            {
-                return true;
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-            // A missing file or disconnected drive must never turn into a destructive retry.
+            return true;
         }
         ShowHint("文件已变化或暂时无法读取，请重新打开后再操作");
         return false;

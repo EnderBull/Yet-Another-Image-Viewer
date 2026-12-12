@@ -811,9 +811,10 @@ public sealed partial class MainWindow
         void PickForCurrent(TransferKind kind) => PickForDisplayedFile(kind, currentPath, sequence);
         void DirectForCurrent(TransferKind kind, string folder)
         {
-            if (IsShownFile(currentPath, sequence))
+            if (IsShownFile(currentPath, sequence) && _displayedFile is { } displayed)
             {
-                StartTransfer(kind, new IReadOnlyList<string>[] { new[] { currentPath } }, folder, remember: true);
+                StartTransfer(kind, new IReadOnlyList<string>[] { new[] { currentPath } }, folder, remember: true,
+                              matchesShownFile: displayed.Matches);
             }
         }
 
@@ -889,11 +890,12 @@ public sealed partial class MainWindow
         }
         string? folder = NativeGallery.PickFolder(WindowNative.GetWindowHandle(this),
                                                   kind == TransferKind.Copy ? "复制到文件夹" : "移动到文件夹", initial);
-        if (string.IsNullOrEmpty(folder) || !IsShownFile(path, sequence))
+        if (string.IsNullOrEmpty(folder) || !IsShownFile(path, sequence) || _displayedFile is not { } displayed)
         {
             return;
         }
-        StartTransfer(kind, new IReadOnlyList<string>[] { new[] { path } }, folder, remember: true);
+        StartTransfer(kind, new IReadOnlyList<string>[] { new[] { path } }, folder, remember: true,
+                      matchesShownFile: displayed.Matches);
     }
 
     private void CopyCurrentPathToClipboard()
@@ -1341,7 +1343,8 @@ public sealed partial class MainWindow
         StartTransfer(kind, groups, folder, remember: true);
     }
 
-    private void StartTransfer(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string folder, bool remember)
+    private void StartTransfer(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string folder, bool remember,
+                               Func<string, bool>? matchesShownFile = null)
     {
         if (groups.Count == 0 || _confirmingClose || _closing)
         {
@@ -1365,7 +1368,7 @@ public sealed partial class MainWindow
                 _galleryThumbs.Remove(f);  // stop any decode still reading the file
             }
         }
-        transfers.Start(kind, groups, folder);
+        transfers.Start(kind, groups, folder, matchesShownFile);
     }
 
     private FileTransferManager EnsureTransfers()

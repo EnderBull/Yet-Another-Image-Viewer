@@ -666,12 +666,14 @@ public sealed partial class MainWindow : Window
             ResolutionText.Text = "—";
         }
 
-        try
+        // The version travels with the decoded pixels. Never bind a cached
+        // preview to a newer file, or open a file on the UI thread for size.
+        if (image is not null && NativeMethods.ImageGetSourceVersion(image, out var version) != 0)
         {
-            _displayedFile = ViewedFile.Read(path);
-            FileSizeText.Text = FormatFileSize(_displayedFile.Value.Length);
+            _displayedFile = new ViewedFile(path, version);
+            FileSizeText.Text = FormatFileSize(version.Length);
         }
-        catch
+        else
         {
             _displayedFile = null;
             FileSizeText.Text = "—";
@@ -2977,10 +2979,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         string? path = _currentPath;
-        if (path is null || !IsShownFile(path, _sequence))
+        if (path is null || !Viewer.HasPresentedImage)
         {
             ShowHint("当前没有可编辑的图片");
             return;
+        }
+        if (!IsShownFile(path, _sequence))
+        {
+            return; // Keep the more specific file-change warning.
         }
         if (_shownIsDocumentPreview)
         {
