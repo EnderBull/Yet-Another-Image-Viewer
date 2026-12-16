@@ -147,14 +147,14 @@ internal static partial class RecycleBin
     /// at or after <paramref name="deletedAfterUtc"/> (minus a small clock tolerance). Runs the
     /// Shell work on a dedicated STA thread.
     /// </summary>
-    public static Task<RecycleResult> RestoreAsync(string originalPath, DateTime deletedAfterUtc)
+    public static Task<RecycleResult> RestoreAsync(string originalPath, DateTime deletedAfterUtc, Func<string, bool>? matches = null)
     {
         var completion = new TaskCompletionSource<RecycleResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
         {
             try
             {
-                completion.SetResult(Restore(originalPath, deletedAfterUtc));
+                completion.SetResult(Restore(originalPath, deletedAfterUtc, matches));
             }
             catch (Exception ex)
             {
@@ -170,7 +170,7 @@ internal static partial class RecycleBin
         return completion.Task;
     }
 
-    private static RecycleResult Restore(string originalPath, DateTime deletedAfterUtc)
+    private static RecycleResult Restore(string originalPath, DateTime deletedAfterUtc, Func<string, bool>? matches)
     {
         string fullPath = Path.GetFullPath(originalPath);
         if (File.Exists(fullPath))
@@ -178,7 +178,7 @@ internal static partial class RecycleBin
             return new RecycleResult(RecycleOutcome.AlreadyExists);
         }
         (string? infoFile, string? dataFile) = FindRecord(fullPath, deletedAfterUtc - TimeSpan.FromMinutes(2));
-        if (infoFile is null || dataFile is null || !File.Exists(dataFile))
+        if (infoFile is null || dataFile is null || !File.Exists(dataFile) || matches?.Invoke(dataFile) == false)
         {
             return new RecycleResult(RecycleOutcome.NotFound);
         }

@@ -173,7 +173,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
             }
         };
         ItemsCanvas.DoubleTapped += OnCanvasDoubleTapped;
-        ItemsCanvas.RightTapped += OnCanvasRightTapped;
+        Scroller.RightTapped += OnCanvasRightTapped;
         ItemsCanvas.DragStarting += OnCanvasDragStarting;
         ItemsCanvas.DropCompleted += (_, _) => GalleryDragContext.End();
         // Ctrl + wheel resizes the cards instead of scrolling (handled before the ScrollViewer).
@@ -947,6 +947,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
                 _cards[entry] = card;
                 GalleryEntry e = _snapshot.Entries[entry];
                 card.Bind(e, _thumbs?.TryGet(e.ThumbnailPath), _thumbs?.HasFailed(e.ThumbnailPath) == true);
+                card.SetCut(_cutPaths?.Contains(e.PrimaryPath) == true);
                 card.ApplySize(_tile, CardPad, NameHeight);
                 PositionCard(card, entry);
             }
@@ -1062,6 +1063,15 @@ public sealed partial class ThumbnailGalleryView : UserControl
             return;
         }
         card.SetBitmap(_thumbs?.TryGet(path), _thumbs?.HasFailed(path) == true);
+    }
+
+    private HashSet<string>? _cutPaths;
+
+    internal void ShowCutFiles(HashSet<string>? paths)
+    {
+        _cutPaths = paths;
+        foreach (var (index, card) in _cards)
+            card.SetCut(paths?.Contains(_snapshot.Entries[index].PrimaryPath) == true);
     }
 
     private void RefreshCardStates()
@@ -1296,6 +1306,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
         int index = HitCard(p, out _);
         if (index < 0)
         {
+            ContextMenuRequested?.Invoke(this, new GalleryContextMenuArgs(Scroller, e.GetPosition(Scroller), -1));
+            e.Handled = true;
             return;
         }
         if (!_selected.Contains(index))
@@ -1843,6 +1855,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
             ToolTipService.SetToolTip(Root, null);
             SetBitmap(bitmap, failed);
         }
+
+        public void SetCut(bool cut) => _picture.Opacity = cut ? 0.45 : 1;
 
         public void SetBitmap(WriteableBitmap? bitmap, bool failed)
         {

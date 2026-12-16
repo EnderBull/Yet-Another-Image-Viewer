@@ -275,7 +275,7 @@
         </Grid>
 
         <!-- ============ virtualised grid ============ -->
-        <ScrollViewer x:Name="Scroller"
+        <ScrollViewer x:Name="Scroller" Background="Transparent"
                       Grid.Row="1"
                       HorizontalContentAlignment="Left"
                       VerticalContentAlignment="Top"
@@ -301,7 +301,7 @@
             </Canvas>
         </ScrollViewer>
 
-        <TextBlock x:Name="EmptyText"
+        <TextBlock x:Name="EmptyText" IsHitTestVisible="False"
                    Grid.Row="1"
                    HorizontalAlignment="Center"
                    VerticalAlignment="Center"

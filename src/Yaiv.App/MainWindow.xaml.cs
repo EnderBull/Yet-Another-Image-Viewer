@@ -140,7 +140,6 @@ public sealed partial class MainWindow : Window
     private bool _pointerInFilmstripZone;
     private bool _deleteDialogOpen;
     private bool _restoreInProgress;
-    private DeletedRecord? _lastDeleted;
     private ImageMetadataInfo _shownMetadata = ImageMetadataInfo.Empty;
     private string? _shownMetadataPath;
     private NativeImage? _infoImage;          // retained picture for the histogram (drawer open only)
@@ -152,7 +151,8 @@ public sealed partial class MainWindow : Window
     private bool _shownAnimated;
     private bool _shownMultiSize;
 
-    private sealed record DeletedRecord(string Path, DateTime DeletedUtc, string Directory);
+    private sealed record DeletedRecord(string Path, DateTime DeletedUtc, string Directory,
+        Transfers.FileTransferManager.SourceVersion Version);
 
     // Phase 5: secondary editor (created on first use)
     private EditorOverlay? _editor;
@@ -276,6 +276,7 @@ public sealed partial class MainWindow : Window
                 ReleaseHeldKey();  // a key-up may never arrive while another window has focus
                 _tree?.StopAutoScroll();
             }
+            else ForgetExpiredCut(refresh: true);
         };
 
         Closed += (_, _) =>
@@ -1017,7 +1018,8 @@ public sealed partial class MainWindow : Window
                 list.Dispose();  // a newer open superseded this one
                 return;
             }
-            bool openEmptyGallery = !isFile && status == NativeStatus.Empty && IsWelcomeMode;
+            // An empty folder is also a valid paste destination in the gallery.
+            bool openEmptyGallery = !isFile && status == NativeStatus.Empty && (IsWelcomeMode || _galleryMode);
             if (status != NativeStatus.Ok && !openEmptyGallery)
             {
                 list.Dispose();
@@ -1778,9 +1780,10 @@ public sealed partial class MainWindow : Window
         }
         if (ctrl && e.Key == VirtualKey.Z)
         {
-            if (!repeat && _lastDeleted is not null && !AnyDialogOpen && !_deleteInProgress)
+            if (!repeat && !AnyDialogOpen && !IsTextInputFocused() &&
+                !InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down))
             {
-                UndoDelete();
+                _ = UndoFilesAsync();
                 e.Handled = true;
             }
             return;
@@ -1812,6 +1815,21 @@ public sealed partial class MainWindow : Window
                 return;
             }
             bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (ctrl && !shiftDown && e.Key is VirtualKey.C or VirtualKey.X or VirtualKey.V)
+            {
+                if (!repeat)
+                {
+                    if (e.Key == VirtualKey.V) _ = PasteFilesAsync();
+                    else _ = PublishFilesAsync(e.Key == VirtualKey.X);
+                }
+                e.Handled = true;
+                return;
+            }
+            if (e.Key == VirtualKey.Escape && CancelCut())
+            {
+                e.Handled = true;
+                return;
+            }
             if (_gallery?.HandleKeyDown(e.Key, ctrl, shiftDown) == true)
             {
                 e.Handled = true;
@@ -3902,6 +3920,10 @@ public sealed partial class MainWindow : Window
         _thumbnails?.Remove(path);
 
         nint hwnd = WindowNative.GetWindowHandle(this);
+        Transfers.FileTransferManager.SourceVersion original;
+        try { original = Transfers.FileTransferManager.ReadSource(path); }
+        catch (Exception) { ShowHint("无法核对原文件，已取消删除"); return; }
+        var deleted = new DeletedRecord(path, DateTime.UtcNow, Path.GetDirectoryName(path) ?? string.Empty, original);
         RecycleResult result = RecycleBin.MoveToRecycleBin(path, hwnd);
         if (result.Outcome == RecycleOutcome.Failed)
         {
@@ -3932,7 +3954,7 @@ public sealed partial class MainWindow : Window
 
         if (result.Succeeded)
         {
-            _lastDeleted = new DeletedRecord(path, DateTime.UtcNow, Path.GetDirectoryName(path) ?? string.Empty);
+            RememberFiles(new("删除", [deleted], [], FromViewer: true));
             ShowUndoToast(Path.GetFileName(path));
         }
         if (_list is null)
@@ -4032,47 +4054,6 @@ public sealed partial class MainWindow : Window
         _undoTimer.Stop();
         UndoToast.Opacity = 0;
         UndoToast.IsHitTestVisible = false;
-    }
-
-    private void UndoButton_Click(object sender, RoutedEventArgs e) => UndoDelete();
-
-    /// <summary>Restores the most recently deleted picture from the Recycle Bin and shows it again.</summary>
-    private async void UndoDelete()
-    {
-        DeletedRecord? record = _lastDeleted;
-        if (record is null || _restoreInProgress || _settingsOpen || _deleteDialogOpen)
-        {
-            return;
-        }
-        _restoreInProgress = true;
-        HideUndoToast();
-        ShowHint("正在撤回删除…");
-        try
-        {
-            RecycleResult result = await RecycleBin.RestoreAsync(record.Path, record.DeletedUtc);
-            if (!result.Succeeded)
-            {
-                ShowHint(result.Outcome switch
-                {
-                    RecycleOutcome.NotFound => "回收站中找不到该文件（可能已被清空），无法撤回",
-                    RecycleOutcome.AlreadyExists => "原位置已存在同名文件，未覆盖",
-                    _ => $"撤回失败：{result.Message ?? "未知错误"}",
-                });
-                if (result.Outcome == RecycleOutcome.NotFound)
-                {
-                    _lastDeleted = null;
-                }
-                return;
-            }
-            _lastDeleted = null;
-            _thumbnails?.Remove(record.Path);
-            await ReopenAfterRestoreAsync(record);
-            ShowHint("已撤回删除");
-        }
-        finally
-        {
-            _restoreInProgress = false;
-        }
     }
 
     private async Task ReopenAfterRestoreAsync(DeletedRecord record)

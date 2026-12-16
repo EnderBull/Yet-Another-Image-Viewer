@@ -39,6 +39,11 @@ internal sealed record ConflictAnswer(ConflictChoice Choice, bool ApplyToAll);
 
 internal enum TransferOutcome { Pending, Done, Skipped, SourceRetained }
 
+// Captured from the open source (same-volume rename) or verified temporary copy,
+// never from a later scan of a destination path that may have been reused.
+internal sealed record TransferReceipt(string Source, string Target, FileTransferManager.SourceVersion Written,
+    FileTransferManager.FileSnapshot? OriginalFolder);
+
 internal sealed class TransferItem(string source, string? target = null)
 {
     public string Source { get; } = source;
@@ -89,6 +94,8 @@ internal sealed class TransferTask : INotifyPropertyChanged
     internal Task Worker { get; set; } = Task.CompletedTask;
     internal FileTransferManager.FileSnapshot? OriginalDestination { get; set; }
 
+    internal List<TransferReceipt> Receipts { get; } = new();
+    internal uint? CutSequence { get; set; }
     internal ConflictAnswer? StickyAnswer { get; set; }
 
     public string Title => string.Create(CultureInfo.CurrentCulture,
@@ -717,6 +724,7 @@ internal sealed partial class FileTransferManager : IDisposable
         VerifyDestination(task);
         bool move = task.Kind == TransferKind.Move;
         bool overwrite = overwriteTarget.HasValue;
+        FileSnapshot? originalFolder = move ? ReadDestination(Path.GetDirectoryName(source)!) : null;
         if ((move || overwrite) && PathsAreSameFile(source, target))
         {
             return false;
@@ -757,6 +765,7 @@ internal sealed partial class FileTransferManager : IDisposable
             if (TryRename(sourceHandle, target, overwrite))
             {
                 meter.Bytes += snapshot.Length;
+                if (!overwrite) task.Receipts.Add(new(source, target, original, originalFolder));
                 return true;
             }
         }
@@ -806,10 +815,7 @@ internal sealed partial class FileTransferManager : IDisposable
                 meter.Bytes -= copied;
                 return false;
             }
-            if (move)
-            {
-                destination = TryReadPath(part) ?? throw new IOException("无法核对写入的目标副本。");
-            }
+            destination = TryReadPath(part) ?? throw new IOException("无法核对写入的目标副本。");
             VerifyOverwriteTarget(target, overwriteTarget);
             if (!MoveFileEx(Win32Path(part), Win32Path(target), moveFlags))
             {
@@ -849,10 +855,34 @@ internal sealed partial class FileTransferManager : IDisposable
                 throw new SourceRetainedException(ex);
             }
         }
+        if (!overwrite && !(move && sourceEntry.Attributes.HasFlag(FileAttributes.ReparsePoint)))
+            task.Receipts.Add(new(source, target, new SourceVersion(destination, destination), originalFolder));
         return true;
     }
 
-    private static SourceVersion ReadSource(string source)
+    // Undo never asks to overwrite or picks another name. Reuse the exact same
+    // handle checks and cross-volume copy/verify/delete path as an ordinary move.
+    internal void RestoreMove(TransferReceipt receipt)
+    {
+        string folder = Path.GetDirectoryName(receipt.Source)!;
+        var job = new TransferTask(0, TransferKind.Move, folder, 1, Array.Empty<string>())
+        {
+            OriginalDestination = receipt.OriginalFolder,
+        };
+        using var lifetime = job.Cancellation;
+        var item = new TransferItem(receipt.Target) { Original = receipt.Written };
+        if (File.Exists(receipt.Source) || Directory.Exists(receipt.Source) ||
+            !TransferFile(job, item, receipt.Source, null, new Meter(), CancellationToken.None))
+            throw new IOException("原位置已被占用，未覆盖文件。");
+    }
+
+    internal static bool Matches(string path, SourceVersion expected)
+    {
+        var actual = ReadSource(path);
+        return expected.Entry.SameVersion(actual.Entry) && expected.Data.SameVersion(actual.Data);
+    }
+
+    internal static SourceVersion ReadSource(string source)
     {
         FileSnapshot entry = TryReadPath(source, OpenReparsePoint) ?? throw new FileNotFoundException("找不到原文件。");
         FileSnapshot data = entry.Attributes.HasFlag(FileAttributes.ReparsePoint)

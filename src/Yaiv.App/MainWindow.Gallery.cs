@@ -76,7 +76,7 @@ public sealed partial class MainWindow
     private readonly TranslateTransform _dockedTreeSlide = new();
     private int _galleryReloadGeneration;
 
-    private bool AnyDialogOpen => _settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _confirmingClose || _closing;
+    private bool AnyDialogOpen => _restoreInProgress || _settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _confirmingClose || _closing;
     private bool IsWelcomeMode => !_viewerMode && !_galleryMode;
     private bool DockedTreeCollapsed => IsWelcomeMode
         ? _welcomeTreeCollapsed ?? true
@@ -706,19 +706,23 @@ public sealed partial class MainWindow
         {
             return;
         }
-        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
-        if (selected.Count == 0)
+        var menu = new MenuFlyout();
+        if (args.EntryIndex < 0)
         {
+            AddClipboardCommands(menu, selection: false);
+            menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position });
             return;
         }
-        var menu = new MenuFlyout();
-
+        IReadOnlyList<GalleryEntry> selected = _gallery.SelectedEntries;
+        if (selected.Count == 0) return;
         var open = new MenuFlyoutItem { Text = "打开大图", Icon = new FontIcon { Glyph = "\uE8A7" } };
         GalleryEntry clicked = args.EntryIndex >= 0 && args.EntryIndex < _gallery.Snapshot.Entries.Count
             ? _gallery.Snapshot.Entries[args.EntryIndex]
             : selected[0];
         open.Click += (_, _) => OpenFromGallery(clicked);
         menu.Items.Add(open);
+        menu.Items.Add(new MenuFlyoutSeparator());
+        AddClipboardCommands(menu, selection: true);
         menu.Items.Add(new MenuFlyoutSeparator());
         menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy));
         menu.Items.Add(BuildTransferSubMenu(TransferKind.Move));
@@ -1366,9 +1370,9 @@ public sealed partial class MainWindow
     }
 
     private void StartTransfer(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string folder, bool remember,
-                               Func<string, bool>? matchesShownFile = null)
+                               Func<string, bool>? matchesShownFile = null, uint? cutSequence = null)
     {
-        if (groups.Count == 0 || _confirmingClose || _closing)
+        if (groups.Count == 0 || _confirmingClose || _closing || _restoreInProgress)
         {
             return;
         }
@@ -1390,7 +1394,8 @@ public sealed partial class MainWindow
                 _galleryThumbs.Remove(f);  // stop any decode still reading the file
             }
         }
-        transfers.Start(kind, groups, folder, matchesShownFile);
+        var task = transfers.Start(kind, groups, folder, matchesShownFile);
+        if (cutSequence.HasValue) task.CutSequence = _cutInProgress = cutSequence;
     }
 
     private FileTransferManager EnsureTransfers()
@@ -1413,6 +1418,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        RecordTransfer(task);
         string? current = BrowseDirectory is string d ? Path.TrimEndingDirectorySeparator(d) : null;
         bool touchesCurrent = current is not null &&
             (string.Equals(Path.TrimEndingDirectorySeparator(task.Destination), current, StringComparison.OrdinalIgnoreCase) ||
@@ -1447,7 +1453,7 @@ public sealed partial class MainWindow
             var choices = new RadioButtons();
             choices.Items.Add("自动重命名（追加 _1 等序号）");
             choices.Items.Add("跳过");
-            choices.Items.Add("覆盖目标文件");
+            choices.Items.Add("覆盖目标文件（被覆盖的文件无法撤回）");
             choices.SelectedIndex = 0;
             var applyAll = new CheckBox { Content = "对当前任务后续冲突全部应用" };
             var panel = new StackPanel { Spacing = 12, MinWidth = 380 };
@@ -1618,7 +1624,7 @@ public sealed partial class MainWindow
         }
 
         using var operation = TrackFileOperation();
-        _lastDeleted = null;
+        var deleted = new List<DeletedRecord>();
         HideUndoToast();
         foreach (string f in files)
         {
@@ -1631,11 +1637,20 @@ public sealed partial class MainWindow
             int absent = 0;
             foreach (string f in files)
             {
+                FileTransferManager.SourceVersion version;
+                try { version = FileTransferManager.ReadSource(f); }
+                catch (FileNotFoundException) { absent++; continue; }
+                catch (Exception ex) { return (done, absent, (RecycleResult?)new RecycleResult(RecycleOutcome.Failed, ex.Message)); }
+                var record = new DeletedRecord(f, DateTime.UtcNow, Path.GetDirectoryName(f) ?? string.Empty, version);
                 RecycleResult r = RecycleBin.MoveToRecycleBin(f, hwnd);
                 if (r.Outcome == RecycleOutcome.Failed)
                 {
                     Thread.Sleep(150);  // a decoder may have had the file open for a moment
-                    r = RecycleBin.MoveToRecycleBin(f, hwnd);
+                    try
+                    {
+                        if (FileTransferManager.Matches(f, version)) r = RecycleBin.MoveToRecycleBin(f, hwnd);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
                 }
                 if (r.Outcome == RecycleOutcome.NotFound)
                 {
@@ -1644,6 +1659,7 @@ public sealed partial class MainWindow
                 }
                 if (r.Succeeded)
                 {
+                    deleted.Add(record);
                     done++;
                     continue;
                 }
@@ -1651,6 +1667,7 @@ public sealed partial class MainWindow
             }
             return (done, absent, (RecycleResult?)null);
         });
+        if (deleted.Count > 0) RememberFiles(new("删除", deleted.ToArray(), []));
         string summary = $"已移至回收站 {recycled} 个文件" + (missing > 0 ? $"，{missing} 个已不存在" : "");
         if (failure is RecycleResult f2)
         {
@@ -1663,7 +1680,7 @@ public sealed partial class MainWindow
         }
         else
         {
-            ShowHint(summary + (recycled > 0 ? "。如需恢复，请前往回收站" : ""));
+            ShowHint(summary + (recycled > 0 ? "。按 Ctrl+Z 撤回" : ""));
         }
         await ReloadFolderAsync(focusPath: null);
     }
