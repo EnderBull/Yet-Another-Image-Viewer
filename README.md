@@ -26,7 +26,7 @@
   &nbsp;·&nbsp;
   <a href="#图库与编辑">图库与编辑</a>
   &nbsp;·&nbsp;
-  <a href="#支持格式48-个后缀">支持格式</a>
+  <a href="#支持格式75-个后缀">支持格式</a>
   &nbsp;·&nbsp;
   <a href="#常用快捷键">快捷键</a>
   &nbsp;·&nbsp;
@@ -68,18 +68,21 @@
 
 ---
 
-## 支持格式（48 个后缀）
+## 支持格式（75 个后缀）
 
-下表对应当前源码。内置开源解码库和 Windows WIC / Direct2D，直接打开支持的格式。
+下表对应当前源码。已发布的 **1.3.1** 支持其中 48 个后缀。[Phase 18 新增的 27 个后缀](docs/Phase%2018%20阶段规划.md)目前仅在源码构建版可用。
 
 | 类别 | 支持扩展名 |
 | :--- | :--- |
-| **常规与高动态范围图像（16 个后缀）** | `.jpg` `.jpeg` `.jpe` `.jfif` `.png` `.apng` `.webp` `.bmp` `.dib` `.gif` `.tif` `.tiff` `.ico` `.jxr` `.wdp` `.hdp`（含 Ultra HDR / Gainmap JPEG） |
+| **常规与高动态范围图像（18 个后缀）** | `.jpg` `.jpeg` `.jpe` `.jfif` `.jif` `.jfi` `.png` `.apng` `.webp` `.bmp` `.dib` `.gif` `.tif` `.tiff` `.ico` `.jxr` `.wdp` `.hdp`（含 Ultra HDR / Gainmap JPEG） |
 | **OpenEXR 与 Radiance HDR（2 个后缀）** | `.exr` `.hdr` |
 | **JPEG 2000（4 个后缀）** | `.jp2` `.j2k` `.j2c` `.jpc` |
-| **相机 RAW（13 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.rwl`（徕卡） `.raf` `.pef` `.srw` `.3fr` `.iiq` |
-| **矢量与现代编码（6 种）** | `.svg` `.jxl` `.avif` `.heic` `.heif` `.hif` |
-| **天文与设计原稿（7 个后缀）** | `.fit` `.fits` `.fts` `.fz`（含 `.fits.fz`） `.xisf` `.psd` `.psb` |
+| **相机 RAW（24 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.rwl`（徕卡） `.raf` `.pef` `.srw` `.3fr` `.iiq` `.nrw` `.fff` `.gpr` `.crw` `.srf` `.sr2` `.mrw` `.x3f` `.dcr` `.kdc` `.erf` |
+| **矢量与现代编码（7 个后缀）** | `.svg` `.svgz` `.jxl` `.avif` `.heic` `.heif` `.hif` |
+| **天文与设计原稿（10 个后缀）** | `.fit` `.fits` `.fts` `.fz`（含 `.fits.fz`） `.fit.gz` `.fits.gz` `.fts.gz` `.xisf` `.psd` `.psb` |
+| **纹理与通用图像（10 个后缀）** | `.tga` `.targa` `.dds` `.pbm` `.pgm` `.ppm` `.pnm` `.qoi` `.cur` `.pcx` |
+
+压缩 FITS 可从盯帧中打开或直接拖入，支持自动拉伸和九宫格。安装器提供 72 个单后缀的默认应用候选，保留普通 `.gz` 压缩包的打开方式。DDS 显示主画面，立方体和数组取第一面或第一张。Netpbm 支持 P1 至 P6，CUR 支持静态光标。相机 RAW 的预览质量和完整解码能力取决于具体机型和文件变体，GPR 已验证单块 VC-5 编码的样片。
 
 OpenEXR 显示可识别的平面 RGB、RGBA 或灰度主画面。Radiance HDR 支持 RGBE 和 XYZE。XISF 支持单文件中的灰度与 RGB 图像，兼容 zlib、LZ4／LZ4HC 和 Zstandard 压缩。编辑这四种格式时可另存为。
 
@@ -132,7 +135,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ### 首次准备完整编解码依赖
 
-在仓库根目录执行。依赖版本由 `vcpkg.json` 固定，安装目录供 Windows 构建脚本使用。
+在仓库根目录执行。依赖版本由 `vcpkg.json` 固定，安装目录供 Windows 构建脚本使用。请保留仓库的 `vcpkg-configuration.json` 和 `ports/libraw`，以启用 X3F。Windows 构建还使用 DirectXTex、zlib 和 [GoPro 的 VC-5 解码器](https://github.com/gopro/gpr/tree/446c736a38fb14f51343605c0780d347dc602f89)。首次配置会下载并校验固定版本的 GoPro 源码。
 
 ```powershell
 New-Item -ItemType Directory -Path .cache -Force | Out-Null
