@@ -30,9 +30,9 @@ def bind(path):
     return dll
 
 
-def decode(dll, path, width, height, preview=True, flags=0):
+def decode(dll, path, width, height, preview=True, flags=0, index=-1):
     options = Options(size=c.sizeof(Options), format=1, mw=width, mh=height, orient=1,
-                      preview=int(preview), sub=-1, flags=flags)
+                      preview=int(preview), sub=index, flags=flags)
     image = c.c_void_p()
     status = dll.yaiv_decode_file(str(path.resolve()).encode(), c.byref(options), c.byref(image))
     info = Info()
@@ -128,9 +128,70 @@ def check_images(dll, folder):
     print("Pixel, HDR, GZIP and malformed-input checks passed")
 
 
+def check_dds_views(dll, folder):
+    def header(count=1, depth=1, cube=False, fmt=28, mips=1, legacy=False):
+        flags = 0x100f | (0x800000 if depth > 1 else 0) | (0x20000 if mips > 1 else 0)
+        base = [124, flags, 4, 4, 16, depth if depth > 1 else 0, mips] + [0] * 11
+        pf = [32, 4, 0x30315844] + [0] * 5
+        if legacy:
+            pf = [32, 65, 0, 32, 255, 65280, 16711680, 4278190080]
+        caps = [0x1008, 0xfe00 if cube else (0x200000 if depth > 1 else 0), 0, 0, 0]
+        extra = [] if legacy else [fmt, 4 if depth > 1 else 3, 4 if cube else 0, count, 0]
+        values = base + pf + caps + extra
+        return b"DDS " + struct.pack("<" + "I" * len(values), *values)
+
+    def pick(index, fail=False, edge=0):
+        status, handle, info = decode(dll, path, edge, edge, edge > 0, index=index)
+        try:
+            if fail:
+                assert status != 0 and not handle, index
+                return
+            assert status == 0 and handle, (path.name, index, status)
+            return info, c.string_at(dll.yaiv_image_get_pixels(handle), info.bytes)
+        finally:
+            if handle:
+                dll.yaiv_image_release(handle)
+
+    planes = [bytes([10 * i, 0, 255, 255]) * 16 for i in range(12)]
+    for legacy in [False, True]:
+        path = folder / ("legacy.dds" if legacy else "array.dds")
+        n = 6 if legacy else 12
+        path.write_bytes(header(n // 6, cube=True, legacy=legacy) + b"".join(planes[:n]))
+        assert pick(-1)[1][:4] == bytes([255, 0, 0, 255])
+        for i in range(n):
+            info, pixels = pick(i)
+            assert info.frames == n and info.flags & 4096
+            assert pixels == bytes([255, 0, 10 * i, 255]) * 16
+        for k in range(n // 6):
+            info, cross = pick(65536 + k)
+            assert (info.width, info.height) == (16, 12) and cross[:4] == bytes(4)
+            for j, (x, y) in enumerate([(2, 1), (0, 1), (1, 0), (1, 2), (1, 1), (3, 1)]):
+                offset = 4 * (y * info.stride + x * 4)
+                assert cross[offset:offset+4] == bytes([255, 0, 10 * (6 * k + j), 255])
+        pick(n, True)
+        pick(65536 + n // 6, True)
+    path = folder / "layers.dds"
+    path.write_bytes(header(3, mips=2) + b"".join(planes[i] + planes[i+1][:16] for i in range(3)))
+    assert pick(2)[1][:4] == bytes([255, 0, 20, 255])
+    assert pick(2, edge=2)[1][:4] == bytes([255, 0, 30, 255])
+    pick(65536, True)
+    path.write_bytes(header(depth=4) + b"".join(planes[:4]))
+    info, raw = pick(3)
+    assert info.flags & 8192 and info.frames == 4 and raw[:4] == bytes([255, 0, 30, 255])
+    path.write_bytes(header(cube=True, fmt=2) + struct.pack("<4f", 2, 1, 0.25, 1) * 96)
+    info, cross = pick(65536)
+    assert info.flags & 2 and struct.pack("<4e", 2, 1, 0.25, 1) in cross
+    path.write_bytes(header(cube=True, fmt=71) + bytes(48))
+    assert pick(5)[0].width == 4
+    path.write_bytes(header(cube=True) + planes[0])
+    pick(5, True)
+    print("DDS face, cross, cube array, mip, volume and HDR checks passed")
+
+
 if __name__ == "__main__":
     native = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / ".cache/windows-build/Release/bin/Yaiv.Native.dll"
     lib = bind(native)
     check_registry(lib)
     with tempfile.TemporaryDirectory(dir=ROOT / ".cache") as directory:
         check_images(lib, Path(directory))
+        check_dds_views(lib, Path(directory))

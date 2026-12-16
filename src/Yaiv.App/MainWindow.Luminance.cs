@@ -18,10 +18,13 @@ public sealed partial class MainWindow
     private LuminanceRendition _luminanceRendition;
 
     private readonly record struct LuminanceRendition(bool Astronomical, uint Width, uint Height,
-        NativePixelFormat PixelFormat, NativeImageFlags Flags)
+        NativePixelFormat PixelFormat, NativeImageFlags Flags, int TextureIndex = 0)
     {
         public bool Preview => (Flags & (NativeImageFlags.Downscaled | NativeImageFlags.EmbeddedPreview |
             NativeImageFlags.DocumentPreview | NativeImageFlags.Vector)) != 0;
+
+        public bool CoveredBy(LuminanceRendition other) =>
+            this == other || (TextureIndex == other.TextureIndex && Preview && !other.Preview);
 
         public string? Qualifier => Astronomical ? "原亮度" : Preview ? "预览" : null;
     }
@@ -60,22 +63,23 @@ public sealed partial class MainWindow
         }
         var info = image?.Info ?? default;
         var rendition = astronomical ? new LuminanceRendition(true, 0, 0, default, default) :
-            new LuminanceRendition(false, info.Width, info.Height, info.PixelFormat, info.Flags);
+            new LuminanceRendition(false, info.Width, info.Height, info.PixelFormat, info.Flags, _ddsIndex);
         bool samePicture = _luminanceSequence == sequence && _luminanceResult.HasValue &&
             string.Equals(path, _luminancePath, StringComparison.OrdinalIgnoreCase);
-        if (samePicture && (rendition == _luminanceRendition || (rendition.Preview && !_luminanceRendition.Preview)))
+        if (samePicture && rendition.CoveredBy(_luminanceRendition))
         {
             _info?.SetLuminance(_luminanceResult, _luminanceRendition.Qualifier);
             return;
         }
         if (_luminanceWork is not null && _luminanceWorkSequence == sequence &&
-            (rendition == _luminanceWorkRendition || (rendition.Preview && !_luminanceWorkRendition.Preview)))
+            rendition.CoveredBy(_luminanceWorkRendition))
         {
             return;
         }
 
         CancelLuminance();
-        bool keepPreview = samePicture && _luminanceRendition.Preview && !rendition.Preview;
+        bool keepPreview = samePicture && rendition.TextureIndex == _luminanceRendition.TextureIndex &&
+            _luminanceRendition.Preview && !rendition.Preview;
         _info?.SetLuminance(keepPreview ? _luminanceResult : null, keepPreview ? _luminanceRendition.Qualifier : "计算中");
         using var work = new CancellationTokenSource();
         using var nativeCancel = new DecodeCancellation();

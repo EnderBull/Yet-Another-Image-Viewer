@@ -556,6 +556,16 @@
                                 Spacing="4"
                                 Visibility="Collapsed">
 
+                        <DropDownButton x:Name="DdsViewButton" Height="30" Padding="8,0"
+                                        Background="Transparent" BorderThickness="0" CornerRadius="4"
+                                        Visibility="Collapsed" ToolTipService.ToolTip="选择 DDS 纹理面、数组或切片"
+                                        AutomationProperties.Name="选择 DDS 纹理">
+                            <TextBlock x:Name="DdsViewText" Style="{StaticResource CaptionTextBlockStyle}" />
+                            <DropDownButton.Flyout>
+                                <MenuFlyout x:Name="DdsFlyout" Placement="Top" Opening="DdsFlyout_Opening" />
+                            </DropDownButton.Flyout>
+                        </DropDownButton>
+
                         <!-- Multi-size ICO: embedded size picker -->
                         <DropDownButton x:Name="IcoSizeButton"
                                         Height="30"

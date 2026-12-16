@@ -278,6 +278,7 @@ public sealed partial class MainWindow : Window
         {
             ++_openGeneration;
             _openingPreview?.TrySetResult(null);
+            ResetDds(null);
             StopSingleInstanceHost();
             ReleaseHeldKey();
             CancelLuminance();
@@ -1175,6 +1176,7 @@ public sealed partial class MainWindow : Window
         }
         _currentIndex = index;
         _currentPath = path;
+        _ddsPending?.Cancel();
         StopAnimationPlayback();  // the old animation must not draw over the next picture
         if (_cache is null)
         {
@@ -1610,6 +1612,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowFullFrame(NativeImage image)
     {
+        if (_ddsCurrent is not null) return;
         if (_shownIsEmbeddedPreview)
         {
             _shownIsEmbeddedPreview = image.IsEmbeddedPreview;
@@ -1938,6 +1941,7 @@ public sealed partial class MainWindow : Window
         _transitionFrameShown = true;
         _transition?.Release();  // Phase 6: the real picture is on screen, drop the flying copy
         StopAnimationPlayback();
+        ResetDds(image);
         _icoSizes = Array.Empty<NativeSubImage>();
         _astroImageFormat = image is { IsAstronomical: true } ? image.FormatName : null;
         _shownIsEmbeddedPreview = image?.IsEmbeddedPreview ?? false;
@@ -1990,12 +1994,13 @@ public sealed partial class MainWindow : Window
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
         AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
+        DdsViewButton.Visibility = _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
         HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
         FitsButton.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
         UpdateAstroGridButton(fits);
         BackgroundButton.Visibility = alpha ? Visibility.Visible : Visibility.Collapsed;
-        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits ? Visibility.Visible : Visibility.Collapsed;
+        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits || _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
 
         if (fits)
         {
@@ -2048,7 +2053,7 @@ public sealed partial class MainWindow : Window
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
-        bool hasTools = anim || ico || hdr || alpha || fits;
+        bool hasTools = anim || ico || hdr || alpha || fits || _ddsCount > 1;
 
         double formatW = Math.Max(34.0, (FormatText.Text?.Length ?? 3) * 7.2 + 6.0);
         const double resW = 108.0;
@@ -2088,6 +2093,7 @@ public sealed partial class MainWindow : Window
             if (hasTools)
             {
                 if (anim) toolsW += showAnimCounter ? 186.0 : 108.0;
+                if (_ddsCount > 1) toolsW += 132.0;
                 if (ico) toolsW += 98.0;
                 if (hdr) toolsW += 50.0;
                 if (fits) toolsW += (_fitsLinear ? 58.0 : 70.0) + (AstroGridActive ? 105.0 : 58.0);
@@ -3021,7 +3027,12 @@ public sealed partial class MainWindow : Window
             {
                 ShowHint("正在准备编辑…");
             }
-            if (source is not null)
+            if (_ddsCurrent is not null)
+            {
+                source = await GetDdsSourceAsync(path);
+                status = source is null ? NativeStatus.Failed : NativeStatus.Ok;
+            }
+            else if (source is not null)
             {
                 status = NativeStatus.Ok;
             }
@@ -3404,6 +3415,7 @@ public sealed partial class MainWindow : Window
 
     private NativeImage? RetainInfoFrame()
     {
+        if (_ddsCurrent is not null) return _ddsCurrent.Retain();
         NativeImage? image = _infoImageSequence == _shownSequence ? _infoImage?.Retain() : null;
         if (image is null && _cache is not null && _currentIndex >= 0 && _shownIndex == _currentIndex)
         {
@@ -3888,6 +3900,7 @@ public sealed partial class MainWindow : Window
         _infoRenderedSequence = -1;
         _sequence++;
         _viewerMode = false;
+        ResetDds(null);
         Viewer.Clear();
         Viewer.Visibility = Visibility.Collapsed;
         StatusBar.Visibility = Visibility.Collapsed;

@@ -218,6 +218,8 @@ enum {
     /* Phase 6 */
     YAIV_IMAGE_THUMB_CACHE = 1u << 9,    /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
     YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10, /* Photoshop document's saved preview only */
+    YAIV_IMAGE_DDS_CUBE = 1u << 12,       /* frame_count counts faces (+X,-X,+Y,-Y,+Z,-Z) */
+    YAIV_IMAGE_DDS_VOLUME = 1u << 13,     /* frame_count counts base-level slices */
     YAIV_IMAGE_XISF = 1u << 11              /* astronomical XISF: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
 };
 
@@ -240,7 +242,7 @@ typedef struct yaiv_decode_options {
     int32_t prefer_embedded_preview; /* non-zero: Preview tier (RAW: embedded JPEG, milliseconds) */
     int32_t* cancel_flag;         /* optional; set *cancel_flag != 0 to cancel */
     /* ---- v3 (struct_size >= 64) ---- */
-    int32_t sub_image_index;      /* -1 = default (ICO: largest size) */
+    int32_t sub_image_index;      /* -1 = default. DDS: zero-based item/slice, 65536 + cube number for a cross. */
     uint32_t decode_flags;        /* YAIV_DECODE_* */
     float vector_scale;           /* SVG: raster scale vs. intrinsic size, 0 = 1.0 */
     float region_x;               /* SVG: region (intrinsic units) to rasterise; */

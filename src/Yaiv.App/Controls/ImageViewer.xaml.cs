@@ -461,6 +461,27 @@ public sealed partial class ImageViewer : UserControl
         SetPreview(preview);
     }
 
+    internal void SetTextureView(NativeImage image, bool wasCross, bool cross, ref NativeViewport? faceView)
+    {
+        if (cross == wasCross)
+        {
+            ReplaceRendition(image);
+            return;
+        }
+        if (cross) faceView = _viewport;
+        BeginImage(image.Info.SourceWidth, image.Info.SourceHeight);
+        if (!cross && faceView is { } saved)
+        {
+            double width = _viewport.ViewWidth, height = _viewport.ViewHeight;
+            _viewport = saved;
+            NativeMethods.ViewportSetViewSize(ref _viewport, width, height);
+            _targetScale = _viewport.Scale;
+            ApplyView();
+            faceView = null;
+        }
+        SetPreview(image);
+    }
+
     /// <summary>Next composited animation frame (replaces the base layer, keeps the view).</summary>
     internal void SetAnimationFrame(NativeImage frame)
     {

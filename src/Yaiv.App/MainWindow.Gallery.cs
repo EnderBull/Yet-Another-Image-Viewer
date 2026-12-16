@@ -441,6 +441,7 @@ public sealed partial class MainWindow
         _sequence++;
         _shownIndex = -1;
         _viewerMode = false;
+        ResetDds(null);
         Viewer.Clear();
         Viewer.Visibility = Visibility.Collapsed;
         StatusBar.Visibility = Visibility.Collapsed;
@@ -912,6 +913,10 @@ public sealed partial class MainWindow
 
     private async Task<NativeImage?> DecodeCurrentFullForExportAsync(string path)
     {
+        if (_ddsCurrent is not null && path == _currentPath)
+        {
+            return await GetDdsSourceAsync(path);
+        }
         if (_animation is not null)
         {
             return _animation.RenderFrame();

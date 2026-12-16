@@ -74,6 +74,8 @@ internal enum NativeImageFlags : uint
     ThumbCache = 1u << 9,
     DocumentPreview = 1u << 10,
     Xisf = 1u << 11,
+    DdsCube = 1u << 12,
+    DdsVolume = 1u << 13,
 }
 
 [Flags]
