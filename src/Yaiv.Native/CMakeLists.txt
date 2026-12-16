@@ -32,6 +32,11 @@ add_library(Yaiv.Native SHARED
     src/color/icc_transform.cpp
     src/codecs/codec_common.h
     src/codecs/codec_common.cpp
+    src/codecs/gzip_reader.h
+    src/codecs/gzip_reader.cpp
+    src/codecs/extended_decoder.h
+    src/codecs/extended_decoder.cpp
+    src/codecs/texture_decoder.cpp
     src/codecs/jpeg_decoder.h
     src/codecs/jpeg_decoder.cpp
     src/codecs/png_decoder.h
@@ -104,7 +109,28 @@ elseif(TARGET libjpeg-turbo::turbojpeg)
     list(APPEND _yaiv_codecs_enabled "TURBOJPEG")
 endif()
 
+find_package(directxtex CONFIG QUIET)
+if(TARGET Microsoft::DirectXTex)
+    target_link_libraries(Yaiv.Native PRIVATE Microsoft::DirectXTex)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_DIRECTXTEX=1)
+    list(APPEND _yaiv_codecs_enabled DIRECTXTEX)
+endif()
+
+find_package(ZLIB QUIET)
+if(TARGET ZLIB::ZLIB)
+    target_link_libraries(Yaiv.Native PRIVATE ZLIB::ZLIB)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_GZIP=1)
+    list(APPEND _yaiv_codecs_enabled GZIP)
+endif()
+
 find_package(libraw CONFIG QUIET)
+if(MSVC AND TARGET libraw::raw_r)
+    add_subdirectory(gpr)
+    add_dependencies(Yaiv.Native Yaiv.Gpr)
+    target_sources(Yaiv.Native PRIVATE src/raw/gpr.cpp)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_GPR=1)
+    list(APPEND _yaiv_codecs_enabled GPR)
+endif()
 if(TARGET libraw::raw_r)
     target_link_libraries(Yaiv.Native PRIVATE libraw::raw_r)
     target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBRAW=1 LIBRAW_NODLL)
@@ -343,10 +369,13 @@ else()
 endif()
 
 if(YAIV_REQUIRE_RELEASE_CODECS)
-    set(_yaiv_missing TURBOJPEG LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL OPENEXR OPENJPEG XISF)
+    set(_yaiv_missing GPR DIRECTXTEX GZIP TURBOJPEG LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL OPENEXR OPENJPEG XISF)
     foreach(_yaiv_codec IN LISTS _yaiv_codecs_enabled)
         list(REMOVE_ITEM _yaiv_missing "${_yaiv_codec}")
     endforeach()
+    if(NOT EXISTS "${libraw_DIR}/x3f-enabled")
+        list(APPEND _yaiv_missing "LibRaw X3F (reinstall the manifest with the project overlay)")
+    endif()
     if(NOT TARGET WebP::libwebpmux)
         list(APPEND _yaiv_missing "WebP mux")
     endif()

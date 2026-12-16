@@ -260,7 +260,7 @@ bool PrefetchEngine::IsAstroLocked(std::int64_t index) const {
         return false;
     }
     const auto ext = ExtractExtension(paths_[static_cast<std::size_t>(index)]);
-    return ext == "fit" || ext == "fits" || ext == "fts" || ext == "fz" || ext == "xisf";
+    return IsGzipFits(ext) || ext == "fit" || ext == "fits" || ext == "fts" || ext == "fz" || ext == "xisf";
 }
 
 FrameKey PrefetchEngine::KeyLocked(std::int64_t index, QualityTier tier) const {

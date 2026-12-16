@@ -113,7 +113,7 @@ public:
         } else if (const auto magic = TiffMagic(header.data())) {
             ParseTiffRoot(header.data());
             if (dng_) {
-                scan_.format = "DNG";
+                scan_.format = hint == "GPR" ? "GPR" : "DNG";
             } else if (!hint.empty()) {
                 scan_.format = hint;
             } else if (*magic == 0x55) {

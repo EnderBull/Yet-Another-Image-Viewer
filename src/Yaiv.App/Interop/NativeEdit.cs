@@ -265,7 +265,7 @@ internal static unsafe class NativeEdit
         string ext = Path.GetExtension(path).ToLowerInvariant();
         return ext switch
         {
-            ".jpg" or ".jpeg" or ".jpe" or ".jfif" => ExportFormat.Jpeg,
+            ".jpg" or ".jpeg" or ".jpe" or ".jfif" or ".jif" or ".jfi" => ExportFormat.Jpeg,
             ".png" => ExportFormat.Png,
             ".webp" => ExportFormat.Webp,
             ".tif" or ".tiff" => ExportFormat.Tiff,

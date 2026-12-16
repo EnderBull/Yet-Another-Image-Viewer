@@ -930,7 +930,7 @@ std::optional<JxlHeaderInfo> ParseJxlCodestreamHeader(const std::uint8_t* data, 
 
 bool IsRawExtension(std::string_view ext) noexcept {
     static constexpr std::string_view kRaw[] = {"3fr", "ari", "arw", "bay", "cap", "cr2", "cr3", "crw", "dcr",
-                                                "dcs", "dng", "drf", "eip", "erf", "fff", "iiq", "k25", "kdc",
+                                                "dcs", "dng", "drf", "eip", "erf", "fff", "gpr", "iiq", "k25", "kdc",
                                                 "mdc", "mef", "mos", "mrw", "nef", "nrw", "orf", "pef", "ptx",
                                                 "raf", "raw", "rw2", "rwl", "rwz", "sr2", "srf", "srw", "x3f"};
     return std::find(std::begin(kRaw), std::end(kRaw), ext) != std::end(kRaw);
@@ -1003,10 +1003,7 @@ ImageMetadata ReadImageMetadataFile(std::string_view utf8Path) {
     if (!source.IsOpen()) {
         return {};
     }
-    std::string_view name = FileNamePart(utf8Path);
-    const auto dot = name.rfind('.');
-    const std::string_view ext = dot == std::string_view::npos ? std::string_view{} : name.substr(dot + 1);
-    return ReadImageMetadata(source, ext);
+    return ReadImageMetadata(source, ExtractExtension(utf8Path));
 }
 
 std::vector<std::pair<std::string, std::string>> MetadataEntries(const ImageMetadata& md) {

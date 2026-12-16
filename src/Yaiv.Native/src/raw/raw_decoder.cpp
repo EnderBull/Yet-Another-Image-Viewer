@@ -9,6 +9,9 @@
 
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
+#if defined(YAIV_HAVE_GPR)
+#include "gpr.h"
+#endif
 #include "wic/wic_decoder.h"
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/frame_buffer.h"
@@ -130,7 +133,10 @@ struct ProcessedImage {
 
 DecodeResult DecodeLibRawPreview(std::string_view utf8Path, const core::DecodeRequest& request) {
     const std::string format = Upper(core::ExtractExtension(utf8Path));
-    if (format != "3FR" && format != "IIQ") {
+    // Try LibRaw's vendor thumbnail before the heavier half-size demosaic.
+    if (format != "3FR" && format != "IIQ" && format != "NRW" && format != "FFF" &&
+        format != "CRW" && format != "SRF" && format != "SR2" &&
+        format != "MRW" && format != "X3F" && format != "DCR" && format != "KDC" && format != "ERF") {
         return Make(DecodeStatus::Unsupported, {});
     }
     if (request.cancel.IsCancelled()) {
@@ -220,6 +226,12 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         return Make(DecodeStatus::Cancelled, "cancelled");
     }
 
+#if defined(YAIV_HAVE_GPR)
+    if (core::ExtractExtension(utf8Path) == "gpr") {
+        auto decoded = DecodeGpr(file.bytes, request);
+        if (decoded.status != DecodeStatus::Ok || halfSize) return decoded;
+    }
+#endif
     // Decode a tiny (~256 px) copy of the embedded camera preview straight from
     // `file.bytes` (zero extra disk I/O) as the tonal reference for Stage-2 RAW.
     core::FrameBuffer refPreview;

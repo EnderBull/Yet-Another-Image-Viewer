@@ -989,9 +989,13 @@ internal sealed partial class FileTransferManager : IDisposable
         for (int n = 1; n < 100000; n++)
         {
             string[] candidate = targets.Select(t =>
-                Path.Combine(Path.GetDirectoryName(t) ?? string.Empty,
-                             string.Create(CultureInfo.InvariantCulture,
-                                           $"{Path.GetFileNameWithoutExtension(t)}_{n}{Path.GetExtension(t)}"))).ToArray();
+            {
+                int cut = t.Length - Path.GetExtension(t).Length;
+                if (t.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) &&
+                    Path.GetExtension(t[..cut]).ToLowerInvariant() is ".fit" or ".fits" or ".fts")
+                    cut -= Path.GetExtension(t[..cut]).Length;
+                return t.Insert(cut, "_" + n.ToString(CultureInfo.InvariantCulture));
+            }).ToArray();
             if (!candidate.Any(c => File.Exists(c) || Directory.Exists(c)))
             {
                 return candidate;

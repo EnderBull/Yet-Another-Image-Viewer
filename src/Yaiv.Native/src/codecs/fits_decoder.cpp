@@ -25,6 +25,7 @@ extern "C" {
 #include <vector>
 
 #include "codecs/astro_pixels.h"
+#include "codecs/gzip_reader.h"
 #include "codecs/codec_common.h"
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/fits_stretch.h"
@@ -371,6 +372,23 @@ DecodeResult FitsDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
+#if defined(YAIV_HAVE_GZIP)
+    if (core::IsGzipFits(core::ExtractExtension(utf8Path))) {
+        auto data = ReadGzip(utf8Path, 1ull << 30, request.cancel);
+        if (data.status != DecodeStatus::Ok) return Fail(data.status, "cannot decompress FITS");
+        if (core::SniffImageContainer(data.bytes.data(), data.bytes.size()) != core::ImageContainer::Fits)
+            return Fail(DecodeStatus::Corrupt, "GZip payload is not FITS");
+        return DecodeFits(request, [&](auto& planes, auto& keys, auto& options, auto& message) {
+            void* memory = data.bytes.data();
+            std::size_t size = data.bytes.size();
+            FitsHandle handle;
+            int status = 0;
+            if (ffomem(&handle.file, "yaiv.fits", READONLY, &memory, &size, 0, nullptr, &status) != 0 || !handle.file)
+                return DecodeStatus::Corrupt;
+            return ReadFits(handle.file, data.bytes.size(), planes, keys, request, options, message, false);
+        });
+    }
+#endif
     std::ifstream input(core::PathFromUtf8(utf8Path), std::ios::binary | std::ios::ate);
     if (!input) {
         return Fail(DecodeStatus::NotFound, "FITS: cannot open file");

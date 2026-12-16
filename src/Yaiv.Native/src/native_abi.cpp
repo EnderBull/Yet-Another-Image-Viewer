@@ -17,6 +17,10 @@
 #include "yaiv/core/directory_scanner.h"
 #include "yaiv/core/dock_layout.h"
 #include "yaiv/core/histogram.h"
+#include "yaiv/core/extension_filter.h"
+#if defined(YAIV_HAVE_GZIP)
+#include "codecs/gzip_reader.h"
+#endif
 #include "yaiv/core/image_metadata.h"
 #include "yaiv/core/memory_budget.h"
 #include "yaiv/core/natural_sort.h"
@@ -775,9 +779,17 @@ yaiv_status YAIV_CALL yaiv_read_image_metadata(const char* utf8Path, char* buffe
         if (!probe.IsOpen()) {
             return YAIV_E_IO;
         }
-        const std::string_view name = yaiv::core::FileNamePart(utf8Path);
-        const auto dot = name.rfind('.');
-        const std::string_view ext = dot == std::string_view::npos ? std::string_view{} : name.substr(dot + 1);
+        const auto ext = yaiv::core::ExtractExtension(utf8Path);
+#if defined(YAIV_HAVE_GZIP)
+        if (yaiv::core::IsGzipFits(ext)) {
+            // Metadata needs only header cards, never a second full inflation.
+            auto prefix = yaiv::native::codecs::ReadGzip(utf8Path, 1u << 20, {}, true);
+            if (prefix.status != yaiv::core::DecodeStatus::Ok) return YAIV_E_IO;
+            yaiv::core::MemoryByteSource header(std::as_bytes(std::span(prefix.bytes)));
+            auto md = yaiv::core::ReadImageMetadata(header, "fits");
+            return CopyString(yaiv::core::SerializeMetadata(md), buffer, bufferSize, requiredSize);
+        }
+#endif
         const yaiv::core::ImageMetadata metadata = yaiv::core::ReadImageMetadata(probe, ext);
         return CopyString(yaiv::core::SerializeMetadata(metadata), buffer, bufferSize, requiredSize);
     } catch (const std::bad_alloc&) {
@@ -821,7 +833,7 @@ yaiv_status YAIV_CALL yaiv_measure_luminance(const yaiv_image* image, const char
         yaiv::core::LuminanceStats stats;
         if (astroPath) {
             const auto ext = yaiv::core::ExtractExtension(astroPath);
-            if (ext != "fit" && ext != "fits" && ext != "fts" && ext != "fz" && ext != "xisf") {
+            if (!yaiv::core::IsGzipFits(ext) && ext != "fit" && ext != "fits" && ext != "fts" && ext != "fz" && ext != "xisf") {
                 return YAIV_E_UNSUPPORTED;
             }
             yaiv::core::ScopedDecodeThreadLimit limit(1);

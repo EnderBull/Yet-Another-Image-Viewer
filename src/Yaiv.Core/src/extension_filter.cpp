@@ -12,9 +12,27 @@ std::string_view FileNamePart(std::string_view utf8Path) noexcept {
     return sep == std::string_view::npos ? utf8Path : utf8Path.substr(sep + 1);
 }
 
+bool IsGzipFits(std::string_view ext) noexcept {
+    return ext == "fit.gz" || ext == "fits.gz" || ext == "fts.gz";
+}
+
+std::size_t ExtensionDot(std::string_view name) noexcept {
+    const auto dot = name.rfind('.');
+    if (dot == std::string_view::npos || dot < 5 || name.size() - dot != 3) return dot;
+    auto prev = name.rfind('.', dot - 1);
+    if (prev == std::string_view::npos || prev == 0 || dot - prev > 5) return dot;
+    char suffix[7]{};
+    auto ext = name.substr(prev + 1);
+    for (std::size_t i = 0; i < ext.size(); ++i) {
+        const char c = ext[i];
+        suffix[i] = (c >= 'A' && c <= 'Z') ? static_cast<char>(c + 32) : c;
+    }
+    return IsGzipFits({suffix, ext.size()}) ? prev : dot;
+}
+
 std::string ExtractExtension(std::string_view utf8Path) {
     const std::string_view name = FileNamePart(utf8Path);
-    const std::size_t dot = name.find_last_of('.');
+    const std::size_t dot = ExtensionDot(name);
     if (dot == std::string_view::npos || dot == 0 || dot + 1 >= name.size()) {
         return {};
     }
@@ -29,7 +47,7 @@ ExtensionFilter::ExtensionFilter(std::initializer_list<std::string_view> extensi
 
 ExtensionFilter ExtensionFilter::Phase1Defaults() {
     return ExtensionFilter{
-        "jpg", "jpeg", "jpe", "jfif",  // JPEG
+        "jpg", "jpeg", "jpe", "jfif", "jif", "jfi",  // JPEG
         "png", "apng",                 // PNG and animated PNG
         "webp",                        // WebP (Windows WebP codec)
         "bmp", "dib",                  // BMP
@@ -55,11 +73,12 @@ ExtensionFilter ExtensionFilter::RawDefaults() {
         "srw",  // Samsung
         "3fr",  // Hasselblad
         "iiq",  // Phase One
+        "nrw", "fff", "gpr", "crw", "srf", "sr2", "mrw", "x3f", "dcr", "kdc", "erf",
     };
 }
 
 ExtensionFilter ExtensionFilter::VectorDefaults() {
-    return ExtensionFilter{"svg"};
+    return ExtensionFilter{"svg", "svgz"};
 }
 
 ExtensionFilter ExtensionFilter::ModernDefaults() {
@@ -71,7 +90,7 @@ ExtensionFilter ExtensionFilter::ModernDefaults() {
 }
 
 ExtensionFilter ExtensionFilter::FitsDefaults() {
-    return ExtensionFilter{"fit", "fits", "fts", "fz"};
+    return ExtensionFilter{"fit", "fits", "fts", "fz", "fit.gz", "fits.gz", "fts.gz"};
 }
 
 ExtensionFilter ExtensionFilter::PhotoshopDefaults() {

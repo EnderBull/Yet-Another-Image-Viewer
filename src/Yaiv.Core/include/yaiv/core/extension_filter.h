@@ -9,6 +9,10 @@
 
 namespace yaiv::core {
 
+// Find the dot of the suffix, preserving .fits.gz, .fit.gz and .fts.gz as units.
+std::size_t ExtensionDot(std::string_view fileName) noexcept;
+bool IsGzipFits(std::string_view extension) noexcept;
+
 // Returns the extension of the final path component, lower-cased (ASCII),
 // without the leading dot. "C:/a.b/IMG.JPG" -> "jpg", "README" -> "",
 // ".hidden" -> "" (a leading dot alone is not an extension).

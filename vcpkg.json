@@ -12,6 +12,8 @@
       ]
     },
     "libraw",
+    { "name": "directxtex", "default-features": false },
+    "zlib",
     "libjxl",
     {
       "name": "libavif",

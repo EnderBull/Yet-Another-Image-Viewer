@@ -20,6 +20,8 @@ struct BadgeAlias {
 
 // Several extensions share one badge; everything else is its upper-cased extension.
 constexpr BadgeAlias kAliases[] = {
+    {"jif", "JPG"}, {"jfi", "JPG"}, {"targa", "TGA"},
+    {"fit.gz", "FITS"}, {"fits.gz", "FITS"}, {"fts.gz", "FITS"},
     {"jpg", "JPG"},   {"jpeg", "JPG"}, {"jpe", "JPG"},  {"jfif", "JPG"}, {"tif", "TIFF"}, {"tiff", "TIFF"},
     {"dib", "BMP"},   {"fit", "FITS"}, {"fits", "FITS"}, {"fts", "FITS"}, {"fz", "FITS"}, {"wdp", "JXR"},
     {"hdp", "JXR"},
@@ -125,7 +127,8 @@ bool IsCameraRawPath(std::string_view utf8Path) {
 
 bool IsJpegPath(std::string_view utf8Path) {
     const std::string extension = ExtractExtension(utf8Path);
-    return extension == "jpg" || extension == "jpeg" || extension == "jpe" || extension == "jfif";
+    return extension == "jpg" || extension == "jpeg" || extension == "jpe" || extension == "jfif" ||
+           extension == "jif" || extension == "jfi";
 }
 
 GalleryModel BuildGalleryEntries(const std::vector<GalleryItem>& items, const GalleryOptions& options) {

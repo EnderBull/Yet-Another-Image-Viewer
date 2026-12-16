@@ -26,10 +26,11 @@ bool In(const std::array<std::string_view, N>& set, std::string_view value) {
     return std::find(set.begin(), set.end(), value) != set.end();
 }
 
-constexpr std::array<std::string_view, 10> kOverwritable = {"jpg", "jpeg", "jpe", "jfif", "png",
+constexpr std::array<std::string_view, 12> kOverwritable = {"jpg", "jpeg", "jpe", "jfif", "jif", "jfi", "png",
                                                             "webp", "bmp", "dib", "tif", "tiff"};
 
-constexpr std::array<std::string_view, 25> kProtectedOther = {
+constexpr std::array<std::string_view, 35> kProtectedOther = {
+    "tga", "targa", "dds", "cur", "qoi", "pcx", "pbm", "pgm", "ppm", "pnm",
     "x3f", "psd", "psb", "fits", "fit", "fts", "fz", "svg", "svgz", "ico",
     "gif", "heic", "heif", "hif", "avif", "jxl", "jxr", "wdp",
     "exr", "hdr", "jp2", "j2k", "j2c", "jpc", "xisf"};
@@ -42,7 +43,7 @@ bool IsOverwritableExtension(std::string_view extension) {
 
 bool IsProtectedSourceExtension(std::string_view extension) {
     const std::string e = Normalize(extension);
-    return IsRawExtension(e) || In(kProtectedOther, e) || e == "hdp";
+    return IsGzipFits(e) || IsRawExtension(e) || In(kProtectedOther, e) || e == "hdp";
 }
 
 SourceSavePolicy ClassifySourcePath(std::string_view utf8Path) {
@@ -86,7 +87,7 @@ bool ExportFormatIsLossy(ExportFormat format) noexcept {
 
 std::optional<ExportFormat> ExportFormatForPath(std::string_view utf8Path) {
     const std::string e = ExtractExtension(utf8Path);
-    if (e == "jpg" || e == "jpeg" || e == "jpe" || e == "jfif") return ExportFormat::Jpeg;
+    if (e == "jpg" || e == "jpeg" || e == "jpe" || e == "jfif" || e == "jif" || e == "jfi") return ExportFormat::Jpeg;
     if (e == "png") return ExportFormat::Png;
     if (e == "webp") return ExportFormat::Webp;
     if (e == "tif" || e == "tiff") return ExportFormat::Tiff;
@@ -105,7 +106,7 @@ std::optional<ExportFormat> OverwriteFormatForPath(std::string_view utf8Path) {
 
 std::string SuggestEditedFileName(std::string_view utf8FileName, ExportFormat format) {
     std::string_view name = FileNamePart(utf8FileName);
-    const std::size_t dot = name.find_last_of('.');
+    const std::size_t dot = ExtensionDot(name);
     std::string_view stem = (dot == std::string_view::npos || dot == 0) ? name : name.substr(0, dot);
     std::string out(stem.empty() ? std::string_view("image") : stem);
     out += "_edited.";

@@ -65,6 +65,12 @@
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false" />
+    <None Include="$(_YaivNativeBinDir)Yaiv.Gpr.exe"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Gpr.exe')"
+          Link="Yaiv.Gpr.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(_YaivNativeBinDir)gopro-vc5.txt"
+          Condition="Exists('$(_YaivNativeBinDir)gopro-vc5.txt')"
+          Link="licenses/gopro-vc5.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(_YaivNativeBinDir)Yaiv.Native.pdb"
           Condition="Exists('$(_YaivNativeBinDir)Yaiv.Native.pdb')"
           Link="Yaiv.Native.pdb"

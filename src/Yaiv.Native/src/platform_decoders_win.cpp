@@ -10,6 +10,7 @@
 #include <memory>
 
 #include "codecs/phase11_decoders.h"
+#include "codecs/extended_decoder.h"
 #include "codecs/psd_native_decoder.h"
 #include "platform_decoders.h"
 #include "raw/raw_decoder.h"
@@ -46,6 +47,10 @@ namespace yaiv::native {
 void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
     registry.Register(std::make_shared<wic::WicDecoder>());
     registry.Register(std::make_shared<raw::RawDecoder>());
+    registry.Register(std::make_shared<codecs::ExtendedDecoder>());
+#if defined(YAIV_HAVE_DIRECTXTEX)
+    registry.Register(std::make_shared<codecs::TextureDecoder>());
+#endif
     registry.Register(std::make_shared<svg::SvgDecoder>());
     // Phase 3B ---------------------------------------------------------------
     registry.Register(std::make_shared<codecs::PsdNativeDecoder>());

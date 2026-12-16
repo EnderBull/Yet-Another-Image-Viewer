@@ -26,12 +26,16 @@
 
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
-#dim Formats[33] { \
-  "JPEG|.jpg .jpeg .jpe .jfif", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
+#dim Formats[53] { \
+  "JPEG|.jpg .jpeg .jpe .jfif .jif .jfi", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
   "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
   "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
   "RW2 RAW|.rw2", "RAF RAW|.raf", "PEF RAW|.pef", "SRW RAW|.srw", "3FR RAW|.3fr", "IIQ RAW|.iiq", "RWL RAW|.rwl", \
-  "SVG|.svg", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
+  "NRW RAW|.nrw", "FFF RAW|.fff", "GPR RAW|.gpr", "CRW RAW|.crw", "SRF RAW|.srf", "SR2 RAW|.sr2", \
+  "MRW RAW|.mrw", "X3F RAW|.x3f", "DCR RAW|.dcr", "KDC RAW|.kdc", "ERF RAW|.erf", \
+  "TGA|.tga .targa", "DDS|.dds", "CUR|.cur", "PCX|.pcx", "QOI|.qoi", \
+  "PBM|.pbm", "PGM|.pgm", "PPM|.ppm", "PNM|.pnm", \
+  "SVG|.svg .svgz", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
   "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
 #define FormatName(int Index) Copy(Formats[Index], 1, Pos("|", Formats[Index]) - 1)
 #define FormatKey(int Index) StringChange(FormatName(Index), " ", "")

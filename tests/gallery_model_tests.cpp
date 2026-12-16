@@ -93,6 +93,22 @@ TEST_CASE("gallery: without combining every file is its own card") {
     CHECK_EQ(m.entries[0].totalSize, 20u);
 }
 
+TEST_CASE("gallery: legacy camera originals pair with JPEG aliases and preserve format badges") {
+    GalleryOptions options;
+    options.combineRawJpg = true;
+    for (const char* ext : {"nrw", "fff", "gpr", "crw", "srf", "sr2", "mrw", "x3f", "dcr", "kdc", "erf"}) {
+        const std::string path = std::string("camera.") + ext;
+        CHECK(IsCameraRawPath(path));
+        const auto items = Items({{path.c_str(), 42}, {"camera.JIF", 5}});
+        const GalleryModel model = BuildGalleryEntries(items, options);
+        REQUIRE(model.entries.size() == 1);
+        CHECK(model.entries[0].IsPair());
+    }
+    CHECK(IsJpegPath("camera.JFI"));
+    CHECK_EQ(FormatBadgeFromPath("M31.FITS.GZ"), std::string("FITS"));
+    CHECK_EQ(FormatBadgeFromPath("sample.TARGA"), std::string("TGA"));
+}
+
 TEST_CASE("gallery: RAW+JPG pairs by case-insensitive stem in the same folder") {
     const auto items = Items({{"/s/img_1.jpg", 5},
                               {"/s/IMG_1.ARW", 20},

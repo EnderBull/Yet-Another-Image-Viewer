@@ -15,7 +15,10 @@ public sealed partial class MainWindow
         _shownIndex == _currentIndex;
 
     private static bool IsAstroGridPath(string path) => Path.GetExtension(path).ToLowerInvariant() is
-        ".fit" or ".fits" or ".fts" or ".fz" or ".xisf";
+        ".fit" or ".fits" or ".fts" or ".fz" or ".xisf" ||
+        path.EndsWith(".fit.gz", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".fits.gz", StringComparison.OrdinalIgnoreCase) ||
+        path.EndsWith(".fts.gz", StringComparison.OrdinalIgnoreCase);
 
     private void AstroGridButton_Click(object sender, RoutedEventArgs e)
     {

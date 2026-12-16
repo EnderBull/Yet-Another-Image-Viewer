@@ -292,7 +292,7 @@ DecodeResult DecodeJpegMemory(const std::uint8_t* data, std::size_t size, const 
 }
 
 std::vector<std::string> JpegDecoder::Extensions() const {
-    return {"jpg", "jpeg", "jpe", "jfif"};
+    return {"jpg", "jpeg", "jpe", "jfif", "jif", "jfi"};
 }
 
 DecodeResult JpegDecoder::Decode(std::string_view utf8Path, const core::DecodeRequest& request) {

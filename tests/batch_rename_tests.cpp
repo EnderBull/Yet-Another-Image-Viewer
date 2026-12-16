@@ -50,6 +50,12 @@ std::set<std::string> Listing(const fs::path& dir) {
 
 }  // namespace
 
+TEST_CASE("preserve compressed FITS suffix on rename") {
+    const RenamePlan plan = PlanBatchRename({Item("/d/M31.FiTs.GZ")}, Tpl("Field"), {"/d/M31.FiTs.GZ"});
+    REQUIRE(plan.records.size() == 1);
+    CHECK_EQ(plan.records[0].newName, std::string("Field.FiTs.GZ"));
+}
+
 TEST_CASE("template: parse capsules with parameters, literals and escaped braces") {
     const RenameTemplateParse p =
         ParseRenameTemplate("Trip_{date:YYYYMMDD,modified}_{seq:digits=4,start=10,step=5}{{x}}{res:\xC3\x97}{camera:fallback=Cam}");

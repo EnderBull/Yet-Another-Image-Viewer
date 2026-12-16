@@ -59,6 +59,8 @@ internal static partial class SettingsDialog
             try
             {
                 var formats = await Task.Run(() => NativeMethods.SupportedExtensions()
+                        // Compound FITS suffixes cannot be associated without taking over .gz.
+                        .Where(extension => !extension.TrimStart('.').Contains('.'))
                         .Select(extension => extension.StartsWith('.') ? extension : "." + extension)
                         .Select(extension => (Extension: extension, IsDefault: DefaultFileAssociations.IsYaivDefault(extension)))
                         .ToArray());

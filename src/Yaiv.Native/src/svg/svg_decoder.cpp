@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "yaiv/core/extension_filter.h"
+#include "codecs/gzip_reader.h"
 #include "yaiv/core/image_probe.h"
 #include "yaiv/core/svg_style_inliner.h"
 
@@ -299,7 +300,14 @@ DecodeResult SvgDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
-    std::optional<std::vector<std::uint8_t>> bytes = core::ReadFileBytes(utf8Path, kMaxSvgBytes);
+    std::optional<std::vector<std::uint8_t>> bytes;
+    if (core::ExtractExtension(utf8Path) == "svgz") {
+        auto inflated = codecs::ReadGzip(utf8Path, kMaxSvgBytes, request.cancel);
+        if (inflated.status != DecodeStatus::Ok) return Fail(inflated.status, "cannot decompress SVGZ");
+        bytes = std::move(inflated.bytes);
+    } else {
+        bytes = core::ReadFileBytes(utf8Path, kMaxSvgBytes);
+    }
     if (!bytes) {
         return Fail(DecodeStatus::NotFound, "cannot read file (missing or larger than 256 MiB)");
     }

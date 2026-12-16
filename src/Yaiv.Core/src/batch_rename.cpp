@@ -243,13 +243,13 @@ std::string FormatSequence(const RenameToken& t, std::size_t index) {
 }
 
 std::string_view StemOf(std::string_view name) noexcept {
-    const std::size_t dot = name.find_last_of('.');
+    const std::size_t dot = ExtensionDot(name);
     return (dot == std::string_view::npos || dot == 0) ? name : name.substr(0, dot);
 }
 
 // ".JPG" including the dot, original case; empty when none.
 std::string_view ExtensionWithDot(std::string_view name) noexcept {
-    const std::size_t dot = name.find_last_of('.');
+    const std::size_t dot = ExtensionDot(name);
     return (dot == std::string_view::npos || dot == 0) ? std::string_view{} : name.substr(dot);
 }
 

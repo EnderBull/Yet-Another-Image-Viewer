@@ -2836,8 +2836,10 @@ public sealed partial class MainWindow : Window
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         foreach (string extension in extensions)
         {
-            picker.FileTypeFilter.Add("." + extension);
+            if (!extension.Contains('.')) picker.FileTypeFilter.Add("." + extension);
         }
+        // The picker filters on the last suffix. The decoder still checks the full name.
+        if (extensions.Contains("fits.gz")) picker.FileTypeFilter.Add(".gz");
         StorageFile? file = await picker.PickSingleFileAsync();
         if (file is not null && !string.IsNullOrEmpty(file.Path))
         {

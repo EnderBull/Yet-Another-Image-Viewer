@@ -132,11 +132,16 @@ TEST_CASE("phase 3b: image flag, decode request defaults and extension groups") 
     CHECK(fits.Matches("b.fts"));
     CHECK(fits.Matches("C:/星空/M13.FITS.FZ"));
     CHECK(!fits.Matches("c.fitz"));
+    for (auto name : {"field.fit.gz", "m31.FiTs.GZ", "moon.fts.gz"}) CHECK(fits.Matches(name));
+    for (auto name : {"other.gz", "notfits.gz", "a.tar.gz", "x.fits.gz.txt"}) CHECK(!fits.Matches(name));
+    for (auto ext : {"nrw","fff","gpr","crw","srf","sr2","mrw","x3f","dcr","kdc","erf"})
+        CHECK(ExtensionFilter::RawDefaults().ContainsExtension(ext));
+    CHECK(ExtensionFilter::VectorDefaults().Matches("graph.SVGZ"));
     CHECK(ExtensionFilter::RawDefaults().Matches("C:/相机/Leica.RWL"));
     const ExtensionFilter ps = ExtensionFilter::PhotoshopDefaults();
     CHECK(ps.Matches("Poster.PSD"));
     CHECK(ps.Matches("huge.psb"));
-    CHECK_EQ(modern.Extensions().size() + fits.Extensions().size() + ps.Extensions().size(), static_cast<std::size_t>(11));
+    CHECK_EQ(modern.Extensions().size() + fits.Extensions().size() + ps.Extensions().size(), static_cast<std::size_t>(14));
     // The Phase 1 set is unchanged.
     CHECK(!ExtensionFilter::Phase1Defaults().ContainsExtension("jxl"));
 }
