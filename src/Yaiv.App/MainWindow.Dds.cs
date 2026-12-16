@@ -89,7 +89,14 @@ public sealed partial class MainWindow
                 _ddsIcons[index] = bitmap;
             }
             icon.Source = bitmap;
-            ToolTipService.SetToolTip(item, new Image { Source = bitmap, Width = 128, Height = 128 });
+            ToolTipService.SetPlacement(item, Microsoft.UI.Xaml.Controls.Primitives.PlacementMode.Left);
+            ToolTipService.SetPlacementTarget(item, item);
+            // The native icon and checkmark gutter extends left of the tooltip anchor.
+            ToolTipService.SetToolTip(item, new ToolTip
+            {
+                HorizontalOffset = -44,
+                Content = new Image { Source = bitmap, Width = 128, Height = 128 }
+            });
         }
         catch (Exception ex) when (ex is OutOfMemoryException or System.Runtime.InteropServices.COMException
                                    or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
