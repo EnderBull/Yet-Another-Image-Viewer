@@ -98,6 +98,9 @@
                                    Text="设置" />
                     </StackPanel>
                 </Button>
+                <HyperlinkButton x:Name="ReleaseLink" Visibility="Collapsed"
+                                 Height="26" Padding="6,0" FontSize="12"
+                                 ToolTipService.ToolTip="在 GitHub 查看新版本和下载链接" />
             </StackPanel>
 
             <!-- Dedicated drag region excluding the top-left buttons so clicks/hover stay 100% native -->

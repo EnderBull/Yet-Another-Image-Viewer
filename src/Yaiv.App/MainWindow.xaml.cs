@@ -197,6 +197,7 @@ public sealed partial class MainWindow : Window
         }
         RootGrid.Loaded += (_, _) =>
         {
+            ScheduleUpdateCheck();
             if (IsWelcomeMode)
             {
                 WelcomeOpenImageButton.Focus(FocusState.Programmatic);
@@ -279,6 +280,8 @@ public sealed partial class MainWindow : Window
             ++_openGeneration;
             _openingPreview?.TrySetResult(null);
             ResetDds(null);
+            _updateLifetime?.Cancel();
+            _printJob?.Dispose();
             StopSingleInstanceHost();
             ReleaseHeldKey();
             CancelLuminance();
@@ -1797,6 +1800,12 @@ public sealed partial class MainWindow : Window
         if (ctrl && !repeat && !AnyDialogOpen)
         {
             bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
+            if (e.Key == VirtualKey.P && !shiftDown)
+            {
+                _ = PrintCurrentAsync();
+                e.Handled = true;
+                return;
+            }
             if (e.Key == VirtualKey.S && !shiftDown)
             {
                 _ = SaveCurrentAsAsync();
@@ -2743,6 +2752,42 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== settings (Phase 2 cache, Phase 4 unified)
 
+    private CancellationTokenSource? _updateLifetime;
+
+    private async void ScheduleUpdateCheck()
+    {
+        _updateLifetime?.Cancel();
+        ReleaseLink.Visibility = Visibility.Collapsed;
+        if (!AppConfig.Browse.CheckForUpdates || _closing) return;
+        using var lifetime = new CancellationTokenSource();
+        _updateLifetime = lifetime;
+        try
+        {
+            // Delay networking until after first paint and initial prefetch.
+            await Task.Delay(TimeSpan.FromSeconds(15), lifetime.Token);
+            while (!lifetime.IsCancellationRequested)
+            {
+                var latest = await Task.Run(() => ReleaseUpdates.AutomaticAsync(lifetime.Token), lifetime.Token);
+                if (lifetime.IsCancellationRequested || _closing) return;
+                if (latest?.IsNewerThan(ReleaseUpdates.Local) == true)
+                {
+                    ReleaseLink.Content = $"新版 {latest.Version}";
+                    ReleaseLink.NavigateUri = latest.Page;
+                    ReleaseLink.Visibility = Visibility.Visible;
+                }
+                await Task.Delay(TimeSpan.FromDays(1), lifetime.Token);
+            }
+        }
+        catch (Exception)
+        {
+            // No startup dialog for offline sessions, cancellation or another window checking.
+        }
+        finally
+        {
+            if (_updateLifetime == lifetime) _updateLifetime = null;
+        }
+    }
+
     private void CacheSettingsButton_Click(object sender, RoutedEventArgs e) => _ = ShowSettingsAsync();
 
     private async Task ShowSettingsAsync()
@@ -2772,6 +2817,7 @@ public sealed partial class MainWindow : Window
                 AppConfig.Browse.SingleInstance = windowMode;
                 ShowHint($"设置保存失败：{error}");
             }
+            ScheduleUpdateCheck();
             // Everything applies at once, no restart.
             SyncSingleInstanceHost();
             _cache?.Configure(updated.Cache.ToSnapshot());

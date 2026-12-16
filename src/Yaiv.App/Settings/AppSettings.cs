@@ -301,6 +301,8 @@ internal sealed class BrowseSettings
 
     public bool SingleInstance { get; set; } = false;
 
+    public bool CheckForUpdates { get; set; } = true;
+
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
 
     /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>

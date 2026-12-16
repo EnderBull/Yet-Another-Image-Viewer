@@ -104,6 +104,7 @@ internal static partial class SettingsDialog
         dockToggle.Toggled += (_, _) => dockSlider.IsEnabled = dockToggle.IsOn;
         var cacheSection = new CacheSettingsSection(current.Cache, cache);
         BitmapImage? icon = LoadAppIcon();
+        using var updates = new CancellationTokenSource();
         using var window = new SettingsWindow(owner, theme, icon);
         var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, window.Hwnd);
 
@@ -116,7 +117,7 @@ internal static partial class SettingsDialog
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
             ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
                 CreateCard("内存与预读缓存", cacheSection.Element)]),
-            ("关于", "\uE946", [CreateAboutCard(icon), CreateShortcutsCard()]));
+            ("关于", "\uE946", [CreateAboutCard(icon), CreateUpdateCard(browse, updates.Token), CreateShortcutsCard()]));
 
         bool save;
         try
@@ -127,6 +128,7 @@ internal static partial class SettingsDialog
         }
         finally
         {
+            updates.Cancel();
             cacheSection.Stop();
         }
         if (!save)
@@ -320,6 +322,7 @@ internal static partial class SettingsDialog
             CreateShortcutGroup(keycapStyle, "文件与操作",
                 (["Ctrl+O"], "打开图片"),
                 (["Ctrl+S"], "另存为"),
+                (["Ctrl+P"], "打印当前图片"),
                 (["Ctrl+Shift+C"], "复制当前文件路径"),
                 (["E"], "进入二级编辑面板"),
                 (["Delete"], "删除至回收站，快速按两次可跳过确认"),

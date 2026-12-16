@@ -840,6 +840,14 @@ public sealed partial class MainWindow
         };
         saveAs.Click += (_, _) => _ = SaveCurrentAsAsync();
         menu.Items.Add(saveAs);
+        var print = new MenuFlyoutItem
+        {
+            Text = "打印…",
+            Icon = new FontIcon { Glyph = "\uE749" },
+            KeyboardAcceleratorTextOverride = "Ctrl+P",
+        };
+        print.Click += (_, _) => _ = PrintCurrentAsync();
+        menu.Items.Add(print);
 
         var resize = new MenuFlyoutItem
         {
