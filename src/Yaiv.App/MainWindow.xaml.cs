@@ -224,7 +224,10 @@ public sealed partial class MainWindow : Window
                 _editor?.OnFullResolutionWanted();  // Phase 5: the editor renders its own detail layer
                 return;
             }
-            RequestFullIfNeeded();
+            // Locked navigation can need full resolution on every single preview.
+            // During a burst let key-up and the existing dwell timer request it once.
+            if (!Viewer.ViewLocked || (!_playing && !_arrowHeld && _heldKey == VirtualKey.None))
+                RequestFullIfNeeded();
         };
         Viewer.AstroGridDetailReady += (_, _) => UpdateAstroGridButton(ImageIsAstronomical);
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
@@ -760,10 +763,32 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== zoom bar sync
 
+    private void ViewLockButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (!Viewer.HasImage || AstroGridActive || _editing) return;
+        Viewer.LockView(!Viewer.ViewLocked);
+        UpdateViewLockButton();
+        Viewer.Focus(FocusState.Programmatic);
+    }
+
+    private void UpdateViewLockButton()
+    {
+        bool locked = Viewer.ViewLocked;
+        ViewLockIcon.Glyph = locked ? "\uE72E" : "\uE785";
+        if (locked && Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var accent))
+            ViewLockIcon.Foreground = (Brush)accent;
+        else
+            ViewLockIcon.ClearValue(FontIcon.ForegroundProperty);
+        string text = locked ? "解除缩放和位置锁定" : "锁定切图时的缩放和位置";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ViewLockButton, text);
+        ToolTipService.SetToolTip(ViewLockButton, text);
+    }
+
     private void SyncZoomControls()
     {
         if (!Viewer.HasImage)
         {
+            UpdateViewLockButton();
             ZoomText.Text = "—";
             return;
         }
@@ -1282,7 +1307,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
-                Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
+                Viewer.BeginImage(info.SourceWidth, info.SourceHeight, restoreLock: true);
                 Viewer.SetPreview(image);
             }
             UpdateStatusBarMetadata(path, image, readColorProfile: !playback);
@@ -1585,7 +1610,7 @@ public sealed partial class MainWindow : Window
             }
             NativeImageInfo info = frame.Image!.Info;
             Viewer.SetAstroGrid(_astroGridEnabled && frame.Image.IsAstronomical && Viewer.SupportsAstroGrid, newImage: true);
-            Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
+            Viewer.BeginImage(info.SourceWidth, info.SourceHeight, restoreLock: true);
             Viewer.SetPreview(frame.Image);
             if (frame.Index == -1 && frame.Sequence == _sequence && _viewerMode)
             {
@@ -1812,9 +1837,11 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 return;
             }
-            if (e.Key == VirtualKey.C && shiftDown)
+            if (e.Key == VirtualKey.C && (shiftDown || RootGrid.XamlRoot is not { } root ||
+                FocusManager.GetFocusedElement(root) is not (TextBox or NumberBox)))
             {
-                CopyCurrentPathToClipboard();
+                if (shiftDown) CopyCurrentPathToClipboard();
+                else if (_currentPath is { } path) _ = CopyCurrentImageAsync(path, _sequence);
                 e.Handled = true;
                 return;
             }
@@ -2002,6 +2029,7 @@ public sealed partial class MainWindow : Window
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
+        ViewLockButton.IsEnabled = Viewer.HasImage && !AstroGridActive;
         AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
         DdsViewButton.Visibility = _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
@@ -2109,7 +2137,7 @@ public sealed partial class MainWindow : Window
                 if (alpha) toolsW += 38.0;
                 toolsW += 16.0; // divider + spacing
             }
-            double total = toolsW;
+            double total = toolsW + 38.0; // ViewLockButton
             if (showFitActual) total += 98.0; // Fit + 1:1 + divider
             total += 48.0;                    // ZoomText
             if (showStepZoom) total += 74.0;  // ZoomOut + ZoomIn
@@ -2331,7 +2359,7 @@ public sealed partial class MainWindow : Window
         if (Math.Abs(info.CanvasWidth - Viewer.SourceWidth) > 0.5 || Math.Abs(info.CanvasHeight - Viewer.SourceHeight) > 0.5)
         {
             // First frame smaller than the logical screen: re-fit to the canvas.
-            Viewer.BeginImage(info.CanvasWidth, info.CanvasHeight);
+            Viewer.BeginImage(info.CanvasWidth, info.CanvasHeight, restoreLock: true);
         }
         PresentAnimationFrame();
         _animationLastTicks = _clock.ElapsedTicks;
@@ -2533,7 +2561,7 @@ public sealed partial class MainWindow : Window
                 return;
             }
             NativeImageInfo info = image.Info;
-            Viewer.BeginImage(info.SourceWidth, info.SourceHeight);
+            Viewer.BeginImage(info.SourceWidth, info.SourceHeight, restoreLock: true);
             Viewer.SetPreview(image);
             ResolutionText.Text = $"{info.SourceWidth} × {info.SourceHeight}";
             IcoSizeText.Text = $"{item.Width} × {item.Height}";
@@ -2767,15 +2795,25 @@ public sealed partial class MainWindow : Window
             await Task.Delay(TimeSpan.FromSeconds(15), lifetime.Token);
             while (!lifetime.IsCancellationRequested)
             {
-                var latest = await Task.Run(() => ReleaseUpdates.AutomaticAsync(lifetime.Token), lifetime.Token);
-                if (lifetime.IsCancellationRequested || _closing) return;
-                if (latest?.IsNewerThan(ReleaseUpdates.Local) == true)
+                TimeSpan delay = ReleaseUpdates.RetryDelay;
+                try
                 {
-                    ReleaseLink.Content = $"新版 {latest.Version}";
-                    ReleaseLink.NavigateUri = latest.Page;
-                    ReleaseLink.Visibility = Visibility.Visible;
+                    var result = await Task.Run(() => ReleaseUpdates.AutomaticAsync(lifetime.Token), lifetime.Token);
+                    if (lifetime.IsCancellationRequested || _closing) return;
+                    delay = result.Delay;
+                    if (result.Notification is { } latest)
+                    {
+                        ReleaseLink.Content = $"新版 {latest.Version}";
+                        ReleaseLink.NavigateUri = latest.Page;
+                        ReleaseLink.Visibility = Visibility.Visible;
+                    }
+                    else ReleaseLink.Visibility = Visibility.Collapsed;
                 }
-                await Task.Delay(TimeSpan.FromDays(1), lifetime.Token);
+                catch (Exception) when (!lifetime.IsCancellationRequested)
+                {
+                    // A network failure or another instance holding the gate must not stop future checks.
+                }
+                await Task.Delay(delay, lifetime.Token);
             }
         }
         catch (Exception)
@@ -3124,6 +3162,8 @@ public sealed partial class MainWindow : Window
     private void BeginEditing(string path, NativeImage source, bool animated)
     {
         _editing = true;
+        Viewer.LockView(false);
+        UpdateViewLockButton();
         CancelLuminance();
         Viewer.SetAstroGrid(false);
         SyncAstroGridPrefetch();

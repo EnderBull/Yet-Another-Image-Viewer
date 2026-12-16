@@ -279,11 +279,7 @@ internal static partial class SettingsDialog
         title.FontSize = 18;
         title.FontWeight = FontWeights.SemiBold;
         details.Children.Add(title);
-        Version? version = typeof(SettingsDialog).Assembly.GetName().Version;
-        if (version is not null)
-        {
-            details.Children.Add(WrappedText($"版本 {version.ToString(version.Revision == 0 ? 3 : 4)}"));
-        }
+        details.Children.Add(WrappedText($"版本 {ReleaseUpdates.LocalLabel}"));
         Grid.SetColumn(details, identity.ColumnDefinitions.Count - 1);
         identity.Children.Add(details);
 
@@ -323,6 +319,7 @@ internal static partial class SettingsDialog
                 (["Ctrl+O"], "打开图片"),
                 (["Ctrl+S"], "另存为"),
                 (["Ctrl+P"], "打印当前图片"),
+                (["Ctrl+C"], "复制当前图片"),
                 (["Ctrl+Shift+C"], "复制当前文件路径"),
                 (["E"], "进入二级编辑面板"),
                 (["Delete"], "删除至回收站，快速按两次可跳过确认"),

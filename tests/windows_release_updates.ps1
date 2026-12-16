@@ -46,4 +46,16 @@ foreach ($asset in @(
     } else { "$base/tag/v1.10.0" }
     if ($download.GetValue($release).AbsoluteUri -cne $expected) { throw "Expected $expected" }
 }
-'PASS version comparisons, invalid releases, installer and release page fallback'
+$notify = $type.GetMethod('ShouldNotify', [Reflection.BindingFlags]'NonPublic,Instance')
+$next = Read-ReleaseFixture 'v1.11.0'
+if ($notify.Invoke($release, @('1.10.0')) -or !$notify.Invoke($next, @('1.10.0'))) {
+    throw 'Ignoring one release must not hide the next one'
+}
+$info = $assembly.GetCustomAttributesData() | Where-Object {
+    $_.AttributeType.Name -eq 'AssemblyInformationalVersionAttribute'
+}
+$localNumber = $assembly.GetName().Version.ToString(3)
+$same = Read-ReleaseFixture "v$localNumber"
+$isTest = $info.ConstructorArguments[0].Value.Split('+')[0].Contains('-')
+if ($notify.Invoke($same, @('')) -ne $isTest) { throw 'Stable build after test build' }
+'PASS version comparisons, ignored releases, test to stable upgrade, invalid releases and installer fallback'

@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+using System.Runtime.InteropServices;
+using Windows.ApplicationModel.DataTransfer;
+using Windows.Graphics.Imaging;
+using Windows.Storage.Streams;
+using Yaiv.App.Interop;
+
+namespace Yaiv.App;
+
+public sealed partial class MainWindow
+{
+    private bool _copyingImage;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetClipboardSequenceNumber();
+
+    private async Task CopyCurrentImageAsync(string path, int sequence)
+    {
+        if (AnyDialogOpen || !IsShownFile(path, sequence)) return;
+        if (_copyingImage)
+        {
+            ShowHint("正在复制图片，请稍候");
+            return;
+        }
+
+        _copyingImage = true;
+        try
+        {
+            // Capture the displayed sub-image now. Decode static images independently
+            // of the current preview, zoom, window resolution or docked panels.
+            uint clipboard = GetClipboardSequenceNumber();
+            bool selected = _animation is not null || _shownMultiSize || _ddsCurrent is not null;
+            using var snapshot = _animation is not null ? _animation.RenderFrame()
+                : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain();
+            int face = _ddsIndex;
+            bool linear = ImageIsAstronomical && _fitsLinear;
+            if (Viewer.SourceWidth * (double)Viewer.SourceHeight > MaxCopyPixels)
+            {
+                ShowHint("图片过大，请先缩小后再复制");
+                return;
+            }
+            ShowHint("正在复制图片…");
+            using var stream = await Task.Run(async () =>
+            {
+                NativeImage? decoded = null;
+                if (!selected)
+                {
+                    var flags = NativeDecodeFlags.NoHdrPromotion;
+                    if (linear) flags |= NativeDecodeFlags.FitsLinear;
+                    NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null,
+                                       out decoded, decodeFlags: flags);
+                }
+                using var owned = decoded;
+                var source = selected ? snapshot : decoded;
+                if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels) return null;
+                using var pixels = source.ConvertToBgra8();
+                return pixels is null ? null : await EncodeClipboardPngAsync(pixels);
+            });
+            if (!IsShownFile(path, sequence) || face != _ddsIndex || linear != (ImageIsAstronomical && _fitsLinear)) return;
+            if (stream is null)
+            {
+                ShowHint("无法复制这张图片，请尝试另存为");
+                return;
+            }
+            // A newer copy operation in another application must win.
+            if (GetClipboardSequenceNumber() != clipboard)
+            {
+                ShowHint("剪贴板已更新，已取消本次复制");
+                return;
+            }
+            var package = new DataPackage();
+            var reference = RandomAccessStreamReference.CreateFromStream(stream);
+            package.SetBitmap(reference);
+            package.SetData("PNG", stream.CloneStream());
+            Clipboard.SetContent(package);
+            Clipboard.Flush();
+            ShowHint("已复制图片");
+        }
+        catch (Exception)
+        {
+            if (!_closing && sequence == _sequence) ShowHint("复制图片失败，请稍后重试");
+        }
+        finally { _copyingImage = false; }
+    }
+
+    // Bound working memory for the raw pixels, encoded image and system clipboard.
+    private const ulong MaxCopyPixels = 128UL * 1024 * 1024;
+
+    private static unsafe byte[] CopyRows(NativeImage pixels)
+    {
+        var info = pixels.Info;
+        int stride = checked((int)info.Width * 4);
+        var buffer = GC.AllocateUninitializedArray<byte>(checked(stride * (int)info.Height));
+        byte* source = pixels.Pixels;
+        if (source == null || info.Stride < stride) throw new InvalidDataException();
+        for (int i = 0; i < info.Height; i++)
+            new ReadOnlySpan<byte>(source + (long)i * info.Stride, stride).CopyTo(buffer.AsSpan(i * stride));
+        GC.KeepAlive(pixels);
+        return buffer;
+    }
+
+    private static async Task<InMemoryRandomAccessStream> EncodeClipboardPngAsync(NativeImage pixels)
+    {
+        var stream = new InMemoryRandomAccessStream();
+        try
+        {
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, stream);
+            encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Premultiplied,
+                pixels.Info.Width, pixels.Info.Height, 96, 96, CopyRows(pixels));
+            await encoder.FlushAsync();
+            stream.Seek(0);
+            return stream;
+        }
+        catch
+        {
+            stream.Dispose();
+            throw;
+        }
+    }
+}

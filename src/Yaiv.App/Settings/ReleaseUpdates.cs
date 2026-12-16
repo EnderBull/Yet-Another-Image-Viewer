@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 
@@ -40,6 +41,10 @@ internal sealed record PublishedRelease(Version Version, string Tag, bool HasIns
     }
 
     internal bool IsNewerThan(Version local) => Normalize(Version) > Normalize(local);
+    internal bool IsUpdate => IsNewerThan(ReleaseUpdates.Local) ||
+        (ReleaseUpdates.LocalLabel.Contains('-') && Normalize(Version) == Normalize(ReleaseUpdates.Local));
+
+    internal bool ShouldNotify(string ignored) => IsUpdate && Version.ToString() != ignored;
     private static Version Normalize(Version v) =>
         new(v.Major, v.Minor, Math.Max(0, v.Build), Math.Max(0, v.Revision));
 }
@@ -48,6 +53,8 @@ internal static class ReleaseUpdates
 {
     private const string Endpoint = "https://api.github.com/repos/EnderBull/Yet-Another-Image-Viewer/releases/latest";
     internal static Version Local => typeof(ReleaseUpdates).Assembly.GetName().Version!;
+    internal static string LocalLabel => typeof(ReleaseUpdates).Assembly
+        .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion.Split('+')[0] ?? Local.ToString(3);
     private static readonly HttpClient Client = new(new HttpClientHandler { AllowAutoRedirect = false, UseCookies = false })
     {
         Timeout = TimeSpan.FromSeconds(12),
@@ -65,36 +72,82 @@ internal static class ReleaseUpdates
         return PublishedRelease.Parse(data.RootElement);
     }
 
-    // The user often opens several viewer processes at once. Only the process
-    // holding this file may start an automatic check. Manual checks bypass it.
-    internal static async Task<PublishedRelease?> AutomaticAsync(CancellationToken token)
+    private static string CachePath => Path.Combine(AppSettings.DataDirectory, "latest-release.txt");
+    internal static readonly TimeSpan FirstRetry = TimeSpan.FromMinutes(1);
+    internal static readonly TimeSpan RetryDelay = TimeSpan.FromMinutes(5);
+    internal readonly record struct Check(PublishedRelease? Notification, TimeSpan Delay);
+
+    internal static (PublishedRelease? Release, DateTime Time) LastSuccess()
     {
-        if (!AppSettings.Load().Browse.CheckForUpdates) return null;
-        Directory.CreateDirectory(AppSettings.DataDirectory);
-        string path = Path.Combine(AppSettings.DataDirectory, "latest-release.txt");
-        using var gate = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        var now = DateTime.UtcNow;
-        var age = now - File.GetLastWriteTimeUtc(path);
-        if (gate.Length is > 0 and <= 64 && age >= TimeSpan.Zero && age < TimeSpan.FromHours(24))
+        try
         {
-            var bytes = new byte[(int)gate.Length];
-            gate.ReadExactly(bytes);
-            string tag = Encoding.ASCII.GetString(bytes);
-            if (tag == "-" && age < TimeSpan.FromHours(1)) return null;
-            if (tag != "-")
-            {
-                try { return PublishedRelease.FromTag(tag); }
-                catch (InvalidDataException) { }
-            }
+            using var file = new FileStream(CachePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            if (file.Length is < 1 or > 64) return default;
+            var bytes = new byte[(int)file.Length];
+            file.ReadExactly(bytes);
+            return (PublishedRelease.FromTag(Encoding.ASCII.GetString(bytes)), File.GetLastWriteTimeUtc(CachePath));
         }
-        // Back off after network errors without showing an error during browsing.
-        gate.SetLength(0);
-        gate.WriteByte((byte)'-');
-        gate.Flush();
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            return default;
+        }
+    }
+
+    internal static async Task<PublishedRelease> CheckNowAsync(CancellationToken token)
+    {
         var latest = await FetchAsync(token).ConfigureAwait(false);
-        gate.Position = 0;
-        gate.SetLength(0);
-        gate.Write(Encoding.ASCII.GetBytes(latest.Tag));
+        token.ThrowIfCancellationRequested();
+        try
+        {
+            Directory.CreateDirectory(AppSettings.DataDirectory);
+            File.WriteAllText(CachePath, latest.Tag, Encoding.ASCII);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            // The GitHub result is usable even if the local profile is read-only.
+        }
         return latest;
+    }
+
+    internal static Check Schedule(PublishedRelease latest, DateTime checkedUtc, BrowseSettings settings)
+    {
+        var remaining = checkedUtc.AddDays(1) - DateTime.UtcNow;
+        return new(settings.CheckForUpdates && latest.ShouldNotify(settings.IgnoredRelease) ? latest : null,
+            remaining > TimeSpan.Zero ? remaining : TimeSpan.FromSeconds(1));
+    }
+
+    internal static async Task<Check> AutomaticAsync(CancellationToken token)
+    {
+        var settings = AppSettings.Load().Browse;
+        if (!settings.CheckForUpdates) return new(null, Timeout.InfiniteTimeSpan);
+        Directory.CreateDirectory(AppSettings.DataDirectory);
+        // Coordinate viewer processes without overwriting the last successful result on failure.
+        string path = Path.Combine(AppSettings.DataDirectory, "update-attempt.lock");
+        using var gate = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        var (cached, time) = LastSuccess();
+        var now = DateTime.UtcNow;
+        if (cached is not null && now >= time && now - time < TimeSpan.FromDays(1))
+            return Schedule(cached, time, settings);
+
+        var age = now - File.GetLastWriteTimeUtc(path);
+        bool first = gate.Length == 0 || age < TimeSpan.Zero || age >= TimeSpan.FromHours(1);
+        var wait = gate.ReadByte() == 1 ? FirstRetry : RetryDelay;
+        if (!first && age < wait)
+            return new(null, wait - age);
+
+        gate.Position = 0;
+        gate.WriteByte(first ? (byte)1 : (byte)2);
+        gate.Flush();
+        PublishedRelease latest;
+        try
+        {
+            latest = await CheckNowAsync(token).ConfigureAwait(false);
+        }
+        catch (Exception) when (!token.IsCancellationRequested)
+        {
+            return new(null, first ? FirstRetry : RetryDelay);
+        }
+        gate.SetLength(0);
+        return Schedule(latest, DateTime.UtcNow, AppSettings.Load().Browse);
     }
 }

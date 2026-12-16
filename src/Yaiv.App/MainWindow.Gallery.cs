@@ -874,6 +874,15 @@ public sealed partial class MainWindow
         menu.Items.Add(delete);
         menu.Items.Add(new MenuFlyoutSeparator());
 
+        var copyImage = new MenuFlyoutItem
+        {
+            Text = "复制图片",
+            Icon = new FontIcon { Glyph = "\uE8C8" },
+            KeyboardAcceleratorTextOverride = "Ctrl+C",
+        };
+        copyImage.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence);
+        menu.Items.Add(copyImage);
+
         var copyPath = new MenuFlyoutItem
         {
             Text = "复制路径",

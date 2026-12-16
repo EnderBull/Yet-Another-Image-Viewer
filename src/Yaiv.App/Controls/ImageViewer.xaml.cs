@@ -221,7 +221,7 @@ public sealed partial class ImageViewer : UserControl
         }
         if (_hasImage && !newImage)
         {
-            ApplyView();
+            ApplyView(remember: false);
         }
     }
 
@@ -391,8 +391,28 @@ public sealed partial class ImageViewer : UserControl
 
     // ------------------------------------------------------------------ content
 
-    /// <summary>Starts a new image of the given full (display-orientation) size; resets to "fit".</summary>
-    public void BeginImage(double sourceWidth, double sourceHeight)
+    // Store the requested view, not a view clamped to an intervening small photo.
+    private NativeViewport? _lockedView;
+    internal bool ViewLocked => _lockedView.HasValue;
+
+    internal void LockView(bool enabled)
+    {
+        _lockedView = enabled && _hasImage ? (_transitionActive ? _transTargetViewport : _viewport) : null;
+    }
+
+    private void RestoreView(NativeViewport previous, double scale)
+    {
+        if (previous.Scale <= 0 || previous.ImageWidth <= 0 || previous.ImageHeight <= 0) return;
+        double centerX = (previous.ViewWidth / 2 - previous.OffsetX) / (previous.Scale * previous.ImageWidth);
+        double centerY = (previous.ViewHeight / 2 - previous.OffsetY) / (previous.Scale * previous.ImageHeight);
+        double x = _viewport.ViewWidth / 2, y = _viewport.ViewHeight / 2;
+        NativeMethods.ViewportZoomTo(ref _viewport, scale, x, y);
+        NativeMethods.ViewportPan(ref _viewport,
+            x - centerX * _viewport.ImageWidth * _viewport.Scale - _viewport.OffsetX,
+            y - centerY * _viewport.ImageHeight * _viewport.Scale - _viewport.OffsetY);
+    }
+
+    public void BeginImage(double sourceWidth, double sourceHeight, bool restoreLock = false)
     {
         StopAnimation();
         ResetImageContent();
@@ -408,6 +428,10 @@ public sealed partial class ImageViewer : UserControl
 
         double r = RasterScale;
         NativeMethods.ViewportInit(ref _viewport, sourceWidth, sourceHeight, Host.ActualWidth * r, Host.ActualHeight * r);
+        if (restoreLock && _lockedView is { } locked)
+        {
+            RestoreView(locked, locked.Scale);
+        }
         if (_astroGrid)
         {
             _beforeAstroGrid = _viewport;
@@ -416,7 +440,7 @@ public sealed partial class ImageViewer : UserControl
 
         PictureImage.Width = sourceWidth;
         PictureImage.Height = sourceHeight;
-        ApplyView();
+        ApplyView(remember: false);
     }
 
     /// <summary>Screen-sized preview (base layer). Copies / uploads immediately; the caller keeps ownership.</summary>
@@ -543,19 +567,16 @@ public sealed partial class ImageViewer : UserControl
         _sourceWidth = PictureImage.Width = width;
         _sourceHeight = PictureImage.Height = height;
         NativeMethods.ViewportInit(ref _viewport, width, height, previous.ViewWidth, previous.ViewHeight);
-        if ((_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit) &&
-            previous.Scale > 0 && previous.ImageWidth > 0 && previous.ImageHeight > 0)
+        if (_lockedView is { } locked)
         {
-            double x = previous.ViewWidth / 2, y = previous.ViewHeight / 2;
-            double centerX = (x - previous.OffsetX) / (previous.Scale * previous.ImageWidth);
-            double centerY = (y - previous.OffsetY) / (previous.Scale * previous.ImageHeight);
-            NativeMethods.ViewportZoomTo(ref _viewport, _rawActualSizeRequested ? 1.0 : previous.Scale, x, y);
-            NativeMethods.ViewportPan(ref _viewport,
-                x - centerX * width * _viewport.Scale - _viewport.OffsetX,
-                y - centerY * height * _viewport.Scale - _viewport.OffsetY);
+            RestoreView(locked, locked.Scale);
+        }
+        else if (_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit)
+        {
+            RestoreView(previous, _rawActualSizeRequested ? 1.0 : previous.Scale);
         }
         _targetScale = _viewport.Scale;
-        ApplyView();
+        ApplyView(remember: false);
     }
 
     /// <summary>Re-rasterised SVG (whole image or a region, intrinsic units) at <paramref name="scale"/>.</summary>
@@ -591,6 +612,7 @@ public sealed partial class ImageViewer : UserControl
 
     public void Clear()
     {
+        _lockedView = null;
         StopAnimation();
         _hasImage = false;
         ResetImageContent();
@@ -948,17 +970,22 @@ public sealed partial class ImageViewer : UserControl
         _transStartOffsetX = _viewport.OffsetX;
         _transStartOffsetY = _viewport.OffsetY;
         _transTargetViewport = target;
+        if (ViewLocked && !_astroGrid) _lockedView = target;
         _targetScale = target.Scale;
         StartAnimation();
     }
 
     // ------------------------------------------------------------------ view
 
-    private void ApplyView()
+    private void ApplyView(bool remember = true)
     {
         if (!_hasImage)
         {
             return;
+        }
+        if (remember && ViewLocked && !_astroGrid)
+        {
+            _lockedView = _transitionActive ? _transTargetViewport : _viewport;
         }
         if (_useFallback)
         {
@@ -1554,7 +1581,7 @@ public sealed partial class ImageViewer : UserControl
         {
             _targetScale = _viewport.Scale;
         }
-        ApplyView();
+        ApplyView(remember: false);
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -1562,7 +1589,7 @@ public sealed partial class ImageViewer : UserControl
         // DPI change (window moved to another monitor): physical view size changes.
         double r = sender.RasterizationScale;
         NativeMethods.ViewportSetViewSize(ref _viewport, Host.ActualWidth * r, Host.ActualHeight * r);
-        ApplyView();
+        ApplyView(remember: false);
         RefreshDisplay();
     }
 
