@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
 
@@ -20,11 +21,23 @@ public sealed partial class MainWindow
     private int _ddsPreviousIndex;
     private DecodeCancellation? _ddsPending;
     private NativeViewport? _ddsFaceView;
+    private readonly Dictionary<int, WriteableBitmap> _ddsIcons = new();
+    private readonly SemaphoreSlim _ddsIconSlot = new(1, 1);
+    private DecodeCancellation? _ddsIconRequest;
+    private int _ddsMenuGeneration;
+
+    private void CancelDdsIcons()
+    {
+        _ddsMenuGeneration++;
+        _ddsIconRequest?.Cancel();
+    }
 
     private void ResetDds(NativeImage? image)
     {
         _ddsPending?.Cancel();
         _ddsPending = null;
+        CancelDdsIcons();
+        _ddsIcons.Clear();
         _ddsCurrent?.Dispose();
         _ddsCurrent = null;
         _ddsPrevious?.Dispose();
@@ -50,8 +63,52 @@ public sealed partial class MainWindow
         return _ddsCount == 6 ? face : $"{cube + 1} · {face}";
     }
 
+    // Use the standard icon column. Decode only the visible cube, never all
+    // array items or volume slices, and give an explicit selection priority.
+    private async void LoadDdsIcon(ToggleMenuFlyoutItem item, string path, int sequence, int index, int generation)
+    {
+        bool Current() => generation == _ddsMenuGeneration && item.IsLoaded && IsShownFile(path, sequence);
+        await _ddsIconSlot.WaitAsync();
+        try
+        {
+            if (!Current() || item.Icon is not ImageIcon icon) return;
+            if (!_ddsIcons.TryGetValue(index, out var bitmap))
+            {
+                using var cancel = new DecodeCancellation();
+                _ddsIconRequest = cancel;
+                using var frame = await Task.Run(() =>
+                {
+                    NativeImage.DecodeEx(path, 128, 128, index, 0, null, cancel, out var decoded,
+                                         thumbnail: true);
+                    return decoded;
+                });
+                if (!Current() || frame is null || cancel.IsCancelled) return;
+                bitmap = BitmapBridge.ToWriteableBitmap(frame, null);
+                if (bitmap is null) return;
+                if (_ddsIcons.Count >= 24) _ddsIcons.Clear();
+                _ddsIcons[index] = bitmap;
+            }
+            icon.Source = bitmap;
+            ToolTipService.SetToolTip(item, new Image { Source = bitmap, Width = 128, Height = 128 });
+        }
+        catch (Exception ex) when (ex is OutOfMemoryException or System.Runtime.InteropServices.COMException
+                                   or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            // An unavailable preview must not prevent selecting the face.
+        }
+        finally
+        {
+            _ddsIconRequest = null;
+            _ddsIconSlot.Release();
+        }
+    }
+
+    private void DdsFlyout_Closed(object sender, object e) => CancelDdsIcons();
+
     private void DdsFlyout_Opening(object sender, object e)
     {
+        CancelDdsIcons();
+        int generation = _ddsMenuGeneration;
         var items = DdsFlyout.Items;
         items.Clear();
         if (_ddsCount < 2 || _currentPath is not { } path) return;
@@ -59,6 +116,15 @@ public sealed partial class MainWindow
         void Add(IList<MenuFlyoutItemBase> menu, int index)
         {
             var item = new ToggleMenuFlyoutItem { Text = DdsLabel(index), IsChecked = _ddsIndex == index };
+            if (_ddsCube && index < DdsCrossBase)
+            {
+                item.Icon = new ImageIcon();
+                item.Loaded += (sender, _) => LoadDdsIcon((ToggleMenuFlyoutItem)sender, path, sequence, index, generation);
+            }
+            else if (_ddsCube)
+            {
+                item.Icon = new SymbolIcon(Symbol.AllApps);
+            }
             item.Click += (_, _) => SelectDds(path, sequence, index);
             menu.Add(item);
         }
@@ -109,6 +175,7 @@ public sealed partial class MainWindow
     private async void SelectDds(string path, int sequence, int index)
     {
         if (!IsShownFile(path, sequence)) return;
+        CancelDdsIcons();
         _ddsPending?.Cancel();
         if (_ddsIndex == index) return;
         using var cancel = new DecodeCancellation();

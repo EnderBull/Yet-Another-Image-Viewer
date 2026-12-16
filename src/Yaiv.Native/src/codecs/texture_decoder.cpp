@@ -31,7 +31,7 @@ using core::DecodeStatus;
 // For standard DX10, BC and 32-bit legacy files read just the requested plane.
 // Let DirectXTex interpret the original pixel format, including BGRA and sRGB.
 // Packed legacy layouts that need conversion stay on its normal loader.
-HRESULT LoadPlane(core::FileByteSource& file, const std::array<std::uint8_t, 148>& header,
+HRESULT LoadPlane(core::IByteSource& file, const std::array<std::uint8_t, 148>& header,
                   const DirectX::TexMetadata& meta, std::size_t item, std::size_t level,
                   DirectX::ScratchImage& source) {
     using namespace DirectX;
@@ -122,11 +122,15 @@ core::DecodeResult CubeCross(TextureDecoder& decoder, std::string_view path, con
 }  // namespace
 
 core::DecodeResult TextureDecoder::Decode(std::string_view path, const core::DecodeRequest& request) {
-    using namespace DirectX;
     const bool dds = core::ExtractExtension(path) == "dds";
     if (dds && request.subImageIndex >= kCrossBase) return CubeCross(*this, path, request);
     core::FileByteSource file(path);
     if (!file.IsOpen()) return Fail(DecodeStatus::NotFound, "cannot read texture");
+    return DecodeTexture(file, dds, request);
+}
+
+core::DecodeResult DecodeTexture(core::IByteSource& file, bool dds, const core::DecodeRequest& request) {
+    using namespace DirectX;
     if (file.Size() > (1ull << 30)) return Fail(DecodeStatus::OutOfMemory, "texture exceeds file limit");
     std::array<std::uint8_t, 148> header{};
     const auto length = std::min<std::size_t>(file.Size(), header.size());
@@ -157,9 +161,18 @@ core::DecodeResult TextureDecoder::Decode(std::string_view path, const core::Dec
                ((meta.width >> (level + 1)) >= request.maxWidth ||
                 (meta.height >> (level + 1)) >= request.maxHeight)) ++level;
     }
+#ifdef YAIV_SHELL_EXTENDED
+    const auto pixels = std::max<std::size_t>(1, meta.width >> level) * std::max<std::size_t>(1, meta.height >> level);
+    if (pixels > (IsSceneTexture(meta.format) || BitsPerColor(meta.format) > 8 ? 8ull : 24ull) * 1024 * 1024)
+        return Fail(DecodeStatus::OutOfMemory, "texture too large for Shell");
+#endif
     hr = dds && (count > 1 || level > 0) ? LoadPlane(file, header, meta, item, level, source) : S_FALSE;
     const bool single = hr != S_FALSE;
     if (!single) {
+#ifdef YAIV_SHELL_EXTENDED
+        if (file.Size() > (128ull << 20) || meta.width * meta.height * count > (24ull << 20))
+            return Fail(DecodeStatus::OutOfMemory, "texture too large for Shell");
+#endif
         std::vector<std::uint8_t> bytes(static_cast<std::size_t>(file.Size()));
         if (!file.Read(0, bytes.data(), bytes.size())) return Fail(DecodeStatus::Corrupt, "short texture");
         hr = dds ? LoadFromDDSMemory(bytes.data(), bytes.size(), DDS_FLAGS_FORCE_RGB, &meta, source)

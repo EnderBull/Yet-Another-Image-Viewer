@@ -18,6 +18,7 @@ struct ThumbnailFormat {
     bool systemFallback = false;
     bool supportsAlpha = false;
     std::string_view hint{};
+    bool (*preferWindows)(core::IByteSource&, unsigned) = nullptr;
 };
 
 // Each Shell DLL supplies the formats it registers.

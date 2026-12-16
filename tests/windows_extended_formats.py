@@ -55,7 +55,8 @@ def check_registry(dll):
     assert len(groups) == int(table.split("]", 1)[0])
     suffixes = []
     for label, entries in groups:
-        icon = ROOT / "installer/format-icons" / (label.replace(" ", "") + ".ico")
+        key = "SVG" if label == "SVGZ" else label.replace(" ", "")
+        icon = ROOT / "installer/format-icons" / (key + ".ico")
         data = icon.read_bytes()
         reserved, kind, n = struct.unpack_from("<HHH", data)
         assert (reserved, kind) == (0, 1) and n >= 1, icon
@@ -65,7 +66,22 @@ def check_registry(dll):
         suffixes.extend(s.lstrip(".") for s in entries.split())
     assert len(suffixes) == len(set(suffixes))
     assert set(suffixes) == {s for s in formats if "." not in s}
-    print(len(formats), "suffixes,", len(suffixes), "associations,", len(groups), "icons")
+    assert 'StringChange(FormatKey(Index), "SVGZ", "SVG")' in installer
+    assert dict(groups)["SVG"] == ".svg" and dict(groups)["SVGZ"] == ".svgz"
+    assert {".jif", ".jfi"} <= set(dict(groups)["JPEG"].split())
+    extra = installer.split("#dim ExtendedTypes[", 1)[1].split("#define ExtendedProgId", 1)[0]
+    providers = re.findall(r'"(\w+)\|([0-9A-F]{2})"', extra)
+    assert len(providers) == len(set(s for _, s in providers)) == int(extra.split("]", 1)[0])
+    source = (ROOT / "src/Yaiv.Native/src/shell/extended_thumbnail_provider.cpp").read_text(encoding="utf-8")
+    classes = dict(re.findall(r'ClassId\(0x(\w+)\).*?"(\w+)"', source))
+    assert len(classes) == len(providers)
+    keys = {name.replace(" ", ""): suffix.split() for name, suffix in groups}
+    optimized = set()
+    for key, suffix in providers:
+        assert "." + classes[suffix.lower()] in keys[key]
+        optimized.update(keys[key])
+    assert optimized == set(".nrw .gpr .sr2 .x3f .dcr .kdc .tga .targa .dds .pcx .qoi .pbm .pgm .ppm .pnm .svgz".split())
+    print(len(formats), "suffixes,", len(suffixes), "associations,", len(groups), "ProgIDs,", len(providers), "new Shell classes")
 
 
 def check_images(dll, folder):

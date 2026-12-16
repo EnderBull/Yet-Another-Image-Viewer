@@ -161,6 +161,18 @@ private:
             stat.cbSize.QuadPart < 4 || stat.cbSize.QuadPart > type_.maxBytes) {
             return WINCODEC_ERR_UNSUPPORTEDOPERATION;
         }
+        // Probe only the header. On an unsupported Windows codec the same
+        // seekable stream remains available to our own decoder.
+        if (type_.preferWindows) {
+            ThumbnailInput probe(*stream_.Get(), stat.cbSize.QuadPart);
+            if (type_.preferWindows(probe, edge)) {
+                const HRESULT native = RenderWithWindows(edge, bitmap, alpha);
+                if (SUCCEEDED(native) && *bitmap) return native;
+                if (*bitmap) DeleteObject(*bitmap);
+                *bitmap = nullptr;
+                *alpha = WTSAT_UNKNOWN;
+            }
+        }
         ThumbnailInput input(*stream_.Get(), stat.cbSize.QuadPart);
         core::DecodeRequest request;
         request.format = core::PixelFormat::Bgra8Premultiplied;

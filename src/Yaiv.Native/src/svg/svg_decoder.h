@@ -14,6 +14,8 @@
 
 namespace yaiv::native::svg {
 
+core::DecodeResult RenderSvg(const std::vector<std::uint8_t>& data, const core::DecodeRequest& request);
+
 class SvgDecoder final : public core::IImageDecoder {
 public:
     std::string_view Name() const noexcept override { return "Direct2D SVG"; }

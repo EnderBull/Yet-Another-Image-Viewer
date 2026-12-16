@@ -24,7 +24,7 @@
 #endif
 
 #if defined(YAIV_HAVE_LIBRAW)
-#include <libraw/libraw.h>
+#include "libraw_preview.h"
 #endif
 
 namespace yaiv::native::raw {
@@ -144,70 +144,10 @@ DecodeResult DecodeLibRawPreview(std::string_view utf8Path, const core::DecodeRe
     }
     auto raw = std::make_unique<LibRaw>();
     const auto path = core::PathFromUtf8(utf8Path);
-    if (raw->open_file(path.c_str()) != LIBRAW_SUCCESS || raw->unpack_thumb() != LIBRAW_SUCCESS) {
-        return Make(DecodeStatus::Unsupported, "LibRaw: no usable embedded thumbnail");
+    if (raw->open_file(path.c_str()) != LIBRAW_SUCCESS) {
+        return Make(DecodeStatus::Unsupported, "LibRaw: cannot open file");
     }
-    if (request.cancel.IsCancelled()) {
-        return Make(DecodeStatus::Cancelled, "cancelled");
-    }
-
-    const auto& thumb = raw->imgdata.thumbnail;
-    if (thumb.thumb == nullptr || thumb.tlength == 0) {
-        return Make(DecodeStatus::Unsupported, "LibRaw: empty thumbnail");
-    }
-    constexpr int orientations[]{1, 2, 4, 3, 5, 8, 6, 7};
-    const int flip = raw->imgdata.sizes.flip;
-    const int orientation = request.applyExifOrientation && flip >= 0 && flip < 8 ? orientations[flip] : 1;
-    const auto* pixels = reinterpret_cast<const std::uint8_t*>(thumb.thumb);
-    DecodeResult result;
-    if (thumb.tformat == LIBRAW_THUMBNAIL_JPEG) {
-#if defined(YAIV_HAVE_TURBOJPEG)
-        core::DecodeRequest jpegRequest = request;
-        jpegRequest.allowHdrPromotion = false;
-        result = codecs::DecodeJpegMemory(pixels, thumb.tlength, jpegRequest, orientation);
-        if (result.status != DecodeStatus::Ok && result.status != DecodeStatus::Cancelled)
-#endif
-        {
-            result = wic::DecodeMemory(pixels, thumb.tlength, request, orientation);
-        }
-    } else if (thumb.tformat == LIBRAW_THUMBNAIL_BITMAP && thumb.twidth != 0 && thumb.theight != 0 &&
-               (thumb.tcolors == 1 || thumb.tcolors == 3)) {
-        const auto stride = static_cast<std::size_t>(thumb.twidth) * static_cast<std::size_t>(thumb.tcolors);
-        if (stride * thumb.theight > thumb.tlength) {
-            return Make(DecodeStatus::Unsupported, "LibRaw: truncated thumbnail");
-        }
-        color::ConvertRequest convert;
-        convert.view.data = pixels;
-        convert.view.width = thumb.twidth;
-        convert.view.height = thumb.theight;
-        convert.view.stride = stride;
-        convert.view.model = thumb.tcolors == 1 ? core::ColorModel::Gray : core::ColorModel::Rgb;
-        convert.cancel = request.cancel;
-        result.status = color::ConvertToImage(result.image, convert);
-        if (result.status == DecodeStatus::Ok &&
-            (codecs::FinishFrame(result.image, orientation, thumb.twidth, thumb.theight, request) != DecodeStatus::Ok ||
-             !codecs::ApplyFormatPolicy(result.image, request))) {
-            return Make(DecodeStatus::OutOfMemory, "LibRaw: thumbnail allocation failed");
-        }
-    } else {
-        return Make(DecodeStatus::Unsupported, "LibRaw: unsupported thumbnail encoding");
-    }
-    if (result.status == DecodeStatus::Ok) {
-        auto& image = result.image;
-        const bool swapped = core::OrientationSwapsAxes(orientation);
-        const std::uint32_t rawWidth = swapped ? raw->imgdata.sizes.height : raw->imgdata.sizes.width;
-        const std::uint32_t rawHeight = swapped ? raw->imgdata.sizes.width : raw->imgdata.sizes.height;
-        if (rawWidth >= image.frame.Width() && rawHeight >= image.frame.Height()) {
-            image.sourceWidth = rawWidth;
-            image.sourceHeight = rawHeight;
-            if (rawWidth > image.frame.Width() || rawHeight > image.frame.Height()) {
-                image.flags |= core::kImageFlagDownscaled;
-            }
-        }
-        image.formatName = format;
-        image.flags |= core::kImageFlagEmbeddedPreview;
-    }
-    return result;
+    return UnpackPreview(*raw, format, request);
 }
 
 // Stage two with LibRaw: camera white balance, un-stretched 16-bit linear

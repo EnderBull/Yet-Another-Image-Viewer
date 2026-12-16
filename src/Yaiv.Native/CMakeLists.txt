@@ -324,6 +324,34 @@ if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2 AND T
     set_target_properties(Yaiv.PhotoshopThumbnail PROPERTIES PREFIX "")
 endif()
 
+if(MSVC AND TARGET Yaiv.Gpr AND TARGET Microsoft::DirectXTex AND TARGET libjpeg-turbo::turbojpeg-static
+   AND TARGET lcms2::lcms2 AND TARGET ZLIB::ZLIB)
+    add_library(Yaiv.ExtendedThumbnail SHARED
+        src/shell/extended_thumbnail_provider.cpp
+        src/shell/stream_thumbnail_provider.cpp
+        src/shell/jpeg_thumbnail_provider.def
+        src/codecs/extended_decoder.cpp
+        src/codecs/texture_decoder.cpp
+        src/codecs/gzip_reader.cpp
+        src/codecs/jpeg_decoder.cpp
+        src/codecs/codec_common.cpp
+        src/color/icc_transform.cpp
+        src/svg/svg_decoder.cpp
+        src/raw/gpr.cpp
+    )
+    add_dependencies(Yaiv.ExtendedThumbnail Yaiv.Gpr)
+    target_include_directories(Yaiv.ExtendedThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(Yaiv.ExtendedThumbnail PRIVATE YAIV_SHELL_EXTENDED=1 YAIV_HAVE_DIRECTXTEX=1
+        YAIV_HAVE_TURBOJPEG=1 YAIV_HAVE_LCMS2=1 YAIV_HAVE_GZIP=1 LIBRAW_NODLL)
+    target_link_libraries(Yaiv.ExtendedThumbnail PRIVATE Yaiv::Core Microsoft::DirectXTex libraw::raw_r
+        libjpeg-turbo::turbojpeg-static lcms2::lcms2 ZLIB::ZLIB d2d1 d3d11 dxguid shlwapi ole32 gdi32 uuid)
+    if(YAIV_LCMS2_FASTFLOAT_LIB)
+        target_link_libraries(Yaiv.ExtendedThumbnail PRIVATE "${YAIV_LCMS2_FASTFLOAT_LIB}")
+        target_compile_definitions(Yaiv.ExtendedThumbnail PRIVATE YAIV_HAVE_LCMS2_FASTFLOAT=1)
+    endif()
+    set_target_properties(Yaiv.ExtendedThumbnail PROPERTIES PREFIX "")
+endif()
+
 option(YAIV_BUILD_PNG_THUMBNAIL "Build the isolated PNG thumbnail provider in development builds" OFF)
 if(MSVC AND CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64" AND TARGET PNG::PNG AND
    (YAIV_REQUIRE_RELEASE_CODECS OR YAIV_BUILD_PNG_THUMBNAIL))
@@ -383,7 +411,7 @@ if(YAIV_REQUIRE_RELEASE_CODECS)
         list(APPEND _yaiv_missing "lcms2 fastfloat")
     endif()
     if(NOT TARGET Yaiv.JpegThumbnail OR NOT TARGET Yaiv.AstroRawThumbnail OR NOT TARGET Yaiv.AvifWebpThumbnail OR
-       NOT TARGET Yaiv.PngThumbnail OR NOT TARGET Yaiv.TiffThumbnail OR NOT TARGET Yaiv.PhotoshopThumbnail)
+       NOT TARGET Yaiv.PngThumbnail OR NOT TARGET Yaiv.TiffThumbnail OR NOT TARGET Yaiv.PhotoshopThumbnail OR NOT TARGET Yaiv.ExtendedThumbnail)
         list(APPEND _yaiv_missing "Explorer thumbnail providers")
     endif()
     if(_yaiv_missing)

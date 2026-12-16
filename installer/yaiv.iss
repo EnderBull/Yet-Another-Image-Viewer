@@ -24,9 +24,14 @@
 #define PhotoshopClsid(int Index) "F0B8E0D3-7202-4D80-9AFF-00A9C4C3EB" + Copy(PhotoshopTypes[Index], Pos("|", PhotoshopTypes[Index]) + 1, 2)
 #define PhotoshopIndex
 
+#dim ExtendedTypes[15] { "NRWRAW|01", "GPRRAW|02", "SR2RAW|03", "X3FRAW|04", "DCRRAW|05", "KDCRAW|06", "TGA|07", "DDS|08", "PCX|09", "QOI|0A", "PBM|0B", "PGM|0C", "PPM|0D", "PNM|0E", "SVGZ|0F" }
+#define ExtendedProgId(int Index) "Yaiv.Image." + Copy(ExtendedTypes[Index], 1, Pos("|", ExtendedTypes[Index]) - 1)
+#define ExtendedClsid(int Index) "62CD719D-78E5-4FEB-B329-AAE0BC0BE1" + Copy(ExtendedTypes[Index], Pos("|", ExtendedTypes[Index]) + 1, 2)
+#define ExtendedIndex
+
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
-#dim Formats[53] { \
+#dim Formats[54] { \
   "JPEG|.jpg .jpeg .jpe .jfif .jif .jfi", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
   "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
   "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
@@ -35,10 +40,11 @@
   "MRW RAW|.mrw", "X3F RAW|.x3f", "DCR RAW|.dcr", "KDC RAW|.kdc", "ERF RAW|.erf", \
   "TGA|.tga .targa", "DDS|.dds", "CUR|.cur", "PCX|.pcx", "QOI|.qoi", \
   "PBM|.pbm", "PGM|.pgm", "PPM|.ppm", "PNM|.pnm", \
-  "SVG|.svg .svgz", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
+  "SVG|.svg", "SVGZ|.svgz", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
   "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
 #define FormatName(int Index) Copy(Formats[Index], 1, Pos("|", Formats[Index]) - 1)
 #define FormatKey(int Index) StringChange(FormatName(Index), " ", "")
+#define FormatIcon(int Index) StringChange(FormatKey(Index), "SVGZ", "SVG")
 #define FormatIndex
 #define RemainingExtensions ""
 #define Extension ""
@@ -100,9 +106,13 @@ Source: "{#AstroRawThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#Astro
 Source: "{#AvifWebpThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AvifWebpThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#PngThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PngThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#TiffThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#TiffThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#ExtendedThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#ExtendedThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#StageDir}\Yaiv.Gpr.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#PhotoshopThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PhotoshopThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
-Source: "format-icons\{#FormatKey(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
+#if FormatKey(FormatIndex) != "SVGZ"
+Source: "format-icons\{#FormatIcon(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
+#endif
 #endsub
 #for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} InstallFormatIcon
 
@@ -134,7 +144,7 @@ Root: HKA; Subkey: "Software\Classes\{#Extension}\OpenWithProgids"; ValueType: s
 #endsub
 #sub RegisterFormat
 Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}"; ValueType: string; ValueData: "{cm:AssociatedImageType,{#FormatName(FormatIndex)}}"; Tasks: assoc; Flags: uninsdeletekey
-Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\DefaultIcon"; ValueType: string; ValueData: """{app}\format-icons\{#FormatKey(FormatIndex)}.ico"",0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\DefaultIcon"; ValueType: string; ValueData: """{app}\format-icons\{#FormatIcon(FormatIndex)}.ico"",0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
 #for {RemainingExtensions = Copy(Formats[FormatIndex], Pos("|", Formats[FormatIndex]) + 1, Len(Formats[FormatIndex])) + " "; Len(RemainingExtensions) > 0; RemainingExtensions = Copy(RemainingExtensions, Pos(" ", RemainingExtensions) + 1, Len(RemainingExtensions))} RegisterExt
 #endsub
@@ -179,6 +189,14 @@ Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}\
 Root: HKA; Subkey: "Software\Classes\{#PhotoshopProgId(PhotoshopIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#PhotoshopClsid(PhotoshopIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 #endsub
 #for {PhotoshopIndex = 0; PhotoshopIndex < DimOf(PhotoshopTypes); PhotoshopIndex++} RegisterPhotoshopThumbnail
+
+#sub RegisterExtendedThumbnail
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#ExtendedClsid(ExtendedIndex)}}"; ValueType: string; ValueData: "Yaiv Extended Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#ExtendedClsid(ExtendedIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#ExtendedThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\CLSID\{{{#ExtendedClsid(ExtendedIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
+Root: HKA; Subkey: "Software\Classes\{#ExtendedProgId(ExtendedIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#ExtendedClsid(ExtendedIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
+#endsub
+#for {ExtendedIndex = 0; ExtendedIndex < DimOf(ExtendedTypes); ExtendedIndex++} RegisterExtendedThumbnail
 
 [Run]
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime

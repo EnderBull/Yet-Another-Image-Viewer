@@ -25,7 +25,12 @@ std::uint32_t Be32(const std::uint8_t* p) {
 }
 
 bool FitsBudget(std::uint32_t w, std::uint32_t h) {
-    return w && h && w <= 65536 && h <= 65536 && std::uint64_t{w} * h <= (128ull << 20);
+#ifdef YAIV_SHELL_EXTENDED
+    constexpr auto maxPixels = 24ull << 20;
+#else
+    constexpr auto maxPixels = 128ull << 20;
+#endif
+    return w && h && w <= 65536 && h <= 65536 && std::uint64_t{w} * h <= maxPixels;
 }
 
 DecodeResult Finish(const PixelView& pixels, const char* name, const DecodeRequest& request) {
@@ -220,6 +225,7 @@ DecodeResult Pcx(Bytes b, const DecodeRequest& request) {
     return Finish({pixels.data(), w * 3u, w, h}, "PCX", request);
 }
 
+#ifndef YAIV_SHELL_EXTENDED
 DecodeResult Cursor(std::vector<std::uint8_t>& b, const DecodeRequest& request) {
     if (b.size() < 22 || Le16(b.data()) || Le16(&b[2]) != 2) return Corrupt();
     const auto count = Le16(&b[4]);
@@ -243,16 +249,23 @@ DecodeResult Cursor(std::vector<std::uint8_t>& b, const DecodeRequest& request) 
     if (result.status == DecodeStatus::Ok) result.image.formatName = "CUR";
     return result;
 }
+#endif
 }  // namespace
 
+core::DecodeResult DecodePortableImage(Bytes data, std::string_view ext, const core::DecodeRequest& request) {
+    if (ext == "qoi") return Qoi(data, request);
+    if (ext == "pcx") return Pcx(data, request);
+    return NetpbmReader(data).Decode(request);
+}
+
+#ifndef YAIV_SHELL_EXTENDED
 core::DecodeResult ExtendedDecoder::Decode(std::string_view path, const core::DecodeRequest& request) {
     const auto ext = core::ExtractExtension(path);
     auto file = ReadAll(path, ext == "cur" ? 32ull << 20 : 1ull << 30);
     if (file.status != core::DecodeStatus::Ok) return Fail(file.status, "cannot read image");
     if (ext == "cur") return Cursor(file.bytes, request);
-    if (ext == "qoi") return Qoi(file.bytes, request);
-    if (ext == "pcx") return Pcx(file.bytes, request);
-    return NetpbmReader(file.bytes).Decode(request);
+    return DecodePortableImage(file.bytes, ext, request);
 }
+#endif
 
 }  // namespace yaiv::native::codecs

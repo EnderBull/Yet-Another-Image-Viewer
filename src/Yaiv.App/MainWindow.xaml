@@ -562,7 +562,7 @@
                                         AutomationProperties.Name="选择 DDS 纹理">
                             <TextBlock x:Name="DdsViewText" Style="{StaticResource CaptionTextBlockStyle}" />
                             <DropDownButton.Flyout>
-                                <MenuFlyout x:Name="DdsFlyout" Placement="Top" Opening="DdsFlyout_Opening" />
+                                <MenuFlyout x:Name="DdsFlyout" Placement="Top" Opening="DdsFlyout_Opening" Closed="DdsFlyout_Closed" />
                             </DropDownButton.Flyout>
                         </DropDownButton>
 

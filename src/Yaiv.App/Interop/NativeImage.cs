@@ -81,7 +81,8 @@ internal sealed unsafe class NativeImage : SafeHandle
     /// <paramref name="region"/> is in intrinsic (source) units; null = whole image.
     /// </summary>
     public static int DecodeEx(string path, uint maxWidth, uint maxHeight, int subImageIndex, float vectorScale,
-                               NativeRectF? region, DecodeCancellation? cancellation, out NativeImage? image)
+                               NativeRectF? region, DecodeCancellation? cancellation, out NativeImage? image,
+                               bool thumbnail = false)
     {
         image = null;
         NativeRectF r = region ?? default;
@@ -92,10 +93,10 @@ internal sealed unsafe class NativeImage : SafeHandle
             MaxWidth = maxWidth,
             MaxHeight = maxHeight,
             ApplyOrientation = 1,
-            PreferEmbeddedPreview = 0,
+            PreferEmbeddedPreview = thumbnail ? 1 : 0,
             CancelFlag = cancellation is null ? null : cancellation.FlagPointer,
             SubImageIndex = subImageIndex,
-            DecodeFlags = NativeDecodeFlags.None,
+            DecodeFlags = thumbnail ? NativeDecodeFlags.NoHdrPromotion : NativeDecodeFlags.None,
             VectorScale = vectorScale,
             RegionX = r.X,
             RegionY = r.Y,

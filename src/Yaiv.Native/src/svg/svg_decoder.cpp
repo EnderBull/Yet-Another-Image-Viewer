@@ -311,14 +311,18 @@ DecodeResult SvgDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     if (!bytes) {
         return Fail(DecodeStatus::NotFound, "cannot read file (missing or larger than 256 MiB)");
     }
-    if (bytes->empty()) {
+    return RenderSvg(*bytes, request);
+}
+
+DecodeResult RenderSvg(const std::vector<std::uint8_t>& data, const core::DecodeRequest& request) {
+    if (data.empty()) {
         return Fail(DecodeStatus::Corrupt, "empty file");
     }
     // Inline <style> CSS rules and style="..." attributes into native SVG
     // presentation attributes so Direct2D renders Illustrator / Figma exports
     // with full colour instead of default black.
-    const std::optional<std::vector<std::uint8_t>> styled = core::InlineSvgCssStylesBytes(*bytes);
-    const std::vector<std::uint8_t>& svgBytes = styled ? *styled : *bytes;
+    const std::optional<std::vector<std::uint8_t>> styled = core::InlineSvgCssStylesBytes(data);
+    const std::vector<std::uint8_t>& svgBytes = styled ? *styled : data;
     for (int attempt = 0; attempt < 2; ++attempt) {
         ComPtr<ID2D1Device> device;
         const HRESULT hr = Devices().Get(device);

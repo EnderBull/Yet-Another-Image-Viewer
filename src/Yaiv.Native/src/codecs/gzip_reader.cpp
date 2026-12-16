@@ -2,8 +2,7 @@
 #include "gzip_reader.h"
 
 #include <algorithm>
-#include <fstream>
-#include "yaiv/core/utf8.h"
+
 #if defined(YAIV_HAVE_GZIP)
 #include <zlib.h>
 #endif
@@ -12,10 +11,15 @@ namespace yaiv::native::codecs {
 
 FileBytes ReadGzip(std::string_view path, std::size_t limit, const core::CancellationToken& cancel,
                    bool headerOnly) {
+    core::FileByteSource input(path);
+    if (!input.IsOpen()) return {core::DecodeStatus::NotFound, {}};
+    return ReadGzip(input, limit, cancel, headerOnly);
+}
+
+FileBytes ReadGzip(core::IByteSource& input, std::size_t limit, const core::CancellationToken& cancel,
+                   bool headerOnly) {
 #if defined(YAIV_HAVE_GZIP)
     using core::DecodeStatus;
-    std::ifstream input(core::PathFromUtf8(path), std::ios::binary);
-    if (!input) return {DecodeStatus::NotFound, {}};
     z_stream stream{};
     if (inflateInit2(&stream, MAX_WBITS + 16) != Z_OK) return {DecodeStatus::OutOfMemory, {}};
     struct End {
@@ -30,10 +34,10 @@ FileBytes ReadGzip(std::string_view path, std::size_t limit, const core::Cancell
     for (;;) {
         if (cancel.IsCancelled()) return {DecodeStatus::Cancelled, {}};
         if (!stream.avail_in) {
-            input.read(reinterpret_cast<char*>(chunk.data()), chunk.size());
-            if (!input.gcount()) return {DecodeStatus::Corrupt, {}};
+            const auto count = std::min<std::uint64_t>(chunk.size(), input.Size() - consumed);
+            if (!count || !input.Read(consumed, chunk.data(), count)) return {DecodeStatus::Corrupt, {}};
             stream.next_in = chunk.data();
-            stream.avail_in = static_cast<uInt>(input.gcount());
+            stream.avail_in = static_cast<uInt>(count);
             consumed += stream.avail_in;
             if (consumed > limit + (1u << 20)) return {DecodeStatus::OutOfMemory, {}};
         }
@@ -50,7 +54,7 @@ FileBytes ReadGzip(std::string_view path, std::size_t limit, const core::Cancell
         }
         if (out.size() > limit) return {DecodeStatus::OutOfMemory, {}};
         if (status == Z_STREAM_END) {
-            if (stream.avail_in || input.peek() != std::char_traits<char>::eof())
+            if (stream.avail_in || consumed != input.Size())
                 return {DecodeStatus::Corrupt, {}};
             break;
         }
