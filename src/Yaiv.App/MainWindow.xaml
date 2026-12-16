@@ -741,6 +741,16 @@
             </Grid>
         </Border>
 
+        <!-- Hovering a cube face never creates a second pointer surface. -->
+        <Canvas Grid.RowSpan="3" IsHitTestVisible="False">
+            <Border x:Name="DdsPreviewCard" Visibility="Collapsed" Padding="6"
+                    Background="{ThemeResource AcrylicInAppFillColorDefaultBrush}"
+                    BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+                    BorderThickness="1" CornerRadius="8">
+                <Image x:Name="DdsPreviewImage" Width="128" Height="128" />
+            </Border>
+        </Canvas>
+
         <!-- Smooth fade backdrop scrim synced with modal ContentDialog Loading/Closing -->
         <Border x:Name="ModalScrim"
                 Grid.RowSpan="3"

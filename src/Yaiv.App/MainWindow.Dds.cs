@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Yaiv.App.Imaging;
@@ -26,8 +27,49 @@ public sealed partial class MainWindow
     private DecodeCancellation? _ddsIconRequest;
     private int _ddsMenuGeneration;
 
+    private ToggleMenuFlyoutItem? _ddsHoveredFace;
+    private int _ddsHoverVersion;
+
+    // A separate ToolTip popup can overlap the flyout and take over its cursor.
+    // Keep the preview inside the viewer, outside the pointer hit-test tree.
+    private async void DdsFaceEntered(object sender, Microsoft.UI.Xaml.Input.PointerRoutedEventArgs e)
+    {
+        HideDdsPreview();
+        var item = (ToggleMenuFlyoutItem)sender;
+        int version = _ddsHoverVersion;
+        await Task.Delay(280);
+        if (version != _ddsHoverVersion || !item.IsLoaded || !DdsFlyout.IsOpen) return;
+        _ddsHoveredFace = item;
+        ShowDdsPreview(item);
+    }
+
+    private void ShowDdsPreview(ToggleMenuFlyoutItem item)
+    {
+        if (item.Icon is not ImageIcon { Source: WriteableBitmap bitmap }) return;
+        const double size = 142, gap = 14;
+        if (RootGrid.ActualHeight < size) return;
+        var origin = item.TransformToVisual(RootGrid).TransformPoint(default);
+        double x = origin.X - gap - size;
+        if (x < 0) x = origin.X + item.ActualWidth + gap;
+        if (x + size > RootGrid.ActualWidth) return;
+        double y = Math.Clamp(origin.Y + (item.ActualHeight - size) / 2, 0, RootGrid.ActualHeight - size);
+        Canvas.SetLeft(DdsPreviewCard, x);
+        Canvas.SetTop(DdsPreviewCard, y);
+        DdsPreviewImage.Source = bitmap;
+        DdsPreviewCard.Visibility = Visibility.Visible;
+    }
+
+    private void HideDdsPreview()
+    {
+        ++_ddsHoverVersion;
+        _ddsHoveredFace = null;
+        DdsPreviewCard.Visibility = Visibility.Collapsed;
+        DdsPreviewImage.Source = null;
+    }
+
     private void CancelDdsIcons()
     {
+        HideDdsPreview();
         _ddsMenuGeneration++;
         _ddsIconRequest?.Cancel();
     }
@@ -89,14 +131,7 @@ public sealed partial class MainWindow
                 _ddsIcons[index] = bitmap;
             }
             icon.Source = bitmap;
-            ToolTipService.SetPlacement(item, Microsoft.UI.Xaml.Controls.Primitives.PlacementMode.Left);
-            ToolTipService.SetPlacementTarget(item, item);
-            // The native icon and checkmark gutter extends left of the tooltip anchor.
-            ToolTipService.SetToolTip(item, new ToolTip
-            {
-                HorizontalOffset = -44,
-                Content = new Image { Source = bitmap, Width = 128, Height = 128 }
-            });
+            if (item == _ddsHoveredFace) ShowDdsPreview(item);
         }
         catch (Exception ex) when (ex is OutOfMemoryException or System.Runtime.InteropServices.COMException
                                    or DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
@@ -126,6 +161,9 @@ public sealed partial class MainWindow
             if (_ddsCube && index < DdsCrossBase)
             {
                 item.Icon = new ImageIcon();
+                item.PointerEntered += DdsFaceEntered;
+                item.PointerExited += (_, _) => HideDdsPreview();
+                item.Unloaded += (_, _) => HideDdsPreview();
                 item.Loaded += (sender, _) => LoadDdsIcon((ToggleMenuFlyoutItem)sender, path, sequence, index, generation);
             }
             else if (_ddsCube)
