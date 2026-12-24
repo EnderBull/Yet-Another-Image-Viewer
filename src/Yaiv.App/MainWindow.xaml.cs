@@ -284,6 +284,7 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _closing = true;
             _download?.Cancel();
             _openingBook?.Cancel();
             ++_openGeneration;
@@ -421,8 +422,8 @@ public sealed partial class MainWindow : Window
 
     private SizeInt32 UpdateMinimumWindowSize(RectInt32? workArea = null)
     {
-        int minimumWidthDip = _displayMode == 1 ? 300 : 920;
-        int minimumHeightDip = _displayMode == 1 ? 180 : 600;
+        int minimumWidthDip = _displayMode == 1 ? 138 : 920;
+        int minimumHeightDip = _displayMode == 1 ? 40 : 600;
         double scale = WindowChrome.DpiScale(WindowNative.GetWindowHandle(this));
         int width = (int)Math.Ceiling(minimumWidthDip * scale);
         int height = (int)Math.Ceiling(minimumHeightDip * scale);
@@ -450,6 +451,8 @@ public sealed partial class MainWindow : Window
         if (_chromeRasterizationScale != root.RasterizationScale)
         {
             _chromeRasterizationScale = root.RasterizationScale;
+            if (_displayMode == 1 && !_closing && _frameDrag == null && GetWindowWorkArea() is { } work)
+                SizeFrame(work);
             UpdateMinimumWindowSize();
             UpdateTitleBarInsets();
         }
@@ -632,7 +635,7 @@ public sealed partial class MainWindow : Window
         }
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
         double leftInset = titleBar.LeftInset / scale;
-        double rightInset = titleBar.RightInset / scale;
+        double rightInset = _displayMode == 1 ? 138 : titleBar.RightInset / scale;
         TitleLeftButtons.Margin = new Thickness(leftInset + 6.0, 0, 0, 0);
         TitleDragArea.Margin = new Thickness(0, 0, rightInset, 0);
         double leftOccupied = TitleLeftButtons.Visibility == Visibility.Visible
@@ -2026,7 +2029,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void OnImageShown(string path, NativeImage? image, bool playback)
     {
-        if (_displayMode == 1 && !playback && image != null) FitBorderless();
+        if (_displayMode == 1 && image != null) FitBorderless();
         _transitionFrameShown = true;
         _transition?.Release();  // Phase 6: the real picture is on screen, drop the flying copy
         StopAnimationPlayback();

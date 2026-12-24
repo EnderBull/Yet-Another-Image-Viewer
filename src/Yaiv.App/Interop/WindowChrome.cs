@@ -113,9 +113,33 @@ internal static partial class WindowChrome
         // Keep native sizing (WS_THICKFRAME) but give the viewer the whole
         // proposed window rectangle, including the otherwise visible top strip.
         if (message == WM_NCCALCSIZE) return 0;
+        // WinUI owns every pixel. A separate GDI erase can briefly cover
+        // the swap chain when the visible region grows.
+        const uint WM_ERASEBKGND = 0x0014;
+        if (message == WM_ERASEBKGND) return 1;
         if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, FrameCallback, id);
         return DefSubclassProc(hwnd, message, wParam, lParam);
     }
+
+    [LibraryImport("gdi32.dll")]
+    private static partial nint CreateRectRgn(int left, int top, int right, int bottom);
+
+    [LibraryImport("gdi32.dll")]
+    private static partial int DeleteObject(nint obj);
+
+    [LibraryImport("user32.dll")]
+    private static partial int SetWindowRgn(nint hwnd, nint region, int redraw);
+
+    internal static bool ClipFrame(nint hwnd, int x, int y, int width, int height)
+    {
+        nint region = CreateRectRgn(x, y, x + width, y + height);
+        if (region == 0) return false;
+        if (SetWindowRgn(hwnd, region, 0) != 0) return true; // Windows owns it now.
+        DeleteObject(region);
+        return false;
+    }
+
+    internal static void UnclipFrame(nint hwnd) => SetWindowRgn(hwnd, 0, 0);
 
     internal static void SetBorderless(nint hwnd, bool enabled)
     {

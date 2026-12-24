@@ -68,8 +68,18 @@ public sealed partial class MainWindow
 
     private void SizeTurn()
     {
-        double d = (Viewer.Turns & 1) == 0 ? 0 : (ContentHost.ActualWidth - ContentHost.ActualHeight) / 2;
-        Viewer.Margin = new Thickness(d, -d, d, -d);
+        // The astronomy grid lays out nine cells against its own viewport.
+        // It must use the visible frame, not the backing surface.
+        if (_frameRegion != null && Viewer.ShowingAstroGrid)
+        {
+            Viewer.Margin = new Thickness(0);
+            return;
+        }
+        var inset = RootGrid.Margin;
+        double d = (Viewer.Turns & 1) == 0 ? 0 : _frameRegion is { } region
+            ? (region.Plane.Width - region.Plane.Height) / (2 * region.Dpi)
+            : (ContentHost.ActualWidth - ContentHost.ActualHeight) / 2;
+        Viewer.Margin = new Thickness(d - inset.Left, -d - inset.Top, d - inset.Right, -d - inset.Bottom);
     }
 
     private void LayoutTurn(int turns, bool animate, int step = 0)
@@ -134,6 +144,9 @@ public sealed partial class MainWindow
             if (_displayMode == 1)
             {
                 EndFrameDrag();
+                UnclipZoom();
+                Viewer.FrameReference = null;
+                SetMaximizedFrame(null);
                 WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), false);
             }
             if (_displayMode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.Default);
@@ -160,12 +173,16 @@ public sealed partial class MainWindow
                 UpdateMinimumWindowSize();
                 presenter.SetBorderAndTitleBar(false, false);
                 WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), true);
+                Viewer.FrameReference = new SizeInt32(_normalBounds.Value.Width, _normalBounds.Value.Height);
                 FitBorderless();
             }
         }
         FullscreenIcon.Glyph = _displayMode == 2 ? "\uE73F" : "\uE740";
         FullscreenLabel.Text = _displayMode == 2 ? "退出全屏" : "全屏";
         bool plain = _displayMode == 0;
+        FrameButtons.Visibility = _displayMode == 1 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateFrameTitle();
+        UpdateTitleBarInsets();
         Grid.SetRow(AppTitleBar, plain ? 0 : 1);
         Grid.SetRow(StatusBar, plain ? 2 : 1);
         AppTitleBar.VerticalAlignment = VerticalAlignment.Top;
@@ -175,14 +192,156 @@ public sealed partial class MainWindow
         Viewer.Focus(FocusState.Programmatic);
     }
 
+    private sealed record FrameRestore(RectInt32 Bounds, double Scale, bool Fit);
+    private FrameRestore? _frameRestore;
+    private double _lastFrameScale;
+    private bool _sizingFrame;
+
+    private void UpdateFrameTitle()
+    {
+        if (!_viewerMode || _editing || _closing) return;
+        bool compact = _displayMode == 1 && RootGrid.ActualWidth < 470;
+        var visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        if (TitleLeftButtons.Visibility != visibility) TitleLeftButtons.Visibility = visibility;
+    }
+
+    private void FrameMinimizeClick(object sender, RoutedEventArgs e)
+    {
+        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
+    }
+
+    [DllImport("user32.dll", EntryPoint = "PostMessageW")]
+    private static extern int PostWindowMessage(nint hwnd, uint message, nint wParam, nint lParam);
+
+    // WM_CLOSE follows the normal AppWindow.Closing path, including file transfer guards.
+    private void FrameCloseClick(object sender, RoutedEventArgs e) =>
+        PostWindowMessage(WindowNative.GetWindowHandle(this), 0x0010, 0, 0);
+
+    private void SetMaximizedFrame(FrameRestore? restore)
+    {
+        if (_frameRestore == restore) return;
+        _frameRestore = restore;
+        string label = restore == null ? "最大化" : "还原";
+        FrameMaximizeGlyph.Glyph = restore == null ? "\uE922" : "\uE923";
+        ToolTipService.SetToolTip(FrameMaximize, label);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(FrameMaximize, label);
+    }
+
+    private (double Width, double Height) FrameSource => (Viewer.Turns & 1) == 0
+        ? (Viewer.SourceWidth, Viewer.SourceHeight) : (Viewer.SourceHeight, Viewer.SourceWidth);
+
+    private void FrameMaximizeClick(object sender, RoutedEventArgs e)
+    {
+        if (_displayMode != 1 || GetWindowWorkArea() is not { } work) return;
+        if (_frameRestore is { } restore)
+        {
+            SetMaximizedFrame(null);
+            Viewer.SetFrameScale(restore.Scale, restore.Fit);
+            SizeFrame(work, restore.Bounds);
+        }
+        else
+        {
+            SetMaximizedFrame(new(VisibleFrame(),
+                Viewer.ZoomScale, Viewer.Mode == Interop.ZoomMode.Fit));
+            FitBorderless();
+        }
+        Viewer.Focus(FocusState.Programmatic);
+    }
+
     private void FitBorderless()
     {
-        if (_normalBounds is not { } rect || Viewer.SourceHeight <= 0 || Viewer.SourceWidth <= 0) return;
-        double ratio = Viewer.SourceWidth / Viewer.SourceHeight;
-        if ((Viewer.Turns & 1) != 0) ratio = 1 / ratio;
-        int w = (int)Math.Round(Math.Min(rect.Width, rect.Height * ratio));
-        int h = (int)Math.Round(Math.Min(rect.Height, rect.Width / ratio));
-        AppWindow.Resize(new SizeInt32(Math.Max(1,w), Math.Max(1,h)));
+        if (_normalBounds is not { } rect || !Viewer.HasImage || GetWindowWorkArea() is not { } work) return;
+        var (width, height) = FrameSource;
+        if (width <= 0 || height <= 0) return;
+        if (_frameRestore != null)
+        {
+            Viewer.SetFrameScale(Math.Min(work.Width / width, work.Height / height));
+            SizeFrame(work, work);
+            return;
+        }
+        if (!Viewer.FittingWidth && !Viewer.ViewLocked && Viewer.Mode == Interop.ZoomMode.Fit)
+        {
+            double scale = Math.Min(Math.Min(rect.Width, work.Width) / width, Math.Min(rect.Height, work.Height) / height);
+            Viewer.SetFrameScale(Math.Min(1, scale), fit: true);
+        }
+        SizeFrame(work);
+    }
+
+    private void FollowFrameZoom()
+    {
+        if (_displayMode != 1 || _sizingFrame || _frameDrag != null || _lastFrameScale == Viewer.ZoomScale ||
+            GetWindowWorkArea() is not { } work) return;
+        SetMaximizedFrame(null);
+        SizeFrame(work);
+    }
+
+    // Keep a single physical render surface for the whole borderless session.
+    // Moving the HWND edges independently of a swap chain present can expose
+    // the desktop or black pixels for one refresh, even after DwmFlush.
+    private sealed record FrameRegion(SizeInt32 Plane, RectInt32 Visible, double Dpi);
+    private FrameRegion? _frameRegion;
+
+    private RectInt32 VisibleFrame()
+    {
+        var pos = AppWindow.Position;
+        if (_frameRegion is { Visible: var v })
+            return new(pos.X + v.X, pos.Y + v.Y, v.Width, v.Height);
+        var size = AppWindow.Size;
+        return new(pos.X, pos.Y, size.Width, size.Height);
+    }
+
+    private void UnclipZoom()
+    {
+        if (_frameRegion == null) return;
+        _frameRegion = null;
+        WindowChrome.UnclipFrame(WindowNative.GetWindowHandle(this));
+        RootGrid.Margin = new Thickness(0);
+        SizeTurn();
+    }
+
+    private void SizeFrame(RectInt32 work, RectInt32? anchor = null)
+    {
+        if (_sizingFrame || !Viewer.HasImage || AppWindow.Presenter is not OverlappedPresenter presenter ||
+            presenter.State == OverlappedPresenterState.Minimized) return;
+        var (width, height) = FrameSource;
+        if (width <= 0 || height <= 0) return;
+        _lastFrameScale = Viewer.ZoomScale;
+        int w = (int)Math.Clamp(Math.Round(width * _lastFrameScale), 1, work.Width);
+        int h = (int)Math.Clamp(Math.Round(height * _lastFrameScale), 1, work.Height);
+        var box = anchor ?? VisibleFrame();
+        int x = Math.Clamp(box.X + box.Width / 2 - w / 2, work.X, work.X + work.Width - w);
+        int y = Math.Clamp(box.Y + box.Height / 2 - h / 2, work.Y, work.Y + work.Height - h);
+        int left = work.Width / 2 - w / 2;
+        int top = work.Height / 2 - h / 2;
+        _sizingFrame = true;
+        try
+        {
+            var hwnd = WindowNative.GetWindowHandle(this);
+            double dpi = WindowChrome.DpiScale(hwnd);
+            var region = new FrameRegion(new(work.Width, work.Height), new(left, top, w, h), dpi);
+            if (_frameRegion != region)
+            {
+                if (!WindowChrome.ClipFrame(hwnd, left, top, w, h))
+                {
+                    UnclipZoom();
+                    AppWindow.MoveAndResize(new RectInt32(x, y, w, h));
+                    return;
+                }
+                _frameRegion = region;
+                // Keep overlays and their hit targets on the visible edges.
+                // SizeTurn cancels the insets only for the full-size renderer.
+                RootGrid.Margin = new Thickness(left / dpi, top / dpi,
+                    (work.Width - left - w) / dpi, (work.Height - top - h) / dpi);
+                SizeTurn();
+            }
+            var pos = AppWindow.Position;
+            var size = AppWindow.Size;
+            if (size.Width != work.Width || size.Height != work.Height)
+                AppWindow.MoveAndResize(new RectInt32(x - left, y - top, work.Width, work.Height));
+            else if (pos.X != x - left || pos.Y != y - top)
+                AppWindow.Move(new PointInt32(x - left, y - top));
+        }
+        finally { _sizingFrame = false; }
     }
 
     // Capture on the root so a drag can cross the floating toolbars. The
@@ -199,6 +358,14 @@ public sealed partial class MainWindow
     {
         if (_displayMode != 1 || AnyDialogOpen || _frameDrag != null ||
             e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        if (e.OriginalSource is DependencyObject origin)
+        {
+            for (DependencyObject? node = origin; node != null; node = VisualTreeHelper.GetParent(node))
+            {
+                if (ReferenceEquals(node, FrameButtons)) return;
+                if (ReferenceEquals(node, RootGrid)) break;
+            }
+        }
         var point = e.GetCurrentPoint(RootGrid);
         if (!point.Properties.IsLeftButtonPressed || !GetCursorPos(out var start)) return;
         var p = point.Position;
@@ -209,9 +376,7 @@ public sealed partial class MainWindow
             (!ReferenceEquals(sender, Viewer) || (Viewer.Pannable && !DownKey(VirtualKey.Menu)))) return;
         Viewer.ReleasePan();
         if (!RootGrid.CapturePointer(e.Pointer)) return;
-        var pos = AppWindow.Position;
-        var size = AppWindow.Size;
-        _frameDrag = new(e.Pointer.PointerId, start, new RectInt32(pos.X, pos.Y, size.Width, size.Height),
+        _frameDrag = new(e.Pointer.PointerId, start, VisibleFrame(),
             horizontal, vertical, UpdateMinimumWindowSize());
         e.Handled = true;
     }
@@ -227,13 +392,23 @@ public sealed partial class MainWindow
         int dx = point.X - drag.Start.X, dy = point.Y - drag.Start.Y;
         var r = drag.Bounds;
         if (drag.Horizontal == 0 && drag.Vertical == 0)
-            AppWindow.Move(new PointInt32(r.X + dx, r.Y + dy));
+            AppWindow.Move(new PointInt32(r.X + dx - (_frameRegion?.Visible.X ?? 0),
+                r.Y + dy - (_frameRegion?.Visible.Y ?? 0)));
         else
         {
             int w = Math.Max(drag.Minimum.Width, r.Width + dx * drag.Horizontal);
             int h = Math.Max(drag.Minimum.Height, r.Height + dy * drag.Vertical);
-            AppWindow.MoveAndResize(new RectInt32(drag.Horizontal < 0 ? r.X + r.Width - w : r.X,
-                drag.Vertical < 0 ? r.Y + r.Height - h : r.Y, w, h));
+            var (width, height) = FrameSource;
+            if (width <= 0 || height <= 0 || GetWindowWorkArea() is not { } work) return;
+            double scale = drag.Vertical == 0 ? w / width : drag.Horizontal == 0 ? h / height :
+                Math.Abs(dx) >= Math.Abs(dy) ? w / width : h / height;
+            SetMaximizedFrame(null);
+            Viewer.SetFrameScale(Math.Min(scale, Math.Min(work.Width / width, work.Height / height)));
+            w = (int)Math.Round(width * Viewer.ZoomScale);
+            h = (int)Math.Round(height * Viewer.ZoomScale);
+            int x = drag.Horizontal < 0 ? r.X + r.Width - w : drag.Horizontal > 0 ? r.X : r.X + r.Width / 2 - w / 2;
+            int y = drag.Vertical < 0 ? r.Y + r.Height - h : drag.Vertical > 0 ? r.Y : r.Y + r.Height / 2 - h / 2;
+            SizeFrame(work, new RectInt32(x, y, w, h));
         }
         e.Handled = true;
     }
@@ -247,6 +422,9 @@ public sealed partial class MainWindow
 
     private void SetupViewing()
     {
+        Viewer.FrameZoomChanged += FollowFrameZoom;
+        Viewer.FrameLayoutChanged += () => { if (_displayMode == 1) SizeTurn(); };
+        RootGrid.SizeChanged += (_, _) => { if (_displayMode == 1) UpdateFrameTitle(); };
         _titleBackground = AppTitleBar.Background;
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
         Viewer.RenderTransform = _angle;

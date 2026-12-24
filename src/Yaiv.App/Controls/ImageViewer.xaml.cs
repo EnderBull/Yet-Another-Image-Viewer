@@ -116,6 +116,7 @@ public sealed partial class ImageViewer : UserControl
     private NativeViewport _transTargetViewport;
 
     private double _targetScale = 1.0;
+    private double _frameZoomVelocity;
     private Point _zoomAnchor;
     private TimeSpan _lastFrameTime;
 
@@ -205,10 +206,14 @@ public sealed partial class ImageViewer : UserControl
             double width = _viewport.ViewWidth;
             double height = _viewport.ViewHeight;
             _viewport = _beforeAstroGrid;
+            var mode = _viewport.Mode;
+            if (FrameReference.HasValue) _viewport.Mode = Interop.ZoomMode.Custom;
             NativeMethods.ViewportSetViewSize(ref _viewport, width, height);
+            _viewport.Mode = mode;
             _targetScale = _viewport.Scale;
         }
         _astroGrid = enabled;
+        if (FrameReference.HasValue) FrameLayoutChanged?.Invoke();
         if (!newImage && animate && _hasImage && _renderer is not null && !_useFallback &&
             previousProgress != (enabled ? 1.0 : 0.0) && new UISettings().AnimationsEnabled)
         {
@@ -415,12 +420,69 @@ public sealed partial class ImageViewer : UserControl
     internal bool WheelScroll, AutoWidth;
     internal int Turns;
     private bool _fitWidth;
+    internal bool FittingWidth => _fitWidth;
+    internal Windows.Graphics.SizeInt32? FrameReference { get; set; }
+    internal event Action? FrameZoomChanged;
+    internal event Action? FrameLayoutChanged;
+    internal bool ShowingAstroGrid => _astroGrid;
+    private bool FollowsImage => FrameReference.HasValue && !_astroGrid;
+
+    // A moving window is not a stable "fit" target. Use the entry size for
+    // Fit, double tap and wheel detents so rounding cannot trap the next step.
+    private NativeViewport ReferenceView()
+    {
+        var view = _viewport;
+        if (FollowsImage && FrameReference is { } size)
+        {
+            bool swapped = (Turns & 1) != 0;
+            view.ViewWidth = swapped ? size.Height : size.Width;
+            view.ViewHeight = swapped ? size.Width : size.Height;
+        }
+        return view;
+    }
+
+    private double WheelTarget(double from, int delta)
+    {
+        var view = ReferenceView();
+        return NativeMethods.ViewportWheelTarget(in view, from, delta);
+    }
+
+    internal void SetFrameScale(double scale, bool fit = false)
+    {
+        if (!_hasImage || !FollowsImage) return;
+        StopAnimation();
+        _fitWidth = false;
+        // The first decoded frame can precede WinUI's initial arrange.
+        if (_viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0)
+        {
+            var view = ReferenceView();
+            NativeMethods.ViewportSetViewSize(ref _viewport, view.ViewWidth, view.ViewHeight);
+        }
+        NativeMethods.ViewportZoomTo(ref _viewport, scale, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
+        if (fit) _viewport.Mode = Interop.ZoomMode.Fit;
+        _targetScale = _viewport.Scale;
+        ApplyView(remember: false);
+    }
+
+    private void FitTarget(ref NativeViewport target)
+    {
+        if (!FollowsImage) { NativeMethods.ViewportFit(ref target); return; }
+        var view = ReferenceView();
+        NativeMethods.ViewportZoomTo(ref target, NativeMethods.ViewportFitScale(in view),
+            target.ViewWidth / 2, target.ViewHeight / 2);
+        target.Mode = Interop.ZoomMode.Fit;
+    }
     internal void ReleasePan() { _panning = false; Host.ReleasePointerCaptures(); }
     internal bool Pannable => _hasImage && NativeMethods.ViewportCanPan(in _viewport) != 0;
     internal void FitWidth(bool animate = true, bool top = true)
     {
         if (!_hasImage || _astroGrid) return;
         _fitWidth = true;
+        if (FollowsImage && (_viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0))
+        {
+            var reference = ReferenceView();
+            NativeMethods.ViewportSetViewSize(ref _viewport, reference.ViewWidth, reference.ViewHeight);
+        }
         if (_viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0) return;
         var t = _viewport;
         bool swapped = (Turns & 1) != 0;
@@ -853,7 +915,7 @@ public sealed partial class ImageViewer : UserControl
         }
         NativeViewport target = _viewport;
         _fitWidth = false;
-        NativeMethods.ViewportFit(ref target);
+        FitTarget(ref target);
         if (animate)
         {
             BeginTransitionTo(target);
@@ -943,7 +1005,7 @@ public sealed partial class ImageViewer : UserControl
         _transitionActive = false;
         _zoomAnchor = new Point(dips.X * r, dips.Y * r);
         double from = _animating ? _targetScale : _viewport.Scale;
-        _targetScale = NativeMethods.ViewportWheelTarget(in _viewport, from, wheelDelta);
+        _targetScale = WheelTarget(from, wheelDelta);
         StartAnimation();
     }
 
@@ -1020,6 +1082,19 @@ public sealed partial class ImageViewer : UserControl
         if (!_hasImage)
         {
             return;
+        }
+        if (FollowsImage && _viewport.ViewWidth > 0 && _viewport.ViewHeight > 0)
+        {
+            // Leave room for the caption buttons at the smallest zoom.
+            bool swapped = (Turns & 1) != 0;
+            double minimum = RasterScale * Math.Max(138 / (swapped ? _sourceHeight : _sourceWidth),
+                40 / (swapped ? _sourceWidth : _sourceHeight));
+            if (_viewport.Scale < minimum)
+            {
+                NativeMethods.ViewportZoomTo(ref _viewport, minimum, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
+                if (_targetScale < minimum && !_transitionActive) { StopAnimation(); _targetScale = _viewport.Scale; }
+            }
+            if (remember) FrameZoomChanged?.Invoke();
         }
         if (remember && ViewLocked && !_astroGrid)
         {
@@ -1523,6 +1598,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void StopAnimation()
     {
+        _frameZoomVelocity = 0;
         _transitionActive = false;
         if (!_animating)
         {
@@ -1580,7 +1656,21 @@ public sealed partial class ImageViewer : UserControl
         // Exponential approach in log space: wheel zoom speed feels uniform at any scale.
         double k = 1.0 - Math.Exp(-dt / ZoomTimeConstant);
         double next = Math.Exp(Math.Log(current) + (Math.Log(_targetScale) - Math.Log(current)) * k);
-        if (Math.Abs(Math.Log(_targetScale / next)) < 0.003)
+        if (FollowsImage)
+        {
+            // Critically damped response in log-scale space. Carry velocity
+            // across wheel ticks, without a large first-frame size jump.
+            const double rate = 24;
+            dt = Math.Min(dt, 1.0 / 30);
+            double gap = Math.Log(current / _targetScale);
+            if (_frameZoomVelocity * gap > 0) _frameZoomVelocity = 0;
+            double decay = Math.Exp(-rate * dt);
+            double slope = _frameZoomVelocity + rate * gap;
+            double remaining = (gap + slope * dt) * decay;
+            _frameZoomVelocity = (_frameZoomVelocity - rate * slope * dt) * decay;
+            next = gap * remaining <= 0 ? _targetScale : _targetScale * Math.Exp(remaining);
+        }
+        if (Math.Abs(Math.Log(_targetScale / next)) < (FollowsImage ? 0.0007 : 0.003))
         {
             next = _targetScale;
             StopAnimation();
@@ -1601,6 +1691,35 @@ public sealed partial class ImageViewer : UserControl
 
     // ------------------------------------------------------------------ input
 
+    private void ResizeView(double width, double height)
+    {
+        bool initial = _viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0;
+        if (!FollowsImage || initial || !_hasImage)
+        {
+            if (_transitionActive && (_viewport.ViewWidth != width || _viewport.ViewHeight != height)) StopAnimation();
+            NativeMethods.ViewportSetViewSize(ref _viewport, width, height);
+            if (_fitWidth && !_astroGrid) FitWidth(false, initial);
+            return;
+        }
+        if (width <= 0 || height <= 0) return;
+        // Resizing is a consequence of zoom. Preserve the scale and rebase both
+        // ends of an in-flight animation rather than cancelling it on frame one.
+        static void Resize(ref NativeViewport view, double w, double h)
+        {
+            var mode = view.Mode;
+            view.Mode = Interop.ZoomMode.Custom;
+            NativeMethods.ViewportSetViewSize(ref view, w, h);
+            view.Mode = mode;
+        }
+        if (_transitionActive)
+        {
+            _transStartOffsetX += (width - _viewport.ViewWidth) / 2;
+            _transStartOffsetY += (height - _viewport.ViewHeight) / 2;
+            Resize(ref _transTargetViewport, width, height);
+        }
+        Resize(ref _viewport, width, height);
+    }
+
     private void OnHostSizeChanged(object sender, SizeChangedEventArgs e)
     {
         // Only clip the software fallback Canvas; setting UIElement.Clip on the
@@ -1609,13 +1728,8 @@ public sealed partial class ImageViewer : UserControl
         // itself to its own bounds natively.
         PictureCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
         UpdateSdrCompositionClip();
-        if (_transitionActive)
-        {
-            StopAnimation();
-        }
         double r = RasterScale;
-        NativeMethods.ViewportSetViewSize(ref _viewport, e.NewSize.Width * r, e.NewSize.Height * r);
-        if (_fitWidth && !_astroGrid) FitWidth(false, e.PreviousSize.Width <= 0 || e.PreviousSize.Height <= 0);
+        ResizeView(e.NewSize.Width * r, e.NewSize.Height * r);
         if (!_animating)
         {
             _targetScale = _viewport.Scale;
@@ -1627,8 +1741,7 @@ public sealed partial class ImageViewer : UserControl
     {
         // DPI change (window moved to another monitor): physical view size changes.
         double r = sender.RasterizationScale;
-        NativeMethods.ViewportSetViewSize(ref _viewport, Host.ActualWidth * r, Host.ActualHeight * r);
-        if (_fitWidth && !_astroGrid) FitWidth(false, false);
+        ResizeView(Host.ActualWidth * r, Host.ActualHeight * r);
         ApplyView(remember: false);
         RefreshDisplay();
     }
@@ -1676,7 +1789,7 @@ public sealed partial class ImageViewer : UserControl
         _transitionActive = false;
         _zoomAnchor = new Point(point.Position.X * r, point.Position.Y * r);
         double from = _animating ? _targetScale : _viewport.Scale;
-        _targetScale = NativeMethods.ViewportWheelTarget(in _viewport, from, delta);
+        _targetScale = WheelTarget(from, delta);
         StartAnimation();
         e.Handled = true;
     }
@@ -1743,7 +1856,8 @@ public sealed partial class ImageViewer : UserControl
         double r = RasterScale;
         NativeViewport target = _viewport;
         _fitWidth = false;
-        NativeMethods.ViewportToggleFitActual(ref target, position.X * r, position.Y * r);
+        if (FollowsImage && target.Mode != Interop.ZoomMode.Fit) FitTarget(ref target);
+        else NativeMethods.ViewportToggleFitActual(ref target, position.X * r, position.Y * r);
         _rawActualSizeRequested = _cameraPreview && !_fullLoaded && target.Scale == 1.0;
         BeginTransitionTo(target);
         e.Handled = true;
