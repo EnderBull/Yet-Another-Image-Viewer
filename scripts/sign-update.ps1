@@ -5,7 +5,10 @@ param([Parameter(Mandatory)][string]$Installer)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $package = Get-Item -LiteralPath $Installer
-$version = ([xml](Get-Content (Join-Path $root 'src/Yaiv.App/Yaiv.App.csproj') -Raw)).Project.PropertyGroup.Version
+[xml]$project = Get-Content (Join-Path $root 'src/Yaiv.App/Yaiv.App.csproj') -Raw
+$versions = $project.SelectNodes('/Project/PropertyGroup/Version')
+if ($versions.Count -ne 1) { throw 'Expected exactly one project version.' }
+$version = $versions[0].InnerText.Trim()
 if ($version -notmatch '^\d+\.\d+\.\d+$' -or $package.Name -cne "Yaiv-Setup-$version-x64.exe") {
     throw 'This command only signs the current stable Windows x64 release.'
 }
