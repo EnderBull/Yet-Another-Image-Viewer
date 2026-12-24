@@ -151,7 +151,9 @@ internal sealed partial class SettingsWindow : Window, IDisposable
         }
     }
 
-    private void Save_Click(object sender, RoutedEventArgs e)
+    private void Save_Click(object sender, RoutedEventArgs e) => SaveAndClose();
+
+    internal void SaveAndClose()
     {
         _save = true;
         Close();

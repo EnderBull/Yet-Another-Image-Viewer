@@ -277,6 +277,7 @@ internal enum WheelAction
     Zoom = 0,
     /// <summary>Previous / next image; Ctrl + wheel still zooms.</summary>
     Navigate = 1,
+    Scroll = 2,
 }
 
 /// <summary>
@@ -305,6 +306,8 @@ internal sealed class BrowseSettings
 
     public string IgnoredRelease { get; set; } = string.Empty;
 
+    public bool AutoWidth { get; set; } = true;
+    public int WindowDisplay { get; set; }
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
 
     /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>

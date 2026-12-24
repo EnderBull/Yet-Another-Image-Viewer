@@ -219,7 +219,8 @@ internal sealed class ThumbnailCache : IDisposable
             NativeImage? image = null;
             try
             {
-                status = NativeImage.Decode(job.Path, NativePixelFormat.Bgra8Premultiplied, DecodeEdge, DecodeEdge,
+                if (!ArchiveBook.Ready(job.Path)) { status = NativeStatus.Failed; }
+                else status = NativeImage.Decode(job.Path, NativePixelFormat.Bgra8Premultiplied, DecodeEdge, DecodeEdge,
                                             job.Cancellation, out image, preferEmbeddedPreview: true,
                                             decodeFlags: NativeDecodeFlags.NoHdrPromotion);
             }

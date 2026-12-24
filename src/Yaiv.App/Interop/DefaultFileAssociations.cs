@@ -46,6 +46,7 @@ internal static partial class DefaultFileAssociations
         string? progId = QueryProgId(extension);
         return progId is not null &&
             (progId.Equals(LegacyProgId, StringComparison.OrdinalIgnoreCase) ||
+             progId.StartsWith("Yaiv.Comic.", StringComparison.OrdinalIgnoreCase) ||
              progId.StartsWith(LegacyProgId + ".", StringComparison.OrdinalIgnoreCase) ||
              progId.Equals(@"Applications\Yaiv.exe", StringComparison.OrdinalIgnoreCase));
     }

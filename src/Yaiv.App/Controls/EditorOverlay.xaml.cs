@@ -201,7 +201,7 @@ public sealed partial class EditorOverlay : UserControl
         return _history.IsDirty;
     }
 
-    internal void Begin(ImageViewer viewer, NativeImage source, string sourcePath, bool animated)
+    internal void Begin(ImageViewer viewer, NativeImage source, string sourcePath, bool animated, int turns = 0)
     {
         _viewer = viewer;
         _source = source;
@@ -211,7 +211,8 @@ public sealed partial class EditorOverlay : UserControl
         _sourceWidth = source.Info.Width;
         _sourceHeight = source.Info.Height;
         _history.Reset(EditState.Identity);
-        _live = EditState.Identity;
+        _live = EditState.Identity with { RotateQuarter = turns };
+        if (turns != 0) _history.Push(_live);
         _selectedAnnotation = -1;
         _comparing = false;
         _shownKey = default;
@@ -1505,7 +1506,7 @@ public sealed partial class EditorOverlay : UserControl
         try
         {
             choice = await SaveExportDialog.ShowAsync(XamlRoot, ActualTheme, _sourcePath, _sourceHdr, _sourceAnimated,
-                                                      DimChanged);
+                                                      DimChanged, allowOverwriteOption: Imaging.ArchiveBook.For(_sourcePath) == null);
             if (choice is null || choice.Action == SaveAction.Cancel)
             {
                 return;
@@ -1522,7 +1523,7 @@ public sealed partial class EditorOverlay : UserControl
             else
             {
                 dest = NativeEdit.PickSavePath(WindowHandleProvider?.Invoke() ?? nint.Zero,
-                    System.IO.Path.GetDirectoryName(_sourcePath), System.IO.Path.GetFileNameWithoutExtension(_sourcePath) + "_edited",
+                    Imaging.ArchiveBook.ExportFolder(_sourcePath), System.IO.Path.GetFileNameWithoutExtension(_sourcePath) + "_edited",
                     choice.Format);
                 if (dest is null)
                 {

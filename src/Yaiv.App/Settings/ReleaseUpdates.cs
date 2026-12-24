@@ -61,7 +61,10 @@ internal static class ReleaseUpdates
         MaxResponseContentBufferSize = 1024 * 1024,
     };
 
-    internal static async Task<PublishedRelease> FetchAsync(CancellationToken token)
+    internal static async Task<PublishedRelease> FetchAsync(CancellationToken token) =>
+        (await FetchPackageAsync(token).ConfigureAwait(false)).Release;
+
+    internal static async Task<UpdatePackage> FetchPackageAsync(CancellationToken token)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint);
         request.Headers.UserAgent.ParseAdd("Yaiv");
@@ -69,7 +72,7 @@ internal static class ReleaseUpdates
         using var response = await Client.SendAsync(request, token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         using var data = JsonDocument.Parse(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false));
-        return PublishedRelease.Parse(data.RootElement);
+        return UpdatePackage.Parse(data.RootElement);
     }
 
     private static string CachePath => Path.Combine(AppSettings.DataDirectory, "latest-release.txt");

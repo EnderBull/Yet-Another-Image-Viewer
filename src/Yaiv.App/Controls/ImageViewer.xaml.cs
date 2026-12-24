@@ -412,6 +412,31 @@ public sealed partial class ImageViewer : UserControl
             y - centerY * _viewport.ImageHeight * _viewport.Scale - _viewport.OffsetY);
     }
 
+    internal bool WheelScroll, AutoWidth;
+    internal int Turns;
+    private bool _fitWidth;
+    internal void ReleasePan() { _panning = false; Host.ReleasePointerCaptures(); }
+    internal bool Pannable => _hasImage && NativeMethods.ViewportCanPan(in _viewport) != 0;
+    internal void FitWidth(bool animate = true, bool top = true)
+    {
+        if (!_hasImage || _astroGrid) return;
+        _fitWidth = true;
+        if (_viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0) return;
+        var t = _viewport;
+        bool swapped = (Turns & 1) != 0;
+        double width = swapped ? t.ViewHeight : t.ViewWidth;
+        double scale = width / (swapped ? t.ImageHeight : t.ImageWidth);
+        NativeMethods.ViewportZoomTo(ref t, scale, t.ViewWidth / 2, t.ViewHeight / 2);
+        if (top)
+        {
+            double extent = (swapped ? t.ImageWidth : t.ImageHeight) * t.Scale;
+            NativeMethods.ViewportPan(ref t, Turns == 1 ? extent : Turns == 3 ? -extent : 0,
+                Turns == 0 ? extent : Turns == 2 ? -extent : 0);
+        }
+        if (animate) BeginTransitionTo(t);
+        else { StopAnimation(); _viewport = t; _targetScale = t.Scale; ApplyView(); }
+    }
+
     public void BeginImage(double sourceWidth, double sourceHeight, bool restoreLock = false)
     {
         StopAnimation();
@@ -420,6 +445,7 @@ public sealed partial class ImageViewer : UserControl
         _previewBitmap = null;
         _fullBitmap = null;
 
+        _fitWidth = false;
         _sourceWidth = sourceWidth;
         _sourceHeight = sourceHeight;
         _hasImage = true;
@@ -431,6 +457,10 @@ public sealed partial class ImageViewer : UserControl
         if (restoreLock && _lockedView is { } locked)
         {
             RestoreView(locked, locked.Scale);
+        }
+        else if (restoreLock && AutoWidth && WheelScroll && !_astroGrid && ((Turns & 1) == 0 ? _sourceHeight > _sourceWidth * 1.55 : _sourceWidth > _sourceHeight * 1.55))
+        {
+            FitWidth(false);
         }
         if (_astroGrid)
         {
@@ -570,6 +600,10 @@ public sealed partial class ImageViewer : UserControl
         if (_lockedView is { } locked)
         {
             RestoreView(locked, locked.Scale);
+        }
+        else if (AutoWidth && WheelScroll && !_astroGrid && ((Turns & 1) == 0 ? _sourceHeight > _sourceWidth * 1.55 : _sourceWidth > _sourceHeight * 1.55))
+        {
+            FitWidth(false);
         }
         else if (_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit)
         {
@@ -818,6 +852,7 @@ public sealed partial class ImageViewer : UserControl
             return;
         }
         NativeViewport target = _viewport;
+        _fitWidth = false;
         NativeMethods.ViewportFit(ref target);
         if (animate)
         {
@@ -840,6 +875,7 @@ public sealed partial class ImageViewer : UserControl
             return;
         }
         NativeViewport target = _viewport;
+        _fitWidth = false;
         NativeMethods.ViewportActualSize(ref target, _viewport.ViewWidth / 2, _viewport.ViewHeight / 2);
         if (animate)
         {
@@ -857,6 +893,7 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>Sets zoom directly from the bottom slider, anchored at the viewport center.</summary>
     public void ZoomToScale(double targetScale, bool animate = false)
     {
+        _fitWidth = false;
         _rawActualSizeRequested = false;
         if (!_hasImage || targetScale <= 0)
         {
@@ -938,6 +975,7 @@ public sealed partial class ImageViewer : UserControl
         {
             double x = Math.Clamp(_lastCanvasPointer?.X ?? Host.ActualWidth / 2, 0, Host.ActualWidth);
             double y = Math.Clamp(_lastCanvasPointer?.Y ?? Host.ActualHeight / 2, 0, Host.ActualHeight);
+            _fitWidth = false;
             NativeMethods.ViewportZoomTo(ref next, next.Scale * scaleFactor, x * r, y * r);
         }
         if (dx != 0 || dy != 0)
@@ -1577,6 +1615,7 @@ public sealed partial class ImageViewer : UserControl
         }
         double r = RasterScale;
         NativeMethods.ViewportSetViewSize(ref _viewport, e.NewSize.Width * r, e.NewSize.Height * r);
+        if (_fitWidth && !_astroGrid) FitWidth(false, e.PreviousSize.Width <= 0 || e.PreviousSize.Height <= 0);
         if (!_animating)
         {
             _targetScale = _viewport.Scale;
@@ -1589,6 +1628,7 @@ public sealed partial class ImageViewer : UserControl
         // DPI change (window moved to another monitor): physical view size changes.
         double r = sender.RasterizationScale;
         NativeMethods.ViewportSetViewSize(ref _viewport, Host.ActualWidth * r, Host.ActualHeight * r);
+        if (_fitWidth && !_astroGrid) FitWidth(false, false);
         ApplyView(remember: false);
         RefreshDisplay();
     }
@@ -1606,6 +1646,17 @@ public sealed partial class ImageViewer : UserControl
             return;
         }
         bool ctrl = (e.KeyModifiers & Windows.System.VirtualKeyModifiers.Control) != 0;
+        if (WheelScroll && !ctrl)
+        {
+            e.Handled = true;
+            if (_astroGrid) return;
+            var t = _transitionActive ? _transTargetViewport : _viewport;
+            double dy = delta * RasterScale * 0.8;
+            NativeMethods.ViewportPan(ref t, Turns == 1 ? dy : Turns == 3 ? -dy : 0,
+                Turns == 0 ? dy : Turns == 2 ? -dy : 0);
+            BeginTransitionTo(t);
+            return;
+        }
         if (WheelNavigates && !ctrl)
         {
             // One image per wheel notch (120); precision touchpads send smaller steps.
@@ -1619,6 +1670,7 @@ public sealed partial class ImageViewer : UserControl
             e.Handled = true;
             return;
         }
+        _fitWidth = false;
         _wheelAccumulator = 0;
         double r = RasterScale;
         _transitionActive = false;
@@ -1690,6 +1742,7 @@ public sealed partial class ImageViewer : UserControl
         Point position = e.GetPosition(Host);
         double r = RasterScale;
         NativeViewport target = _viewport;
+        _fitWidth = false;
         NativeMethods.ViewportToggleFitActual(ref target, position.X * r, position.Y * r);
         _rawActualSizeRequested = _cameraPreview && !_fullLoaded && target.Scale == 1.0;
         BeginTransitionTo(target);

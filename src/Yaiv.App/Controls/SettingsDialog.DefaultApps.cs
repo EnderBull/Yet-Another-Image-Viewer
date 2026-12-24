@@ -58,7 +58,7 @@ internal static partial class SettingsDialog
             reading = true;
             try
             {
-                var formats = await Task.Run(() => NativeMethods.SupportedExtensions()
+                var formats = await Task.Run(() => NativeMethods.SupportedExtensions().Concat(new[] { "cbz", "cbr", "cb7", "cbt" })
                         // Compound FITS suffixes cannot be associated without taking over .gz.
                         .Where(extension => !extension.TrimStart('.').Contains('.'))
                         .Select(extension => extension.StartsWith('.') ? extension : "." + extension)

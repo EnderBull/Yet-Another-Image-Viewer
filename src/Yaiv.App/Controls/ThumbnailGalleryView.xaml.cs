@@ -1452,6 +1452,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
     private void OnCanvasDragStarting(UIElement sender, DragStartingEventArgs args)
     {
+        if (SelectedEntries.Count > 0 && Imaging.ArchiveBook.For(SelectedEntries[0].PrimaryPath) != null) { args.Cancel = true; return; }
         IReadOnlyList<GalleryEntry> entries = SelectedEntries;
         if (entries.Count == 0)
         {

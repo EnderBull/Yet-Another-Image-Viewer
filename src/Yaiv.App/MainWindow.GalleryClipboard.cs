@@ -42,6 +42,7 @@ public sealed partial class MainWindow
 
     private async Task PublishFilesAsync(bool cut)
     {
+        if (BlockBookChanges()) return;
         if (AnyDialogOpen || !_galleryMode || _gallery is null) return;
         var groups = _gallery.SelectedEntries.Select(e => e.Files.ToArray()).ToArray();
         if (groups.Length == 0) { ShowHint("请先选择要操作的图片"); return; }
@@ -100,6 +101,7 @@ public sealed partial class MainWindow
 
     private async Task PasteFilesAsync()
     {
+        if (BlockBookChanges()) return;
         if (_preparingPaste || AnyDialogOpen || !_galleryMode || BrowseDirectory is not string folder) return;
         if (_publishingFiles) { ShowHint("正在准备文件，请稍后粘贴"); return; }
         int open = _openGeneration;

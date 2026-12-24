@@ -46,12 +46,13 @@ public sealed partial class MainWindow
             int face = _ddsIndex;
             var flags = NativeDecodeFlags.NoHdrPromotion;
             if (ImageIsAstronomical && _fitsLinear) flags |= NativeDecodeFlags.FitsLinear;
+            int turns = CurrentTurns;
             using var pixels = await Task.Run(() =>
             {
-                if (useSnapshot) return snapshot?.ConvertToBgra8();
+                if (useSnapshot) return RotatedBitmap(snapshot, turns);
                 NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 6000, 6000, null,
                                    out var decoded, decodeFlags: flags);
-                return decoded;
+                using (decoded) return RotatedBitmap(decoded, turns);
             });
             if (face != _ddsIndex || !IsShownFile(path, sequence)) return;
             if (pixels is null || pixels.Info.Width > 16384 || pixels.Info.Height > 16384 ||

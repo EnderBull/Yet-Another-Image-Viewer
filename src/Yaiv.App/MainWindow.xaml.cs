@@ -104,6 +104,8 @@ public sealed partial class MainWindow : Window
     private VirtualKey _heldKey = VirtualKey.None;
     private int _heldDirection;
     private bool _settingsOpen;
+    private bool _updateAfterSettings;
+    internal void QueueUpdateAfterSettings() => _updateAfterSettings = true;
     private bool _rawFallbackHintShown;
 
     // Phase 3A: animation, ICO sizes, SVG re-rasterisation (UI thread only).
@@ -188,6 +190,7 @@ public sealed partial class MainWindow : Window
         _deleteDoubleTapTimer = CreateTimer(DeleteDoubleTapWindow, OnDeleteDoubleTapExpired);
 
         SetupWindowChrome();
+        SetupViewing();
         AppWindow.Closing += OnAppWindowClosing;
         ApplyAppearance();
         InitializeDockedTreeLayout();
@@ -281,6 +284,8 @@ public sealed partial class MainWindow : Window
 
         Closed += (_, _) =>
         {
+            _download?.Cancel();
+            _openingBook?.Cancel();
             ++_openGeneration;
             _openingPreview?.TrySetResult(null);
             ResetDds(null);
@@ -306,6 +311,7 @@ public sealed partial class MainWindow : Window
             _galleryThumbs?.Dispose();
             _transfers?.Dispose();  // cancels running copies (their partial files are removed)
             _loader.Dispose();
+            _book?.Dispose();
             _cache?.Dispose();  // joins the native workers and returns every cached frame to the OS
             _cache = null;
             _list?.Dispose();
@@ -415,8 +421,8 @@ public sealed partial class MainWindow : Window
 
     private SizeInt32 UpdateMinimumWindowSize(RectInt32? workArea = null)
     {
-        const int minimumWidthDip = 920;
-        const int minimumHeightDip = 600;
+        int minimumWidthDip = _displayMode == 1 ? 300 : 920;
+        int minimumHeightDip = _displayMode == 1 ? 180 : 600;
         double scale = WindowChrome.DpiScale(WindowNative.GetWindowHandle(this));
         int width = (int)Math.Ceiling(minimumWidthDip * scale);
         int height = (int)Math.Ceiling(minimumHeightDip * scale);
@@ -644,7 +650,7 @@ public sealed partial class MainWindow : Window
             AppWindow.Title = AppName;
             return;
         }
-        string name = Path.GetFileName(path);
+        string name = _book?.Label(path) ?? Path.GetFileName(path);
         TitleText.Text = name;
         AppWindow.Title = $"{name} - {AppName}";
     }
@@ -931,6 +937,7 @@ public sealed partial class MainWindow : Window
 
     private void RememberBrowseFolder(string? folder)
     {
+        if (_book != null) folder = Path.GetDirectoryName(_book.Original);
         if (!string.IsNullOrEmpty(folder))
         {
             AppConfig.Gallery.RememberBrowseFolder(folder);
@@ -957,6 +964,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        _openingBook?.Cancel();
         int generation = ++_openGeneration;
         _openingPreview?.TrySetResult(null);
         bool isFile = File.Exists(path);
@@ -980,6 +988,17 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
+            if (isFile && ArchiveBook.Accepts(path))
+            {
+                var book = await OpenBookAsync(path, generation);
+                if (book == null) return;
+                ReleaseHeldKey();
+                StopAnimationPlayback();
+                SetBook(book);
+                path = book.First;
+            }
+            else if (isFile && NativeMethods.IsSupportedPath(path) != 0)
+                SetBook(ArchiveBook.For(path));
             if (isFile)
             {
                 // New target: stop playback and give the old folder's frames back to the OS now.
@@ -1010,7 +1029,8 @@ public sealed partial class MainWindow : Window
             }
 
             var list = new NativeImageList();
-            list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);  // Phase 4: persisted order
+            if (isFile && _book != null) list.SetSort(Interop.SortKey.NaturalName, false);
+            else list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             GalleryBuildOptions? galleryOptions = isFile ? null : GalleryBuildOptions.Capture(AppConfig.Gallery);
             var (status, galleryModel) = await Task.Run(() => OpenGalleryModel(list, path, galleryOptions));
             if (generation != _openGeneration)
@@ -1044,6 +1064,7 @@ public sealed partial class MainWindow : Window
             }
             if (!isFile)
             {
+                if (_book?.Folder != path) SetBook(null);
                 // The folder has pictures: only now leave the current one.
                 ReleaseHeldKey();
                 StopAnimationPlayback();
@@ -1076,6 +1097,7 @@ public sealed partial class MainWindow : Window
             {
                 _currentIndex = index;  // already decoding / shown by the first-paint loader
                 _shownIndex = index;
+                _book?.Prefetch(list, index);
                 UpdateIndexText(index);
             }
             else if (index >= 0)
@@ -1140,9 +1162,11 @@ public sealed partial class MainWindow : Window
             return;
         }
         _viewerMode = true;
+        ViewTools.Visibility = Visibility.Visible;
+        DispatcherQueue.TryEnqueue(() => { if (_viewerMode && !_editing) SetDisplay(AppConfig.Browse.WindowDisplay); });
         SetDropFeedback(false);
         ApplyViewerSettings();
-        Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
+        ApplyWheel();
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
         DockedTreeToggleButton.Visibility = Visibility.Collapsed;
@@ -1236,6 +1260,7 @@ public sealed partial class MainWindow : Window
 
     private NativeFrameCache? EnsureCache()
     {
+        if (_book != null) return null;
         if (_cache is not null)
         {
             return _cache;
@@ -1309,6 +1334,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
+                PrepareTurns(path);
                 Viewer.BeginImage(info.SourceWidth, info.SourceHeight, restoreLock: true);
                 Viewer.SetPreview(image);
             }
@@ -1564,6 +1590,7 @@ public sealed partial class MainWindow : Window
         CancelLuminance(clear: true);
         _loader.CancelFull();
         (uint width, uint height) = box ?? PreviewBox();
+        _book?.Focus(path);
         _loader.RequestPreview(_sequence, index, path, width, height);
         RestartDwellTimer();
     }
@@ -1612,6 +1639,7 @@ public sealed partial class MainWindow : Window
             }
             NativeImageInfo info = frame.Image!.Info;
             Viewer.SetAstroGrid(_astroGridEnabled && frame.Image.IsAstronomical && Viewer.SupportsAstroGrid, newImage: true);
+            PrepareTurns(frame.Path);
             Viewer.BeginImage(info.SourceWidth, info.SourceHeight, restoreLock: true);
             Viewer.SetPreview(frame.Image);
             if (frame.Index == -1 && frame.Sequence == _sequence && _viewerMode)
@@ -1620,6 +1648,7 @@ public sealed partial class MainWindow : Window
             }
             UpdateStatusBarMetadata(frame.Path, frame.Image);
             OnImageShown(frame.Path, frame.Image, playback: false);
+            if (_list != null && frame.Index >= 0) _book?.Prefetch(_list, frame.Index);
         }
     }
 
@@ -1744,6 +1773,11 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (_viewerMode && !AnyDialogOpen && !ctrl && !IsTextInputFocused() && HandleViewKey(e.Key, repeat))
+        {
+            e.Handled = true;
+            return;
+        }
         if (ctrl && e.Key == VirtualKey.O)
         {
             if (!repeat)
@@ -1983,7 +2017,7 @@ public sealed partial class MainWindow : Window
         _viewerSettingsApplied = true;
         Viewer.CanvasBackground = AppConfig.Viewer.TransparencyBackground;
         Viewer.HdrOutputEnabled = AppConfig.Viewer.HdrOutput;
-        Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
+        ApplyWheel();
     }
 
     /// <summary>
@@ -1992,6 +2026,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void OnImageShown(string path, NativeImage? image, bool playback)
     {
+        if (_displayMode == 1 && !playback && image != null) FitBorderless();
         _transitionFrameShown = true;
         _transition?.Release();  // Phase 6: the real picture is on screen, drop the flying copy
         StopAnimationPlayback();
@@ -2156,7 +2191,7 @@ public sealed partial class MainWindow : Window
                 toolsW += 16.0; // divider + spacing
             }
             double total = toolsW + 38.0; // ViewLockButton
-            if (showFitActual) total += 98.0; // Fit + 1:1 + divider
+            if (showFitActual) total += 136.0; // Fit + width + 1:1 + divider
             total += 48.0;                    // ZoomText
             if (showStepZoom) total += 74.0;  // ZoomOut + ZoomIn
             if (showSlider) total += 130.0;   // ZoomSlider
@@ -2181,6 +2216,8 @@ public sealed partial class MainWindow : Window
         ZoomOutButton.Visibility = showStepZoom ? Visibility.Visible : Visibility.Collapsed;
         ZoomInButton.Visibility = showStepZoom ? Visibility.Visible : Visibility.Collapsed;
         FormatText.Visibility = showFormat ? Visibility.Visible : Visibility.Collapsed;
+        FitWidthButton.IsEnabled = !AstroGridActive;
+        FitWidthButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
         FitButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
         ActualSizeButton.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
         ZoomDivider.Visibility = showFitActual ? Visibility.Visible : Visibility.Collapsed;
@@ -2803,6 +2840,7 @@ public sealed partial class MainWindow : Window
     private async void ScheduleUpdateCheck()
     {
         _updateLifetime?.Cancel();
+        if (_pendingInstaller != null) return;
         ReleaseLink.Visibility = Visibility.Collapsed;
         if (!AppConfig.Browse.CheckForUpdates || _closing) return;
         using var lifetime = new CancellationTokenSource();
@@ -2822,7 +2860,7 @@ public sealed partial class MainWindow : Window
                     if (result.Notification is { } latest)
                     {
                         ReleaseLink.Content = $"新版 {latest.Version}";
-                        ReleaseLink.NavigateUri = latest.Page;
+                        ReleaseLink.NavigateUri = null;
                         ReleaseLink.Visibility = Visibility.Visible;
                     }
                     else ReleaseLink.Visibility = Visibility.Collapsed;
@@ -2864,6 +2902,8 @@ public sealed partial class MainWindow : Window
             {
                 return;
             }
+            bool displayChanged = AppConfig.Browse.WindowDisplay != updated.Browse.WindowDisplay;
+            bool scrollChanged = AppConfig.Browse.Wheel != updated.Browse.Wheel || AppConfig.Browse.AutoWidth != updated.Browse.AutoWidth;
             AppConfig.Cache = updated.Cache;
             AppConfig.Browse = updated.Browse;
             AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
@@ -2880,7 +2920,13 @@ public sealed partial class MainWindow : Window
             ApplyAppearance();
             ApplyFrostedStyle(renderImmediately: true);
             Viewer.CanvasBackground = updated.TransparencyBackground;
-            Viewer.WheelNavigates = updated.Browse.Wheel == WheelAction.Navigate;
+            ApplyWheel();
+            if (_viewerMode && !_editing)
+            {
+                if (displayChanged) SetDisplay(updated.Browse.WindowDisplay);
+                if (scrollChanged && Viewer.WheelScroll && Viewer.AutoWidth && Viewer.SourceHeight > Viewer.SourceWidth * 1.55)
+                    Viewer.FitWidth();
+            }
             ApplyFilmstripSettings();
             UpdateImageTools();
             ConfigureThumbnailCache();
@@ -2896,6 +2942,11 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
+            if (_updateAfterSettings)
+            {
+                _updateAfterSettings = false;
+                DispatcherQueue.TryEnqueue(RequestUpdate);
+            }
             UpdateGlassSuppression();
             if (_viewerMode)
             {
@@ -2948,6 +2999,7 @@ public sealed partial class MainWindow : Window
         }
         // The picker filters on the last suffix. The decoder still checks the full name.
         if (extensions.Contains("fits.gz")) picker.FileTypeFilter.Add(".gz");
+        foreach (var ext in ArchiveBook.Extensions) if (ext != ".tar.gz") picker.FileTypeFilter.Add(ext);
         StorageFile? file = await picker.PickSingleFileAsync();
         if (file is not null && !string.IsNullOrEmpty(file.Path))
         {
@@ -3179,6 +3231,8 @@ public sealed partial class MainWindow : Window
 
     private void BeginEditing(string path, NativeImage source, bool animated)
     {
+        SetDisplay(0);
+        LayoutTurn(0, false);
         _editing = true;
         Viewer.LockView(false);
         UpdateViewLockButton();
@@ -3193,7 +3247,7 @@ public sealed partial class MainWindow : Window
         _loader.CancelFull();
         _dwellTimer.Stop();
         _fitsCancel?.Cancel();
-        Viewer.WheelNavigates = false;
+        Viewer.WheelNavigates = Viewer.WheelScroll = false;
         StatusBar.Visibility = Visibility.Collapsed;
         TitleLeftButtons.Visibility = Visibility.Collapsed;
         UpdateTitleBarInsets();
@@ -3204,7 +3258,7 @@ public sealed partial class MainWindow : Window
         UpdateGlassSuppression();
         EditorOverlay editor = EnsureEditor();
         EditorHost.Visibility = Visibility.Visible;
-        editor.Begin(Viewer, source, path, animated);
+        editor.Begin(Viewer, source, path, animated, CurrentTurns);
         UpdateTitle(path);
     }
 
@@ -3214,7 +3268,7 @@ public sealed partial class MainWindow : Window
         SyncAstroGridPrefetch();
         EditorHost.Visibility = Visibility.Collapsed;
         Viewer.Margin = new Thickness(0);
-        Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
+        ApplyWheel();
         StatusBar.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
         TitleLeftButtons.Visibility = Visibility.Visible;
         EditButton.Visibility = _viewerMode ? Visibility.Visible : Visibility.Collapsed;
@@ -3237,6 +3291,7 @@ public sealed partial class MainWindow : Window
         switch (exit.Kind)
         {
             case EditorExitKind.Overwritten:
+                if (_currentPath is not null) _turns.Remove(_currentPath);
                 // The file changed on disk: forget every cached rendition of it.
                 _cache?.Clear();
                 ReloadCurrentAfterEdit();
@@ -3368,7 +3423,7 @@ public sealed partial class MainWindow : Window
         {
             string? directory = _list?.Directory ??
                                 (_currentPath is not null ? Path.GetDirectoryName(_currentPath) : null);
-            _ = _tree!.RevealAsync(directory);
+            _ = _tree!.RevealAsync(_book == null ? directory : Path.GetDirectoryName(_book.Original));
         }
         else if (_viewerMode)
         {
@@ -3788,6 +3843,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RequestDelete()
     {
+        if (BlockBookChanges()) return;
         if (_list is null || _currentPath is null || _currentIndex < 0 || AnyDialogOpen ||
             _restoreInProgress || _deleteInProgress || RootGrid.XamlRoot is null || !IsShownFile(_currentPath, _sequence))
         {
@@ -4007,6 +4063,7 @@ public sealed partial class MainWindow : Window
         BackButton.Visibility = Visibility.Collapsed;
         _infoRenderedSequence = -1;
         _sequence++;
+        ExitViewing();
         _viewerMode = false;
         ResetDds(null);
         Viewer.Clear();

@@ -7,7 +7,7 @@ namespace Yaiv.App.Controls;
 
 internal static partial class SettingsDialog
 {
-    private static Border CreateUpdateCard(BrowseSettings browse, CancellationToken lifetime)
+    private static Border CreateUpdateCard(BrowseSettings browse, CancellationToken lifetime, Action install)
     {
         var automatic = new CheckBox { Content = "自动检查更新", IsChecked = browse.CheckForUpdates };
         automatic.Checked += (_, _) => browse.CheckForUpdates = true;
@@ -28,7 +28,8 @@ internal static partial class SettingsDialog
         }
         ignore.Click += (_, _) => browse.IgnoredRelease = ignore.IsChecked == true ? selected : "";
         if (cached?.IsUpdate == true) ShowIgnore(cached);
-        var download = new HyperlinkButton { Visibility = Visibility.Collapsed };
+        var download = new Button { Visibility = Visibility.Collapsed };
+        download.Click += (_,_) => install();
         var details = new HyperlinkButton { Content = "更新说明", Visibility = Visibility.Collapsed };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         row.Children.Add(check);
@@ -52,11 +53,10 @@ internal static partial class SettingsDialog
                 }
                 ShowIgnore(latest);
                 status.Text = $"发现新版本 {latest.Tag}";
-                download.Content = latest.HasInstaller ? "从 GitHub 下载" : "打开 GitHub 发布页";
-                download.NavigateUri = latest.Download;
+                download.Content = "保存设置并查看更新";
                 download.Visibility = Visibility.Visible;
                 details.NavigateUri = latest.Page;
-                details.Visibility = latest.HasInstaller ? Visibility.Visible : Visibility.Collapsed;
+                details.Visibility = Visibility.Visible;
             }
             catch (Exception)
             {

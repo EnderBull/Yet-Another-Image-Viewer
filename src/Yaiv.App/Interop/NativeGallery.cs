@@ -20,7 +20,7 @@ internal sealed class GalleryEntry
     public ulong TotalSize { get; init; }
     public DateTime ModifiedUtc { get; init; }
 
-    public string Name => Path.GetFileName(PrimaryPath);
+    public string Name => Imaging.ArchiveBook.For(PrimaryPath)?.Label(PrimaryPath) ?? Path.GetFileName(PrimaryPath);
 
     public bool IsPair => CompanionPath is not null;
 

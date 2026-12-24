@@ -268,7 +268,8 @@ internal sealed class GalleryThumbnailService : IDisposable
             NativeImage? image = null;
             try
             {
-                status = NativeGallery.DecodeThumbnail(job.Path, job.DecodeEdge, _useDiskCache, job.Cancellation, out image);
+                if (!ArchiveBook.Ready(job.Path)) { status = NativeStatus.Failed; }
+                else status = NativeGallery.DecodeThumbnail(job.Path, job.DecodeEdge, _useDiskCache && ArchiveBook.For(job.Path) == null, job.Cancellation, out image);
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {

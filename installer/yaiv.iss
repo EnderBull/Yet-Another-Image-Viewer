@@ -150,6 +150,32 @@ Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\shell\open\com
 #endsub
 #for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} RegisterFormat
 
+; Comic archives only. General-purpose archives keep their existing handlers.
+Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: ".cbz"; ValueData: ""; Tasks: assoc
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbz"; ValueData: "Yaiv.Comic.CBZ"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cbz\OpenWithProgids"; ValueType: string; ValueName: "Yaiv.Comic.CBZ"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBZ"; ValueType: string; ValueData: "{cm:AssociatedImageType,CBZ}"; Tasks: assoc; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBZ\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExe}"",0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBZ\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: ".cbr"; ValueData: ""; Tasks: assoc
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbr"; ValueData: "Yaiv.Comic.CBR"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cbr\OpenWithProgids"; ValueType: string; ValueName: "Yaiv.Comic.CBR"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBR"; ValueType: string; ValueData: "{cm:AssociatedImageType,CBR}"; Tasks: assoc; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBR\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExe}"",0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBR\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: ".cb7"; ValueData: ""; Tasks: assoc
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cb7"; ValueData: "Yaiv.Comic.CB7"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cb7\OpenWithProgids"; ValueType: string; ValueName: "Yaiv.Comic.CB7"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CB7"; ValueType: string; ValueData: "{cm:AssociatedImageType,CB7}"; Tasks: assoc; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CB7\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExe}"",0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CB7\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: ".cbt"; ValueData: ""; Tasks: assoc
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbt"; ValueData: "Yaiv.Comic.CBT"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\.cbt\OpenWithProgids"; ValueType: string; ValueName: "Yaiv.Comic.CBT"; ValueData: ""; Tasks: assoc; Flags: uninsdeletevalue uninsdeletekeyifempty
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT"; ValueType: string; ValueData: "{cm:AssociatedImageType,CBT}"; Tasks: assoc; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExe}"",0"; Tasks: assoc
+Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
+
 ; Attach handlers to Yaiv's own ProgIDs. ARM64 Explorer keeps the Windows handler.
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv JPEG Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
 Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#JpegThumbnailFileName}"; Tasks: assoc; Check: not IsArm64

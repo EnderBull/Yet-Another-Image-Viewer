@@ -266,7 +266,7 @@ public sealed partial class MainWindow
         }
         if (!collapsed)
         {
-            _ = EnsureDockedTree().RevealAsync(BrowseDirectory);
+            _ = EnsureDockedTree().RevealAsync(_book == null ? BrowseDirectory : Path.GetDirectoryName(_book.Original));
         }
         AnimateDockedTree(collapsed);
         if (_galleryMode)
@@ -411,7 +411,7 @@ public sealed partial class MainWindow
         string? directory = BrowseDirectory;
         if (!DockedTreeCollapsed)
         {
-            _ = EnsureDockedTree().RevealAsync(directory);
+            _ = EnsureDockedTree().RevealAsync(_book == null ? directory : Path.GetDirectoryName(_book.Original));
         }
         UpdateTitle(directory is null ? null : Path.TrimEndingDirectorySeparator(directory));
         if (directory is not null && string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory))))
@@ -440,6 +440,7 @@ public sealed partial class MainWindow
         _awaitFullIndex = -1;
         _sequence++;
         _shownIndex = -1;
+        ExitViewing();
         _viewerMode = false;
         ResetDds(null);
         Viewer.Clear();
@@ -709,6 +710,7 @@ public sealed partial class MainWindow
         var menu = new MenuFlyout();
         if (args.EntryIndex < 0)
         {
+            if (_book != null) return;
             AddClipboardCommands(menu, selection: false);
             menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position });
             return;
@@ -721,6 +723,7 @@ public sealed partial class MainWindow
             : selected[0];
         open.Click += (_, _) => OpenFromGallery(clicked);
         menu.Items.Add(open);
+        if (_book != null) { menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position }); return; }
         menu.Items.Add(new MenuFlyoutSeparator());
         AddClipboardCommands(menu, selection: true);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -823,10 +826,12 @@ public sealed partial class MainWindow
             }
         }
 
-        menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
-        menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
-        menu.Items.Add(new MenuFlyoutSeparator());
-
+        if (_book == null)
+        {
+            menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
+            menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
+            menu.Items.Add(new MenuFlyoutSeparator());
+        }
         var edit = new MenuFlyoutItem
         {
             Text = "编辑",
@@ -835,10 +840,11 @@ public sealed partial class MainWindow
         };
         edit.Click += (_, _) => _ = EnterEditorAsync();
         menu.Items.Add(edit);
+        AddViewCommands(menu);
 
         var saveAs = new MenuFlyoutItem
         {
-            Text = "另存为…",
+            Text = CurrentTurns == 0 ? "另存为…" : "保存旋转结果为…",
             Icon = new FontIcon { Glyph = "\uE792" },
             KeyboardAcceleratorTextOverride = "Ctrl+S",
         };
@@ -875,7 +881,7 @@ public sealed partial class MainWindow
                 RequestDelete();
             }
         };
-        menu.Items.Add(delete);
+        if (_book == null) menu.Items.Add(delete);
         menu.Items.Add(new MenuFlyoutSeparator());
 
         var copyImage = new MenuFlyoutItem
@@ -927,7 +933,7 @@ public sealed partial class MainWindow
             return;
         }
         var package = new DataPackage();
-        package.SetText(_currentPath);
+        package.SetText(_book?.Original ?? _currentPath);
         Clipboard.SetContent(package);
         ShowHint("已复制路径");
     }
@@ -959,7 +965,7 @@ public sealed partial class MainWindow
     }
 
     private string? PickExportDestination(string sourcePath, string suggestedStem, ExportFormat format) =>
-        NativeEdit.PickSavePath(WindowNative.GetWindowHandle(this), Path.GetDirectoryName(sourcePath), suggestedStem, format);
+        NativeEdit.PickSavePath(WindowNative.GetWindowHandle(this), ArchiveBook.ExportFolder(sourcePath), suggestedStem, format);
 
     private async Task SaveCurrentAsAsync()
     {
@@ -1011,7 +1017,8 @@ public sealed partial class MainWindow
             return;
         }
         var request = new ExportRequest(choice.Format, choice.Hdr, choice.Quality, choice.KeepExif, AllowOverwrite: true);
-        int status = await Task.Run(() => NativeEdit.Export(full, path, dest, EditState.Identity, request, null));
+        var state = EditState.Identity with { RotateQuarter = CurrentTurns };
+        int status = await Task.Run(() => NativeEdit.Export(full, path, dest, state, request, null));
         if (status != NativeStatus.Ok)
         {
             ShowHint($"保存失败：{DescribeStatus(status)}");
@@ -1296,6 +1303,7 @@ public sealed partial class MainWindow
 
     private void OnGalleryAction(GalleryAction action)
     {
+        if (BlockBookChanges()) return;
         switch (action)
         {
             case GalleryAction.CopyTo:
@@ -1372,6 +1380,7 @@ public sealed partial class MainWindow
     private void StartTransfer(TransferKind kind, IReadOnlyList<IReadOnlyList<string>> groups, string folder, bool remember,
                                Func<string, bool>? matchesShownFile = null, uint? cutSequence = null)
     {
+        if (BlockBookChanges()) return;
         if (groups.Count == 0 || _confirmingClose || _closing || _restoreInProgress)
         {
             return;
@@ -1503,6 +1512,7 @@ public sealed partial class MainWindow
 
     private async Task RenameSelectionAsync()
     {
+        if (BlockBookChanges()) return;
         XamlRoot? root = RootGrid.XamlRoot;
         if (_gallery is null || _galleryThumbs is null || root is null || AnyDialogOpen)
         {
@@ -1560,6 +1570,7 @@ public sealed partial class MainWindow
 
     private async Task DeleteSelectionAsync()
     {
+        if (BlockBookChanges()) return;
         XamlRoot? root = RootGrid.XamlRoot;
         if (_gallery is null || root is null || AnyDialogOpen)
         {

@@ -19,104 +19,6 @@
             <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <!-- ============ Row 0: Merged Win11 title bar (top-left Edit/Settings + centred file name) ============ -->
-        <Grid x:Name="AppTitleBar" Height="32" Background="Transparent">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-
-            <StackPanel x:Name="TitleLeftButtons"
-                        Grid.Column="0"
-                        Margin="6,0,0,0"
-                        Orientation="Horizontal"
-                        Spacing="2"
-                        VerticalAlignment="Center">
-                <!-- Phase 6 (decision Q17): back from the single-picture viewer to the folder's grid -->
-                <Button x:Name="BackButton"
-                        Click="BackButton_Click"
-                        Height="26"
-                        Padding="8,0"
-                        Visibility="Collapsed"
-                        Style="{StaticResource StatusBarButtonStyle}"
-                        ToolTipService.ToolTip="返回缩略图 (Backspace / Esc)"
-                        AutomationProperties.Name="返回缩略图">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <FontIcon FontSize="12"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                  Glyph="&#xE72B;" />
-                        <TextBlock FontSize="12"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="返回" />
-                    </StackPanel>
-                </Button>
-
-                <!-- Docked folder tree for the welcome and gallery canvas -->
-                <Button x:Name="DockedTreeToggleButton"
-                        Click="DockedTreeToggleButton_Click"
-                        Height="26"
-                        Padding="8,0"
-                        Style="{StaticResource StatusBarButtonStyle}"
-                        ToolTipService.ToolTip="显示 / 隐藏目录树 (Ctrl+B)"
-                        AutomationProperties.Name="显示或隐藏目录树">
-                    <FontIcon FontSize="13"
-                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                              Glyph="&#xE8A0;" />
-                </Button>
-
-                <Button x:Name="EditButton"
-                        Click="EditButton_Click"
-                        Height="26"
-                        Padding="8,0"
-                        Visibility="Collapsed"
-                        Style="{StaticResource StatusBarButtonStyle}"
-                        ToolTipService.ToolTip="编辑 (E)"
-                        AutomationProperties.Name="编辑">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <FontIcon FontSize="12"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                  Glyph="&#xE70F;" />
-                        <TextBlock FontSize="12"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="编辑" />
-                    </StackPanel>
-                </Button>
-
-                <Button x:Name="CacheSettingsButton"
-                        Click="CacheSettingsButton_Click"
-                        Height="26"
-                        Padding="8,0"
-                        Style="{StaticResource StatusBarButtonStyle}"
-                        ToolTipService.ToolTip="设置 (Ctrl+,)"
-                        AutomationProperties.Name="设置">
-                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
-                        <FontIcon FontSize="12"
-                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                  Glyph="&#xE713;" />
-                        <TextBlock FontSize="12"
-                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                   Text="设置" />
-                    </StackPanel>
-                </Button>
-                <HyperlinkButton x:Name="ReleaseLink" Visibility="Collapsed"
-                                 Height="26" Padding="6,0" FontSize="12"
-                                 ToolTipService.ToolTip="在 GitHub 查看新版本和下载链接" />
-            </StackPanel>
-
-            <!-- Dedicated drag region excluding the top-left buttons so clicks/hover stay 100% native -->
-            <Grid x:Name="TitleDragArea" Grid.Column="1" Background="Transparent" />
-
-            <TextBlock x:Name="TitleText"
-                       Grid.ColumnSpan="2"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Center"
-                       IsHitTestVisible="False"
-                       Style="{StaticResource CaptionTextBlockStyle}"
-                       Text="盯帧"
-                       TextTrimming="CharacterEllipsis"
-                       TextWrapping="NoWrap" />
-        </Grid>
-
         <!-- ============ Row 1: Main viewing canvas + Apple Liquid Glass floating controls ============ -->
         <Grid x:Name="ContentHost" Grid.Row="1" Background="Transparent">
 
@@ -470,6 +372,120 @@
             </Border>
         </Grid>
 
+        <!-- ============ Row 0: Merged Win11 title bar (top-left Edit/Settings + centred file name) ============ -->
+        <Grid x:Name="AppTitleBar" Height="32" Background="Transparent">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel x:Name="TitleLeftButtons"
+                        Grid.Column="0"
+                        Margin="6,0,0,0"
+                        Orientation="Horizontal"
+                        Spacing="2"
+                        VerticalAlignment="Center">
+                <!-- Phase 6 (decision Q17): back from the single-picture viewer to the folder's grid -->
+                <Button x:Name="BackButton"
+                        Click="BackButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="返回缩略图 (Backspace / Esc)"
+                        AutomationProperties.Name="返回缩略图">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE72B;" />
+                        <TextBlock FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="返回" />
+                    </StackPanel>
+                </Button>
+
+                <!-- Docked folder tree for the welcome and gallery canvas -->
+                <Button x:Name="DockedTreeToggleButton"
+                        Click="DockedTreeToggleButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="显示 / 隐藏目录树 (Ctrl+B)"
+                        AutomationProperties.Name="显示或隐藏目录树">
+                    <FontIcon FontSize="13"
+                              Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                              Glyph="&#xE8A0;" />
+                </Button>
+
+                <Button x:Name="EditButton"
+                        Click="EditButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="编辑 (E)"
+                        AutomationProperties.Name="编辑">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE70F;" />
+                        <TextBlock FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="编辑" />
+                    </StackPanel>
+                </Button>
+
+                <StackPanel x:Name="ViewTools" Orientation="Horizontal" Visibility="Collapsed" Spacing="2">
+                    <Button Click="TurnRight" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="顺时针旋转 (R)" AutomationProperties.Name="顺时针旋转">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon Glyph="&#xE7AD;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock Text="旋转" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                    </Button>
+                    <Button Click="FullClick" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="切换全屏 (F11)" AutomationProperties.Name="全屏">
+                        <StackPanel Orientation="Horizontal" Spacing="5">
+                            <FontIcon x:Name="FullscreenIcon" Glyph="&#xE740;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <TextBlock x:Name="FullscreenLabel" Text="全屏" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+                <Button x:Name="CacheSettingsButton"
+                        Click="CacheSettingsButton_Click"
+                        Height="26"
+                        Padding="8,0"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="设置 (Ctrl+,)"
+                        AutomationProperties.Name="设置">
+                    <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
+                        <FontIcon FontSize="12"
+                                  Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                  Glyph="&#xE713;" />
+                        <TextBlock FontSize="12"
+                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                                   Text="设置" />
+                    </StackPanel>
+                </Button>
+                <HyperlinkButton x:Name="ReleaseLink" Visibility="Collapsed"
+                                 Height="26" Padding="6,0" FontSize="12"
+                                 Click="ReleaseClick" ToolTipService.ToolTip="查看更新并下载安装" />
+            </StackPanel>
+
+            <!-- Dedicated drag region excluding the top-left buttons so clicks/hover stay 100% native -->
+            <Grid x:Name="TitleDragArea" Grid.Column="1" Background="Transparent" />
+
+            <TextBlock x:Name="TitleText"
+                       Grid.ColumnSpan="2"
+                       HorizontalAlignment="Center"
+                       VerticalAlignment="Center"
+                       IsHitTestVisible="False"
+                       Style="{StaticResource CaptionTextBlockStyle}"
+                       Text="盯帧"
+                       TextTrimming="CharacterEllipsis"
+                       TextWrapping="NoWrap" />
+        </Grid>
+
         <!-- ============ Row 2: Win11 Photos-style fixed slim bottom status & zoom bar ============ -->
         <Border x:Name="StatusBar"
                 Grid.Row="2"
@@ -692,6 +708,14 @@
                         <FontIcon FontSize="16" Glyph="&#xE9A6;" />
                     </Button>
 
+                    <Button x:Name="FitWidthButton" Click="FitWidthClick" Width="34" Height="30" Padding="0"
+                            Style="{StaticResource StatusBarButtonStyle}" ToolTipService.ToolTip="适应宽度 (W)"
+                            AutomationProperties.Name="适应宽度">
+                        <Path Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.3"
+                              StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                              Data="M 1,1 L 1,13 M 17,1 L 17,13 M 4,7 L 14,7 M 7,4 L 4,7 L 7,10 M 11,4 L 14,7 L 11,10"/>
+                    </Button>
+
                     <Button x:Name="ActualSizeButton"
                             Click="ActualSizeButton_Click"
                             MinWidth="42"
@@ -773,6 +797,17 @@
             </Border.OpacityTransition>
         </Border>
 
+        <Border x:Name="UpdateProgress" Grid.Row="1" Visibility="Collapsed" CornerRadius="8" Padding="14"
+                Background="{ThemeResource SolidBackgroundFillColorBaseBrush}" HorizontalAlignment="Right"
+                VerticalAlignment="Bottom" Margin="12,12,12,64" BorderThickness="1" BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}">
+            <StackPanel Spacing="8">
+                <StackPanel Orientation="Horizontal" Spacing="12">
+                    <TextBlock x:Name="UpdateProgressText" VerticalAlignment="Center" FontSize="13"/>
+                    <Button Content="取消" Click="CancelDownload" Padding="8,3" FontSize="12"/>
+                </StackPanel>
+                <ProgressBar x:Name="UpdateBar" Maximum="100" />
+            </StackPanel>
+        </Border>
         <!-- Phase 7C: window-wide drag & drop hint — organic cyan → royal blue → violet inner glow
              along all four inner edges (welcome, gallery and viewer alike). Topmost, never
              hit-testable, collapsed with no per-frame work while idle. -->

@@ -148,13 +148,14 @@ public sealed partial class InfoDrawer : UserControl
 
     internal void ShowModel(InfoDrawerModel m)
     {
-        _path = m.Path;
+        var archive = ArchiveBook.For(m.Path);
+        _path = archive?.Original ?? m.Path;
         SectionsPanel.Children.Clear();
 
         // ---- file
         var file = new List<InfoRow>
         {
-            new("文件名", System.IO.Path.GetFileName(m.Path)),
+            new("文件名", archive?.Label(m.Path) ?? System.IO.Path.GetFileName(m.Path)),
             new("格式", m.FormatLabel),
         };
         if (m.SourceWidth > 0 && m.SourceHeight > 0)
@@ -167,11 +168,11 @@ public sealed partial class InfoDrawer : UserControl
         {
             file.Add(new("文件大小", FormatBytes(m.FileBytes)));
         }
-        if (m.ModifiedLocal is DateTime modified)
+        if (archive == null && m.ModifiedLocal is DateTime modified)
         {
             file.Add(new("修改时间", modified.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)));
         }
-        file.Add(new("路径", m.Path));
+        file.Add(new(archive == null ? "路径" : "压缩包", _path));
         StackPanel fileSection = AddSection("文件", file);
         fileSection.Children.Add(CreateFileButtons());
 

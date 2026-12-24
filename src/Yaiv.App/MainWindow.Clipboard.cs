@@ -32,6 +32,7 @@ public sealed partial class MainWindow
             bool selected = _animation is not null || _shownMultiSize || _ddsCurrent is not null;
             using var snapshot = _animation is not null ? _animation.RenderFrame()
                 : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain();
+            int turns = CurrentTurns;
             int face = _ddsIndex;
             bool linear = ImageIsAstronomical && _fitsLinear;
             if (Viewer.SourceWidth * (double)Viewer.SourceHeight > MaxCopyPixels)
@@ -53,7 +54,7 @@ public sealed partial class MainWindow
                 using var owned = decoded;
                 var source = selected ? snapshot : decoded;
                 if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels) return null;
-                using var pixels = source.ConvertToBgra8();
+                using var pixels = RotatedBitmap(source, turns);
                 return pixels is null ? null : await EncodeClipboardPngAsync(pixels);
             });
             if (!IsShownFile(path, sequence) || face != _ddsIndex || linear != (ImageIsAstronomical && _fitsLinear)) return;
