@@ -84,6 +84,50 @@ internal static partial class WindowChrome
     [LibraryImport("dwmapi.dll")]
     private static partial int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
+    private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
+    private const int DWMWA_BORDER_COLOR = 34;
+    private const int DWMWA_COLOR_NONE = -2, DWMWA_COLOR_DEFAULT = -1;
+    private const int DWMWCP_DONOTROUND = 1, DWMWCP_DEFAULT = 0;
+    private const uint WM_NCCALCSIZE = 0x0083, WM_NCDESTROY = 0x0082;
+    private const uint SWP_FRAMECHANGED = 0x20, SWP_NOACTIVATE = 0x10,
+        SWP_NOZORDER = 4, SWP_NOMOVE = 2, SWP_NOSIZE = 1;
+
+    [LibraryImport("comctl32.dll")]
+    private static partial int SetWindowSubclass(nint hwnd, nint callback, nuint id, nuint data);
+
+    [LibraryImport("comctl32.dll")]
+    private static partial int RemoveWindowSubclass(nint hwnd, nint callback, nuint id);
+
+    [LibraryImport("comctl32.dll")]
+    private static partial nint DefSubclassProc(nint hwnd, uint message, nuint wParam, nint lParam);
+
+    [LibraryImport("user32.dll")]
+    private static partial int SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
+
+    private static unsafe nint FrameCallback =>
+        (nint)(delegate* unmanaged<nint, uint, nuint, nint, nuint, nuint, nint>)&BorderlessProc;
+
+    [UnmanagedCallersOnly]
+    private static nint BorderlessProc(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    {
+        // Keep native sizing (WS_THICKFRAME) but give the viewer the whole
+        // proposed window rectangle, including the otherwise visible top strip.
+        if (message == WM_NCCALCSIZE) return 0;
+        if (message == WM_NCDESTROY) RemoveWindowSubclass(hwnd, FrameCallback, id);
+        return DefSubclassProc(hwnd, message, wParam, lParam);
+    }
+
+    internal static void SetBorderless(nint hwnd, bool enabled)
+    {
+        if (enabled) SetWindowSubclass(hwnd, FrameCallback, 1, 0);
+        else RemoveWindowSubclass(hwnd, FrameCallback, 1);
+        int border = enabled ? DWMWA_COLOR_NONE : DWMWA_COLOR_DEFAULT;
+        int corner = enabled ? DWMWCP_DONOTROUND : DWMWCP_DEFAULT;
+        DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, ref border, sizeof(int));
+        DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+    }
+
     /// <summary>Dark / light immersive frame (border, system menu, snap layouts) for <paramref name="hwnd"/>.</summary>
     public static void SetImmersiveDarkMode(nint hwnd, bool dark)
     {

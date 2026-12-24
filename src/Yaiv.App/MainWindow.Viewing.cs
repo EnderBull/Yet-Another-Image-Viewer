@@ -131,6 +131,11 @@ public sealed partial class MainWindow
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
         if (_displayMode != 0)
         {
+            if (_displayMode == 1)
+            {
+                EndFrameDrag();
+                WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), false);
+            }
             if (_displayMode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.Default);
             _displayMode = 0;
             if (AppWindow.Presenter is OverlappedPresenter old) old.SetBorderAndTitleBar(true, true);
@@ -154,6 +159,7 @@ public sealed partial class MainWindow
             {
                 UpdateMinimumWindowSize();
                 presenter.SetBorderAndTitleBar(false, false);
+                WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), true);
                 FitBorderless();
             }
         }
@@ -179,8 +185,65 @@ public sealed partial class MainWindow
         AppWindow.Resize(new SizeInt32(Math.Max(1,w), Math.Max(1,h)));
     }
 
-    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
-    private static extern nint SendCaption(nint hwnd, uint message, nint hit, nint position);
+    // Capture on the root so a drag can cross the floating toolbars. The
+    // pointer is measured in screen pixels, independent of changes to the
+    // client origin as the window moves or the top/left edge is resized.
+    private sealed record FrameDrag(uint PointerId, PointInt32 Start, RectInt32 Bounds,
+        int Horizontal, int Vertical, SizeInt32 Minimum);
+    private FrameDrag? _frameDrag;
+
+    [DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out PointInt32 point);
+
+    private void BeginFrameDrag(object sender, PointerRoutedEventArgs e)
+    {
+        if (_displayMode != 1 || AnyDialogOpen || _frameDrag != null ||
+            e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        var point = e.GetCurrentPoint(RootGrid);
+        if (!point.Properties.IsLeftButtonPressed || !GetCursorPos(out var start)) return;
+        var p = point.Position;
+        int horizontal = p.X < 6 ? -1 : p.X >= RootGrid.ActualWidth - 6 ? 1 : 0;
+        int vertical = p.Y < 6 ? -1 : p.Y >= RootGrid.ActualHeight - 6 ? 1 : 0;
+        // Only the canvas can start a move. Edges are available over both bars.
+        if (horizontal == 0 && vertical == 0 &&
+            (!ReferenceEquals(sender, Viewer) || (Viewer.Pannable && !DownKey(VirtualKey.Menu)))) return;
+        Viewer.ReleasePan();
+        if (!RootGrid.CapturePointer(e.Pointer)) return;
+        var pos = AppWindow.Position;
+        var size = AppWindow.Size;
+        _frameDrag = new(e.Pointer.PointerId, start, new RectInt32(pos.X, pos.Y, size.Width, size.Height),
+            horizontal, vertical, UpdateMinimumWindowSize());
+        e.Handled = true;
+    }
+
+    private void ContinueFrameDrag(PointerRoutedEventArgs e)
+    {
+        if (_frameDrag is not { } drag || drag.PointerId != e.Pointer.PointerId) return;
+        if (!e.GetCurrentPoint(RootGrid).Properties.IsLeftButtonPressed || !GetCursorPos(out var point))
+        {
+            EndFrameDrag();
+            return;
+        }
+        int dx = point.X - drag.Start.X, dy = point.Y - drag.Start.Y;
+        var r = drag.Bounds;
+        if (drag.Horizontal == 0 && drag.Vertical == 0)
+            AppWindow.Move(new PointInt32(r.X + dx, r.Y + dy));
+        else
+        {
+            int w = Math.Max(drag.Minimum.Width, r.Width + dx * drag.Horizontal);
+            int h = Math.Max(drag.Minimum.Height, r.Height + dy * drag.Vertical);
+            AppWindow.MoveAndResize(new RectInt32(drag.Horizontal < 0 ? r.X + r.Width - w : r.X,
+                drag.Vertical < 0 ? r.Y + r.Height - h : r.Y, w, h));
+        }
+        e.Handled = true;
+    }
+
+    private void EndFrameDrag()
+    {
+        if (_frameDrag == null) return;
+        _frameDrag = null;
+        RootGrid.ReleasePointerCaptures();
+    }
 
     private void SetupViewing()
     {
@@ -190,23 +253,21 @@ public sealed partial class MainWindow
         ContentHost.SizeChanged += (_,_) => { if (!_editing && Viewer.Turns % 2 != 0) SizeTurn(); };
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {
+            if (_frameDrag != null) { ContinueFrameDrag(e); return; }
             if (_displayMode == 0 || AnyDialogOpen) return;
             double y = e.GetCurrentPoint(RootGrid).Position.Y;
             AppTitleBar.Visibility = y <= 36 ? Visibility.Visible : Visibility.Collapsed;
             StatusBar.Visibility = y >= RootGrid.ActualHeight - 43 ? Visibility.Visible : Visibility.Collapsed;
         }), true);
-        Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler((_,e) =>
+        Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(BeginFrameDrag), true);
+        RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(BeginFrameDrag), true);
+        RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) =>
         {
-            if (_displayMode != 1 || AnyDialogOpen || !e.GetCurrentPoint(Viewer).Properties.IsLeftButtonPressed) return;
-            var p = e.GetCurrentPoint(RootGrid).Position;
-            int side = p.X < 6 ? 1 : p.X > RootGrid.ActualWidth - 6 ? 2 : 0;
-            int edge = p.Y < 6 ? 3 : p.Y > RootGrid.ActualHeight - 6 ? 6 : 0;
-            int hit = edge > 0 ? edge + side : side;
-            if (hit == 0 && Viewer.Pannable && !DownKey(VirtualKey.Menu)) return;
-            e.Handled = true;
-            Viewer.ReleasePan();
-            if (hit != 0) SendCaption(WindowNative.GetWindowHandle(this), 0x112, 0xF000 + hit, 0);
-            else SendCaption(WindowNative.GetWindowHandle(this), 0x112, 0xF012, 0);
+            if (_frameDrag?.PointerId == e.Pointer.PointerId) EndFrameDrag();
         }), true);
+        RootGrid.PointerCaptureLost += (_, e) =>
+        {
+            if (_frameDrag?.PointerId == e.Pointer.PointerId) _frameDrag = null;
+        };
     }
 }
