@@ -6,13 +6,17 @@
 // viewBox, else 300 x 150). DecodeRequest::vectorScale and region* let the
 // viewer re-rasterise the visible area at the current zoom, so edges stay
 // sharp at any magnification. Output: BGRA8 premultiplied, YAIV_IMAGE_VECTOR.
-// Note: Direct2D's SVG implementation has no <text>, filters or CSS
-// stylesheets; such elements are skipped by the platform renderer.
+// DirectWrite converts text to vector paths before Direct2D draws the document.
+// CSS and filter support remains limited.
 #pragma once
 
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::native::svg {
+
+#ifdef YAIV_HAVE_SVG_TEXT
+std::vector<std::uint8_t> OutlineSvgText(const std::vector<std::uint8_t>& xml, core::CancellationToken cancel);
+#endif
 
 core::DecodeResult RenderSvg(const std::vector<std::uint8_t>& data, const core::DecodeRequest& request);
 

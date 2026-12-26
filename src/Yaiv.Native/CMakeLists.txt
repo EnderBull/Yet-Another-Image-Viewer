@@ -173,6 +173,14 @@ if(TARGET openjp2)
 endif()
 
 find_package(pugixml CONFIG QUIET)
+function(yaiv_enable_svg_text target)
+    if(MSVC AND TARGET pugixml::pugixml)
+        target_sources(${target} PRIVATE src/svg/svg_text.cpp)
+        target_link_libraries(${target} PRIVATE pugixml::pugixml dwrite)
+        target_compile_definitions(${target} PRIVATE YAIV_HAVE_SVG_TEXT=1)
+    endif()
+endfunction()
+yaiv_enable_svg_text(Yaiv.Native)
 find_package(lz4 CONFIG QUIET)
 find_package(libdeflate CONFIG QUIET)
 find_package(zstd CONFIG QUIET)
@@ -339,6 +347,7 @@ if(MSVC AND TARGET Yaiv.Gpr AND TARGET Microsoft::DirectXTex AND TARGET libjpeg-
         src/svg/svg_decoder.cpp
         src/raw/gpr.cpp
     )
+    yaiv_enable_svg_text(Yaiv.ExtendedThumbnail)
     add_dependencies(Yaiv.ExtendedThumbnail Yaiv.Gpr)
     target_include_directories(Yaiv.ExtendedThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(Yaiv.ExtendedThumbnail PRIVATE YAIV_SHELL_EXTENDED=1 YAIV_HAVE_DIRECTXTEX=1

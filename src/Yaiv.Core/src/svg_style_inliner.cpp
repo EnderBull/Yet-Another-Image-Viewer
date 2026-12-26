@@ -65,13 +65,15 @@ bool IsIdentChar(char ch) noexcept {
     return std::isalnum(u) != 0 || ch == '-' || ch == '_' || ch == ':';
 }
 
-// SVG presentation attributes understood by Direct2D ID2D1SvgDocument.
+// Presentation attributes consumed by Direct2D and the DirectWrite text pass.
 bool IsSupportedSvgPresentationProperty(std::string_view propLower) noexcept {
     static constexpr std::string_view kAllowed[] = {
         "fill",          "fill-opacity",   "fill-rule",         "stroke",          "stroke-width",
         "stroke-opacity","stroke-linecap", "stroke-linejoin",   "stroke-miterlimit","stroke-dasharray",
         "stroke-dashoffset", "opacity",    "display",           "visibility",      "stop-color",
         "stop-opacity",  "clip-rule",      "color",             "overflow",
+        "font-family",   "font-size",      "font-weight",       "font-style",      "text-anchor",
+        "letter-spacing", "dominant-baseline", "alignment-baseline",
     };
     for (std::string_view allowed : kAllowed) {
         if (propLower == allowed) {
@@ -120,6 +122,37 @@ std::string StripCssComments(std::string_view css) {
     return out;
 }
 
+// Expand common SVG export styles such as font: italic bold 18px/1.2 Arial.
+// Keep longhand cascade order intact. System font keywords are not supported.
+void ExpandFont(std::string_view value, bool important, std::vector<Declaration>& out) {
+    auto next = [&]() {
+        const auto word = value.substr(0, value.find_first_of(" \t\r\n/"));
+        value = Trim(value.substr(word.size()));
+        return word;
+    };
+    std::string style = "normal", weight = "normal";
+    while (!value.empty()) {
+        const auto word = next();
+        if (word == "normal") continue;
+        if (word == "italic" || word == "oblique") style = word;
+        else if (word == "bold" || word == "bolder" ||
+                 (word.size() == 3 && word.find_first_not_of("0123456789") == word.npos)) weight = word;
+        else {
+            if (!(word.ends_with("px") || word.ends_with("pt") || word.ends_with("em") || word.ends_with('%'))) return;
+            if (value.starts_with('/')) {
+                value = Trim(value.substr(1));
+                next();
+            }
+            if (value.empty()) return;
+            out.push_back({"font-style", style, important});
+            out.push_back({"font-weight", weight, important});
+            out.push_back({"font-size", std::string(word), important});
+            out.push_back({"font-family", std::string(value), important});
+            return;
+        }
+    }
+}
+
 std::vector<Declaration> ParseDeclarations(std::string_view body) {
     std::vector<Declaration> result;
     std::size_t pos = 0;
@@ -161,7 +194,7 @@ std::vector<Declaration> ParseDeclarations(std::string_view body) {
             continue;
         }
         const std::string prop = ToLowerString(Trim(item.substr(0, colon)));
-        if (!IsSupportedSvgPresentationProperty(prop)) {
+        if (prop != "font" && !IsSupportedSvgPresentationProperty(prop)) {
             continue;
         }
         std::string_view val = Trim(item.substr(colon + 1));
@@ -180,7 +213,8 @@ std::vector<Declaration> ParseDeclarations(std::string_view body) {
         if (val.empty()) {
             continue;
         }
-        result.push_back(Declaration{prop, std::string(val), important});
+        if (prop == "font") ExpandFont(val, important, result);
+        else result.push_back(Declaration{prop, std::string(val), important});
     }
     return result;
 }

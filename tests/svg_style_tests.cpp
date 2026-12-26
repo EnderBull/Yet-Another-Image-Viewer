@@ -83,4 +83,15 @@ TEST_CASE("svg style inliner: !important, multi-class and malformed input safety
     (void)InlineSvgCssStyles("<svg><!-- unterminated comment <style>.a{fill:red}</style>");
 }
 
+TEST_CASE("svg text: font shorthand, class and inline style cascade") {
+    const auto out = InlineSvgCssStyles(R"(<svg><style>.label{font:italic bold 24px/1.2 Arial;text-anchor:middle}</style>
+      <text class="label" style="font-size:28px">123</text></svg>)");
+    REQUIRE(out);
+    CHECK(out->find("font-family=\"Arial\"") != std::string::npos);
+    CHECK(out->find("font-size=\"28px\"") != std::string::npos);
+    CHECK(out->find("font-weight=\"bold\"") != std::string::npos);
+    CHECK(out->find("font-style=\"italic\"") != std::string::npos);
+    CHECK(out->find("text-anchor=\"middle\"") != std::string::npos);
+}
+
 YAIV_TEST_MAIN()

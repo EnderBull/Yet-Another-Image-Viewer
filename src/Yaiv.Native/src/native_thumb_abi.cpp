@@ -22,6 +22,7 @@
 #include "abi_types.h"
 #include "platform_decoders.h"
 #include "yaiv/core/directory_scanner.h"
+#include "yaiv/core/extension_filter.h"
 #include "yaiv/core/pixel_convert.h"
 #include "yaiv/core/thumb_blob.h"
 #include "yaiv/core/thumb_disk_cache.h"
@@ -157,6 +158,11 @@ bool HasLocalCacheLocation() {
 std::optional<core::ThumbCacheKey> SourceKey(const fs::path& path, const char* utf8Path, std::uint32_t edge) {
     core::ThumbCacheKey key;
     key.path = utf8Path;
+#if defined(YAIV_HAVE_SVG_TEXT)
+    // Only age out SVG previews made before text rendering was supported.
+    const auto extension = core::ExtractExtension(utf8Path);
+    if (extension == "svg" || extension == "svgz") key.path += "|svg-text-v1";
+#endif
     key.maxEdge = edge;
 #if defined(_WIN32)
     const HANDLE file = ::CreateFileW(path.c_str(), FILE_READ_ATTRIBUTES,

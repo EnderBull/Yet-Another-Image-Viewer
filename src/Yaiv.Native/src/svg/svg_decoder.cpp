@@ -322,7 +322,14 @@ DecodeResult RenderSvg(const std::vector<std::uint8_t>& data, const core::Decode
     // presentation attributes so Direct2D renders Illustrator / Figma exports
     // with full colour instead of default black.
     const std::optional<std::vector<std::uint8_t>> styled = core::InlineSvgCssStylesBytes(data);
-    const std::vector<std::uint8_t>& svgBytes = styled ? *styled : data;
+    const auto& input = styled ? *styled : data;
+#ifdef YAIV_HAVE_SVG_TEXT
+    const auto outlined = OutlineSvgText(input, request.cancel);
+    if (request.cancel.IsCancelled()) return Fail(DecodeStatus::Cancelled, "cancelled");
+    const auto& svgBytes = outlined.empty() ? input : outlined;
+#else
+    const auto& svgBytes = input;
+#endif
     for (int attempt = 0; attempt < 2; ++attempt) {
         ComPtr<ID2D1Device> device;
         const HRESULT hr = Devices().Get(device);

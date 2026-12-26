@@ -30,6 +30,16 @@ foreach(name color animation container render_model svg_style)
     add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
 endforeach()
 
+# Exercise the real Windows renderer rather than the ABI test's fake vector decoder.
+if(TARGET Yaiv.Native)
+    get_target_property(native_definitions Yaiv.Native COMPILE_DEFINITIONS)
+    if("YAIV_HAVE_SVG_TEXT=1" IN_LIST native_definitions)
+        add_executable(yaiv_svg_text_tests svg_text_tests.cpp)
+        target_link_libraries(yaiv_svg_text_tests PRIVATE Yaiv.Native Yaiv::Core)
+        add_test(NAME svg_text_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_svg_text_tests>)
+    endif()
+endif()
+
 # Phase 3B: shared pixel packing + container sniffing, PSD / PSB composite reader,
 # JPEG metadata + Ultra HDR gain maps, FITS Auto-STF / debayer math.
 foreach(name pixel_pack psd gainmap fits_stretch raw_tone_match)
