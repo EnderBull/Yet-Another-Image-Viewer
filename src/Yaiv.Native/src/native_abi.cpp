@@ -236,14 +236,21 @@ void FromState(const ViewportState& s, yaiv_viewport& vp) {
     vp.reserved = 0;
 }
 
+Viewport ReadViewport(const yaiv_viewport& vp) noexcept {
+    yaiv::core::ViewportLimits limits;
+    limits.upscaleOnFit = vp.reserved == 1;
+    return Viewport(ToState(vp), limits);
+}
+
 template <typename Fn>
 void WithViewport(yaiv_viewport* vp, Fn&& fn) noexcept {
     if (vp == nullptr) {
         return;
     }
-    Viewport v(ToState(*vp));
+    auto v = ReadViewport(*vp);
     fn(v);
     FromState(v.State(), *vp);
+    vp->reserved = v.Limits().upscaleOnFit ? 1 : 0;
 }
 
 const std::string& SupportedExtensionsJoined() {
@@ -515,6 +522,7 @@ void YAIV_CALL yaiv_viewport_init(yaiv_viewport* vp, double imageWidth, double i
     v.SetViewSize(viewWidth, viewHeight);
     v.SetImageSize(imageWidth, imageHeight);
     FromState(v.State(), *vp);
+    vp->reserved = v.Limits().upscaleOnFit ? 1 : 0;
 }
 
 void YAIV_CALL yaiv_viewport_set_view_size(yaiv_viewport* vp, double viewWidth, double viewHeight) {
@@ -545,21 +553,21 @@ double YAIV_CALL yaiv_viewport_fit_scale(const yaiv_viewport* vp) {
     if (vp == nullptr) {
         return 1.0;
     }
-    return Viewport(ToState(*vp)).FitScale();
+    return ReadViewport(*vp).FitScale();
 }
 
 double YAIV_CALL yaiv_viewport_wheel_target(const yaiv_viewport* vp, double fromScale, double wheelDelta) {
     if (vp == nullptr) {
         return fromScale;
     }
-    return Viewport(ToState(*vp)).WheelTargetScale(fromScale, wheelDelta);
+    return ReadViewport(*vp).WheelTargetScale(fromScale, wheelDelta);
 }
 
 int32_t YAIV_CALL yaiv_viewport_can_pan(const yaiv_viewport* vp) {
     if (vp == nullptr) {
         return 0;
     }
-    return Viewport(ToState(*vp)).CanPan() ? 1 : 0;
+    return ReadViewport(*vp).CanPan() ? 1 : 0;
 }
 
 // ---- decoding --------------------------------------------------------------

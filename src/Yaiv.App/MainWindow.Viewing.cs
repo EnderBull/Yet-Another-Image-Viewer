@@ -35,6 +35,8 @@ public sealed partial class MainWindow
         Viewer.WheelNavigates = AppConfig.Browse.Wheel == WheelAction.Navigate;
         Viewer.WheelScroll = AppConfig.Browse.Wheel == WheelAction.Scroll;
         Viewer.AutoWidth = AppConfig.Browse.AutoWidth;
+        Viewer.Bindings = AppConfig.Browse.Bindings;
+        Viewer.EnlargeSmall = AppConfig.Browse.EnlargeSmall;
     }
 
     private static NativeImage? RotatedBitmap(NativeImage? source, int turns)
@@ -110,22 +112,45 @@ public sealed partial class MainWindow
             item.Click += (_,_) => action();
             menu.Items.Add(item);
         }
-        Add("适应宽度", "W", () => Viewer.FitWidth());
-        Add(_displayMode == 2 ? "退出全屏" : "全屏", "F11", () => ToggleDisplay(2));
+        Add("适应宽度", Viewer.Bindings.Label(ViewAction.Width), () => Viewer.FitWidth());
+        Add(_displayMode == 2 ? "退出全屏" : "全屏", Viewer.Bindings.Label(ViewAction.FullScreen), () => ToggleDisplay(2));
     }
 
     private bool HandleViewKey(VirtualKey key, bool repeat)
     {
-        switch (key)
+        if (DownKey(VirtualKey.Menu) || DownKey(VirtualKey.LeftWindows) || DownKey(VirtualKey.RightWindows)) return false;
+        if (key == VirtualKey.Escape && _displayMode != 0)
         {
-            case VirtualKey.R: if (!repeat) Turn(DownKey(VirtualKey.Shift) ? -1 : 1); break;
-            case VirtualKey.W: if (!repeat) Viewer.FitWidth(); break;
-            case VirtualKey.F10: if (!repeat) ToggleDisplay(1); break;
-            case VirtualKey.F11: if (!repeat) ToggleDisplay(2); break;
-            case VirtualKey.Escape when _displayMode != 0: if (!repeat) SetDisplay(0); break;
-            default: return false;
+            if (!repeat) SetDisplay(0);
+            return true;
         }
+        var action = Viewer.Bindings.Lookup(ViewerBindings.Chord(key, DownKey(VirtualKey.Control), DownKey(VirtualKey.Shift)));
+        if (action == ViewAction.None) return false;
+        if (action is ViewAction.Previous or ViewAction.Next)
+            OnArrowKeyDown(key, action == ViewAction.Previous ? -1 : 1, repeat);
+        else if (!repeat) RunViewAction(action);
         return true;
+    }
+
+    private void RunViewAction(ViewAction action)
+    {
+        if (!_viewerMode || AnyDialogOpen || _editing || _editorStarting || _closing) return;
+        switch (action)
+        {
+            case ViewAction.Previous: Navigate(NavCommand.Previous, false); break;
+            case ViewAction.Next: Navigate(NavCommand.Next, false); break;
+            case ViewAction.Info: SetInfoOpen(!_infoOpen); break;
+            case ViewAction.ToggleZoom: Viewer.ToggleZoom(); break;
+            case ViewAction.Fit when !Viewer.ShowingAstroGrid: Viewer.FitToWindow(); break;
+            case ViewAction.Actual when !Viewer.ShowingAstroGrid: Viewer.ZoomToActualSize(); break;
+            case ViewAction.Width: Viewer.FitWidth(); break;
+            case ViewAction.RotateRight: Turn(1); break;
+            case ViewAction.RotateLeft: Turn(-1); break;
+            case ViewAction.Borderless: ToggleDisplay(1); break;
+            case ViewAction.FullScreen: ToggleDisplay(2); break;
+            case ViewAction.Edit: _ = EnterEditorAsync(); break;
+            case ViewAction.Close: PostWindowMessage(WindowNative.GetWindowHandle(this), 0x0010, 0, 0); break;
+        }
     }
 
     private void ExitViewing()
@@ -161,12 +186,16 @@ public sealed partial class MainWindow
         if (mode != 0 && AppWindow.Presenter is OverlappedPresenter presenter)
         {
             _maximized = presenter.State == OverlappedPresenterState.Maximized;
+            // Restore() raises Changed synchronously. Keep this internal resize out of
+            // the persisted placement when the user closes the alternate view directly.
+            var prior = _lastWindow;
             if (_maximized) presenter.Restore();
             var pos = AppWindow.Position;
             _normalBounds = new RectInt32(pos.X, pos.Y, AppWindow.Size.Width, AppWindow.Size.Height);
             SetTitleBar(null);
             ExtendsContentIntoTitleBar = false;
             _displayMode = mode;
+            if (prior != null) _lastWindow = prior with { Maximized = _maximized };
             if (mode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
             else
             {
@@ -262,7 +291,7 @@ public sealed partial class MainWindow
         if (!Viewer.FittingWidth && !Viewer.ViewLocked && Viewer.Mode == Interop.ZoomMode.Fit)
         {
             double scale = Math.Min(Math.Min(rect.Width, work.Width) / width, Math.Min(rect.Height, work.Height) / height);
-            Viewer.SetFrameScale(Math.Min(1, scale), fit: true);
+            Viewer.SetFrameScale(Viewer.EnlargeSmall ? scale : Math.Min(1, scale), fit: true);
         }
         SizeFrame(work);
     }

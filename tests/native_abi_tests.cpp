@@ -501,6 +501,28 @@ TEST_CASE("abi: list open / navigate / get path") {
     yaiv_list_destroy(nullptr);
 }
 
+TEST_CASE("abi: opt-in small image fit and actual size survive resize independently") {
+    yaiv_viewport vp{};
+    yaiv_viewport_init(&vp, 200, 100, 800, 600);
+    CHECK_EQ(vp.scale, 1.0);
+    vp.reserved = 1;
+    yaiv_viewport_fit(&vp);
+    CHECK_EQ(vp.scale, 4.0);
+    CHECK_EQ(vp.offset_y, 100.0);
+    yaiv_viewport_toggle_fit_actual(&vp, 400, 300);
+    CHECK_EQ(vp.mode, YAIV_ZOOM_ACTUAL);
+    yaiv_viewport_set_view_size(&vp, 1000, 400);
+    CHECK_EQ(vp.scale, 1.0);
+    yaiv_viewport_toggle_fit_actual(&vp, 400, 300);
+    CHECK_EQ(vp.scale, 4.0);
+    yaiv_viewport_set_view_size(&vp, 1400, 600);
+    CHECK_EQ(vp.scale, 6.0);
+    CHECK_EQ(yaiv_viewport_fit_scale(&vp), 6.0);
+    yaiv_viewport_init(&vp, 200, 100, 800, 600);
+    CHECK_EQ(vp.reserved, 0);
+    CHECK_EQ(vp.scale, 1.0);
+}
+
 TEST_CASE("abi: viewport round trip through the C struct") {
     yaiv_viewport vp{};
     yaiv_viewport_init(&vp, 4000, 3000, 1000, 800);

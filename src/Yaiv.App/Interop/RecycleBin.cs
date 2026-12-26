@@ -74,7 +74,7 @@ internal static partial class RecycleBin
     private static partial void SHChangeNotify(int eventId, uint flags, string? item1, nint item2);
 
     /// <summary>Moves <paramref name="path"/> to the Recycle Bin. Call on the UI thread (owner window for prompts).</summary>
-    public static RecycleResult MoveToRecycleBin(string path, nint ownerWindow)
+    public static RecycleResult MoveToRecycleBin(string path, nint ownerWindow, bool strict = false)
     {
         string fullPath;
         try
@@ -93,6 +93,8 @@ internal static partial class RecycleBin
         {
             return new RecycleResult(RecycleOutcome.Unsupported);
         }
+
+        if (strict) return RecycleOnly(fullPath, ownerWindow);
 
         // pFrom must be double NUL terminated.
         nint from = Marshal.StringToHGlobalUni(fullPath + "\0");

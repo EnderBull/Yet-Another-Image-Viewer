@@ -24,6 +24,8 @@ $before = (Get-FileHash $zip).Hash
 $b = Open-TestBook $zip ''
 try {
     $folder = $b.Folder
+    if (@(Get-ChildItem $folder -File).Count -ne 1) {throw 'Opening delayed by full index'}
+    if (!$book.GetMethod('CompleteIndex',[Reflection.BindingFlags]'NonPublic,Instance').Invoke($b,@())) {throw 'Missing index'}
     $paths = @(Get-ChildItem $folder -File | Sort-Object Name)
     if ($paths.Count -ne 3 -or $b.Label($b.First) -ne 'Chapter/2.ppm') { throw 'Unsafe paths or incorrect ordering' }
     if (($paths | Measure-Object Length -Sum).Sum -ne 0) {throw 'Eager decompression'}

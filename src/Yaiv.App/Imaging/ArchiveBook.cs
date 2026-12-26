@@ -21,6 +21,7 @@ internal sealed class ArchiveBook : IDisposable
     {
         internal readonly IArchiveEntry Entry = entry;
         internal readonly string Name = name;
+        internal readonly long Size = entry.Size;
         internal long Used;
     }
     private readonly object _gate = new();
@@ -28,7 +29,11 @@ internal sealed class ArchiveBook : IDisposable
     private Stream? _input;
     private IArchive? _archive;
     private volatile bool _disposed;
-    private string? _current;
+    private volatile string? _current;
+    private readonly object _indexGate = new();
+    private bool _indexed;
+    private bool _networkZip;
+    private int _previousIndex = -1, _direction = 1;
     private int _prefetch;
     public string Folder { get; }
     public string Original { get; }
@@ -63,6 +68,9 @@ internal sealed class ArchiveBook : IDisposable
     private void Load(string? password, CancellationToken token)
     {
         _input = File.Open(Original, FileMode.Open, FileAccess.Read, FileShare.Read);
+        _networkZip = (Original.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
+                       Original.EndsWith(".cbz", StringComparison.OrdinalIgnoreCase)) && IsNetwork(Original);
+        if (_networkZip) _input = new ZipReadWindow(_input);
         if (Original.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase) ||
             Original.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase))
         {
@@ -101,7 +109,10 @@ internal sealed class ArchiveBook : IDisposable
             if (leaf.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) continue;
             if (leaf.Length > 100) leaf = leaf[^100..];
             string file = Path.Combine(Folder, $"{_pages.Count+1:D5} · {leaf}");
-            using var stub = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            if (_pages.Count == 0)
+            {
+                using var stub = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            }
             _pages.Add(file, new Page(entry,name));
         }
         if (_pages.Count == 0) throw new InvalidDataException("压缩包内图片名称不可用");
@@ -109,15 +120,47 @@ internal sealed class ArchiveBook : IDisposable
             !Ensure(encrypted)) throw new InvalidDataException("密码不正确或不支持该加密方式");
     }
 
+    private static bool IsNetwork(string path)
+    {
+        if (path.StartsWith(@"\\", StringComparison.Ordinal)) return true;
+        try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!).DriveType == DriveType.Network; }
+        catch (Exception ex) when (ex is IOException or ArgumentException or UnauthorizedAccessException) { return false; }
+    }
+
+    // A first preview only needs First. Build the remaining filesystem entries
+    // on the existing list worker while the foreground decoder reads that page.
+    internal bool CompleteIndex()
+    {
+        lock (_indexGate)
+        {
+            if (_indexed) return !_disposed;
+            try
+            {
+                foreach (var (file, page) in _pages.Skip(1))
+                {
+                    if (_disposed) return false;
+                    // A password check may already have materialised this page.
+                    if (page.Used != 0) continue;
+                    using var stub = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+                }
+                _indexed = true;
+                return !_disposed;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+        }
+    }
+
     internal sealed class PasswordRequired : Exception { }
 
-    private void CopyBounded(Stream source, Stream target, long limit, CancellationToken token)
+    private void CopyBounded(Stream source, Stream target, long limit, CancellationToken token, int? speculative = null, string? path = null)
     {
         var buffer = new byte[65536];
         while (true)
         {
             token.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed, this);
+            if (speculative.HasValue && speculative.Value != Volatile.Read(ref _prefetch) && path != _current)
+                throw new OperationCanceledException();
             int read = source.Read(buffer);
             if (read == 0) return;
             if ((limit -= read) < 0) throw new InvalidDataException("解压大小超过限制");
@@ -125,38 +168,39 @@ internal sealed class ArchiveBook : IDisposable
         }
     }
 
-    private bool Ensure(string path)
+    private bool Ensure(string path, int? speculative = null)
     {
         lock (_gate)
         {
             if (_disposed || !_pages.TryGetValue(path, out var page)) return false;
+            if (speculative.HasValue && speculative.Value != Volatile.Read(ref _prefetch)) return false;
             if (page.Used != 0) { page.Used = Environment.TickCount64 + 1; return true; }
             string part = Path.Combine(Folder, Guid.NewGuid().ToString("N") + ".part");
             try
             {
-                if (_bytes + page.Entry.Size > Budget)
+                if (_bytes + page.Size > Budget)
                 {
                     foreach (var pair in _pages.Where(k => k.Value.Used != 0 && k.Key != _current)
                                                .OrderBy(k => k.Value.Used))
                     {
-                        if (_bytes + page.Entry.Size <= Budget) break;
+                        if (_bytes + page.Size <= Budget) break;
                         if (Environment.TickCount64 - pair.Value.Used < 2000) continue;
                         // Replace the directory entry rather than truncating through a link.
                         using (File.Create(part)) { }
                         File.Move(part, pair.Key, true);
                         pair.Value.Used = 0;
-                        _bytes -= pair.Value.Entry.Size;
+                        _bytes -= pair.Value.Size;
                     }
-                    if (_bytes + page.Entry.Size > Budget) return false;
+                    if (_bytes + page.Size > Budget) return false;
                 }
                 using (var input = page.Entry.OpenEntryStream())
                 using (var output = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
-                    CopyBounded(input, output, page.Entry.Size, default);
-                    if (output.Length != page.Entry.Size) return false;
+                    CopyBounded(input, output, page.Size, default, speculative, path);
+                    if (output.Length != page.Size) return false;
                 }
                 File.Move(part,path,true);
-                _bytes += page.Entry.Size;
+                _bytes += page.Size;
                 page.Used = Environment.TickCount64 + 1;
                 return true;
             }
@@ -168,14 +212,29 @@ internal sealed class ArchiveBook : IDisposable
     internal void Focus(string path) { _current = path; Interlocked.Increment(ref _prefetch); }
     internal void Prefetch(NativeImageList list, int index)
     {
-        int version = _prefetch;
-        var paths = new[]{index+1,index-1,index+2}.Where(i => i >= 0 && i < list.Count).Select(list.GetPath).ToArray();
+        int version = Volatile.Read(ref _prefetch);
+        if (_previousIndex >= 0 && _previousIndex != index)
+            _direction = index > _previousIndex ? 1 : -1;
+        _previousIndex = index;
+        // Never retain the native list on the worker. Limit speculative data,
+        // especially for very large scans on a remote share.
+        long remaining = _networkZip ? 16L << 20 : 64L << 20;
+        var paths = new List<string>();
+        foreach (int step in _networkZip ? new[] { 1, 2, -1, 3 } : new[] { 1, -1, 2 })
+        {
+            int next = index + step * _direction;
+            if (next < 0 || next >= list.Count || list.GetPath(next) is not string path ||
+                !_pages.TryGetValue(path, out var page)) continue;
+            if (page.Size > remaining) break;
+            remaining -= page.Size;
+            paths.Add(path);
+        }
         _ = Task.Run(() =>
         {
             foreach (var path in paths)
             {
                 if (_disposed || version != _prefetch) return;
-                if (path != null) Ensure(path);
+                Ensure(path, version);
             }
         });
     }
@@ -184,6 +243,7 @@ internal sealed class ArchiveBook : IDisposable
     {
         _disposed = true;
         Books.TryRemove(Folder, out _);
+        lock (_indexGate)
         lock (_gate)
         {
             try { _archive?.Dispose(); } catch (Exception) { }

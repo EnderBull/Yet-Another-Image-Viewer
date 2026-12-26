@@ -69,8 +69,11 @@ internal static partial class SettingsDialog
         AddRadioOption(wheelRadios, "上下滚动图片（Ctrl + 滚轮缩放）");
         wheelRadios.SelectedIndex = (int)browse.Wheel;
         var autoWidth = new CheckBox { Content = "上下滚动模式下，长图自动适应宽度", IsChecked = browse.AutoWidth };
+        var remember = new CheckBox { Content = "记住上次窗口的位置、大小和最大化状态", IsChecked = browse.RememberWindow };
+        var enlarge = new CheckBox { Content = "适应窗口时允许放大小图", IsChecked = browse.EnlargeSmall };
+        var recycle = new CheckBox { Content = "单图查看时，按一次 Delete 直接移至回收站（Ctrl+Z 撤回）", IsChecked = browse.QuickRecycle };
         var display = new RadioButtons { Header = "默认看图模式" };
-        foreach (var mode in new[] { "普通窗口", "无边框窗口 (F10)", "全屏 (F11)" }) AddRadioOption(display, mode);
+        foreach (var mode in new[] { "普通窗口", "无边框窗口", "全屏" }) AddRadioOption(display, mode);
         display.SelectedIndex = Math.Clamp(browse.WindowDisplay, 0, 2);
 
         var rawToggle = new ToggleSwitch
@@ -114,12 +117,13 @@ internal static partial class SettingsDialog
         var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, window.Hwnd);
 
         Grid layout = CreateLayout(
-            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios, display), CreateDefaultAppsCard(window)]),
+            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios, remember, display), CreateDefaultAppsCard(window)]),
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
-            ("浏览与操控", "\uE962", [CreateCard("鼠标与 RAW 解码", wheelRadios, autoWidth, rawToggle),
+            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, recycle, rawToggle),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
+            ("快捷键与鼠标", "\uE765", [CreateBindingsCard(browse.Bindings, wheelRadios, autoWidth)]),
             ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
                 CreateCard("内存与预读缓存", cacheSection.Element)]),
             ("关于", "\uE946", [CreateAboutCard(icon), CreateUpdateCard(browse, updates.Token, () => { ((MainWindow)owner).QueueUpdateAfterSettings(); window.SaveAndClose(); }), CreateShortcutsCard()]));
@@ -149,6 +153,9 @@ internal static partial class SettingsDialog
             _ => AppTheme.System,
         };
         browse.Wheel = (WheelAction)Math.Max(0, wheelRadios.SelectedIndex);
+        browse.RememberWindow = remember.IsChecked == true;
+        browse.EnlargeSmall = enlarge.IsChecked == true;
+        browse.QuickRecycle = recycle.IsChecked == true;
         browse.AutoWidth = autoWidth.IsChecked == true;
         browse.WindowDisplay = Math.Max(0, display.SelectedIndex);
         browse.RawAutoRefine = rawToggle.IsOn;
@@ -312,7 +319,7 @@ internal static partial class SettingsDialog
             </Style>
             """);
 
-        return CreateCard("快捷键说明",
+        return CreateCard("默认快捷键说明",
             CreateShortcutGroup(keycapStyle, "看图与导航",
                 (["←", "→", "PageUp", "PageDown"], "上一张 / 下一张，长按连播"),
                 (["Home", "End"], "跳到第一张 / 最后一张"),
@@ -324,6 +331,7 @@ internal static partial class SettingsDialog
                 (["Space", ",", "."], "暂停 / 继续动图，或退到上一帧 / 进到下一帧")),
             CreateShortcutGroup(keycapStyle, "文件与操作",
                 (["Ctrl+O"], "打开图片"),
+                (["Ctrl+W"], "关闭当前看图窗口"),
                 (["Ctrl+S"], "另存为"),
                 (["W"], "适应宽度"),
                 (["R", "Shift+R"], "顺时针、逆时针旋转"),

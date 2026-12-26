@@ -268,7 +268,7 @@
                                         MagneticRadius="58"
                                         Visibility="Collapsed"
                                         Click="InfoGlassButton_Click"
-                                        ToolTipService.ToolTip="详细信息 (I)"
+                                        ToolTipService.ToolTip="详细信息"
                                         AutomationProperties.Name="详细信息" />
 
             <!-- Left vertical center: Previous image -->
@@ -423,7 +423,7 @@
                         Padding="8,0"
                         Visibility="Collapsed"
                         Style="{StaticResource StatusBarButtonStyle}"
-                        ToolTipService.ToolTip="编辑 (E)"
+                        ToolTipService.ToolTip="编辑"
                         AutomationProperties.Name="编辑">
                     <StackPanel Orientation="Horizontal" Spacing="5" VerticalAlignment="Center">
                         <FontIcon FontSize="12"
@@ -437,14 +437,14 @@
 
                 <StackPanel x:Name="ViewTools" Orientation="Horizontal" Visibility="Collapsed" Spacing="2">
                     <Button Click="TurnRight" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="顺时针旋转 (R)" AutomationProperties.Name="顺时针旋转">
+                            ToolTipService.ToolTip="顺时针旋转" AutomationProperties.Name="顺时针旋转">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon Glyph="&#xE7AD;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <TextBlock Text="旋转" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel>
                     </Button>
                     <Button Click="FullClick" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
-                            ToolTipService.ToolTip="切换全屏 (F11)" AutomationProperties.Name="全屏">
+                            ToolTipService.ToolTip="切换全屏" AutomationProperties.Name="全屏">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon x:Name="FullscreenIcon" Glyph="&#xE740;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <TextBlock x:Name="FullscreenLabel" Text="全屏" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -733,7 +733,7 @@
                     </Button>
 
                     <Button x:Name="FitWidthButton" Click="FitWidthClick" Width="34" Height="30" Padding="0"
-                            Style="{StaticResource StatusBarButtonStyle}" ToolTipService.ToolTip="适应宽度 (W)"
+                            Style="{StaticResource StatusBarButtonStyle}" ToolTipService.ToolTip="适应宽度"
                             AutomationProperties.Name="适应宽度">
                         <Path Stroke="{ThemeResource TextFillColorPrimaryBrush}" StrokeThickness="1.3"
                               StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"

@@ -601,7 +601,7 @@ public sealed partial class MainWindow
         {
             return default;
         }
-        double fit = Math.Min(Math.Min(viewW * scale / sourceWidth, viewH * scale / sourceHeight), 1.0);
+        double fit = Math.Min(Math.Min(viewW * scale / sourceWidth, viewH * scale / sourceHeight), AppConfig.Browse.EnlargeSmall ? double.PositiveInfinity : 1.0);
         double w = sourceWidth * fit / scale;
         double h = sourceHeight * fit / scale;
         Point origin = new(0, 0);
@@ -836,7 +836,7 @@ public sealed partial class MainWindow
         {
             Text = "编辑",
             Icon = new FontIcon { Glyph = "\uE70F" },
-            KeyboardAcceleratorTextOverride = "E",
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.Edit),
         };
         edit.Click += (_, _) => _ = EnterEditorAsync();
         menu.Items.Add(edit);

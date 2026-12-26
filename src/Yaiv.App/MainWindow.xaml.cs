@@ -233,6 +233,7 @@ public sealed partial class MainWindow : Window
                 RequestFullIfNeeded();
         };
         Viewer.AstroGridDetailReady += (_, _) => UpdateAstroGridButton(ImageIsAstronomical);
+        Viewer.MouseAction = RunViewAction;
         Viewer.NavigateRequested += (_, direction) => Navigate(direction < 0 ? NavCommand.Previous : NavCommand.Next, isRepeat: false);
         Viewer.RightTapped += (_, e) =>
         {
@@ -260,8 +261,10 @@ public sealed partial class MainWindow : Window
         InfoGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
         PrevGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
         NextGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
+        TrackWindow();
         AppWindow.Changed += (_, args) =>
         {
+            if (args.DidPositionChange || args.DidSizeChange || args.DidPresenterChange) TrackWindow();
             if (args.DidPositionChange || args.DidPresenterChange)
             {
                 UpdateMinimumWindowSize();
@@ -285,6 +288,10 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            if (AppConfig.Browse.RememberWindow && _lastWindow is { } last)
+            {
+                AppConfig.SavePlacement(last);
+            }
             _download?.Cancel();
             _openingBook?.Cancel();
             ++_openGeneration;
@@ -406,6 +413,7 @@ public sealed partial class MainWindow : Window
         AppTitleBar.AddHandler(UIElement.PointerEnteredEvent, new PointerEventHandler(OnTitleBarPointerActivity), handledEventsToo: true);
         AppTitleBar.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnTitleBarPointerActivity), handledEventsToo: true);
 
+        if (RestoreWindow()) return;
         // Open at ~72 % x 78 % of the work area, centred.
         RectInt32? workArea = GetWindowWorkArea();
         SizeInt32 minimum = UpdateMinimumWindowSize(workArea);
@@ -413,7 +421,8 @@ public sealed partial class MainWindow : Window
         {
             int width = Math.Max(minimum.Width, (int)(work.Width * 0.72));
             int height = Math.Max(minimum.Height, (int)(work.Height * 0.78));
-            AppWindow.MoveAndResize(new RectInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height));
+            var centered = new RectInt32(work.X + (work.Width - width) / 2, work.Y + (work.Height - height) / 2, width, height);
+            AppWindow.MoveAndResize(AppConfig.Browse.RememberWindow ? Stagger(centered, work) : centered);
         }
     }
 
@@ -1035,7 +1044,11 @@ public sealed partial class MainWindow : Window
             if (isFile && _book != null) list.SetSort(Interop.SortKey.NaturalName, false);
             else list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             GalleryBuildOptions? galleryOptions = isFile ? null : GalleryBuildOptions.Capture(AppConfig.Gallery);
-            var (status, galleryModel) = await Task.Run(() => OpenGalleryModel(list, path, galleryOptions));
+            var openingBook = _book;
+            var (status, galleryModel) = await Task.Run(() =>
+                openingBook != null && isFile && !openingBook.CompleteIndex()
+                    ? (NativeStatus.IoError, null)
+                    : OpenGalleryModel(list, path, galleryOptions));
             if (generation != _openGeneration)
             {
                 list.Dispose();  // a newer open superseded this one
@@ -1776,7 +1789,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_viewerMode && !AnyDialogOpen && !ctrl && !IsTextInputFocused() && HandleViewKey(e.Key, repeat))
+        if (_viewerMode && !AnyDialogOpen && !IsTextInputFocused() && HandleViewKey(e.Key, repeat))
         {
             e.Handled = true;
             return;
@@ -1912,12 +1925,10 @@ public sealed partial class MainWindow : Window
                     e.Handled = true;
                 }
                 break;
-            case VirtualKey.Left:
             case VirtualKey.PageUp:
                 OnArrowKeyDown(e.Key, -1, repeat);
                 e.Handled = true;
                 break;
-            case VirtualKey.Right:
             case VirtualKey.PageDown:
                 OnArrowKeyDown(e.Key, +1, repeat);
                 e.Handled = true;
@@ -1936,24 +1947,10 @@ public sealed partial class MainWindow : Window
                 }
                 e.Handled = true;
                 break;
-            case VirtualKey.I:
-                if (!repeat && !ctrl)
-                {
-                    SetInfoOpen(!_infoOpen);
-                }
-                e.Handled = true;
-                break;
-            case VirtualKey.E:
-                if (!repeat && !ctrl)
-                {
-                    _ = EnterEditorAsync();  // Phase 5: secondary editor
-                }
-                e.Handled = true;
-                break;
             case VirtualKey.Delete:
-                if (!repeat)
+                if (!repeat && !ctrl && !DownKey(VirtualKey.Shift) && !DownKey(VirtualKey.Menu) && !IsTextInputFocused())
                 {
-                    RequestDelete();
+                    RequestDelete(fromKey: true);
                 }
                 e.Handled = true;
                 break;
@@ -2003,7 +2000,7 @@ public sealed partial class MainWindow : Window
             }
             return;
         }
-        if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.PageUp or VirtualKey.PageDown)
+        if (e.Key == _heldKey)
         {
             OnArrowKeyUp(e.Key);
         }
@@ -3251,6 +3248,8 @@ public sealed partial class MainWindow : Window
         _dwellTimer.Stop();
         _fitsCancel?.Cancel();
         Viewer.WheelNavigates = Viewer.WheelScroll = false;
+        Viewer.EnlargeSmall = false;
+        Viewer.Bindings = new ViewerBindings();
         StatusBar.Visibility = Visibility.Collapsed;
         TitleLeftButtons.Visibility = Visibility.Collapsed;
         UpdateTitleBarInsets();
@@ -3844,12 +3843,19 @@ public sealed partial class MainWindow : Window
     /// - Single Delete: opens the lightweight confirm dialog after 220 ms; pressing Delete (via
     ///   KeyboardAccelerator + handledEventsToo) or Enter inside the dialog also confirms at once.
     /// </summary>
-    private void RequestDelete()
+    private void RequestDelete(bool fromKey = false)
     {
         if (BlockBookChanges()) return;
         if (_list is null || _currentPath is null || _currentIndex < 0 || AnyDialogOpen ||
             _restoreInProgress || _deleteInProgress || RootGrid.XamlRoot is null || !IsShownFile(_currentPath, _sequence))
         {
+            return;
+        }
+        if (fromKey && AppConfig.Browse.QuickRecycle)
+        {
+            CancelPendingDeleteDoubleTap();
+            ReleaseHeldKey();
+            _ = DeleteCurrentAsync(_currentPath, _currentIndex, _sequence, strict: true);
             return;
         }
         if (_deleteDoubleTapTimer.IsRunning &&
@@ -3952,7 +3958,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task DeleteCurrentAsync(string path, int index, int sequence)
+    private async Task DeleteCurrentAsync(string path, int index, int sequence, bool strict = false)
     {
         if (_deleteInProgress || _list is null || index != _currentIndex || !IsShownFile(path, sequence))
         {
@@ -3961,7 +3967,7 @@ public sealed partial class MainWindow : Window
         _deleteInProgress = true;
         try
         {
-            await RecycleShownFileAsync(path, index, sequence);
+            await RecycleShownFileAsync(path, index, sequence, strict);
         }
         finally
         {
@@ -3969,7 +3975,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task RecycleShownFileAsync(string path, int index, int sequence)
+    private async Task RecycleShownFileAsync(string path, int index, int sequence, bool strict)
     {
         // Let go of everything that may still read the file (animation player, FITS
         // rendition, full-resolution decode) before handing it to the shell.
@@ -3983,7 +3989,7 @@ public sealed partial class MainWindow : Window
         try { original = Transfers.FileTransferManager.ReadSource(path); }
         catch (Exception) { ShowHint("无法核对原文件，已取消删除"); return; }
         var deleted = new DeletedRecord(path, DateTime.UtcNow, Path.GetDirectoryName(path) ?? string.Empty, original);
-        RecycleResult result = RecycleBin.MoveToRecycleBin(path, hwnd);
+        RecycleResult result = RecycleBin.MoveToRecycleBin(path, hwnd, strict);
         if (result.Outcome == RecycleOutcome.Failed)
         {
             await Task.Delay(150);  // a decoder thread may have had the file open for a moment
@@ -3991,7 +3997,7 @@ public sealed partial class MainWindow : Window
             {
                 return;
             }
-            result = RecycleBin.MoveToRecycleBin(path, hwnd);
+            result = RecycleBin.MoveToRecycleBin(path, hwnd, strict);
         }
         switch (result.Outcome)
         {

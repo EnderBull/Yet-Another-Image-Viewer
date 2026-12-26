@@ -178,7 +178,7 @@ typedef struct yaiv_viewport {
     double offset_x;
     double offset_y;
     yaiv_zoom_mode mode;
-    int32_t reserved;
+    int32_t reserved;  /* 1 = allow upscaling on fit, 0 (default) = cap at actual size */
 } yaiv_viewport;
 
 YAIV_API void YAIV_CALL yaiv_viewport_init(yaiv_viewport* vp, double image_width, double image_height,

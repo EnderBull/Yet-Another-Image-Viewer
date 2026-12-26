@@ -29,6 +29,8 @@ internal sealed class AppSettings
     /// <summary>Phase 6 (decisions Q17-Q22): thumbnail gallery, pinned folders, card-copy targets.</summary>
     public GallerySettings Gallery { get; set; } = new();
 
+    public SavedWindow? LastWindow { get; set; }
+
     internal static string DataDirectory { get; } = GetDataDirectory();
 
     public static string FilePath { get; } = Path.Combine(DataDirectory, "settings.json");
@@ -115,7 +117,15 @@ internal sealed class AppSettings
     }
 
     /// <summary>Writes atomically (temp file + replace). Returns false with a message on failure.</summary>
-    public bool TrySave(out string? error)
+    public bool TrySave(out string? error) => Save(out error, false);
+
+    internal void SavePlacement(SavedWindow placement)
+    {
+        LastWindow = placement;
+        Save(out _, true);
+    }
+
+    private bool Save(out string? error, bool closing)
     {
         error = null;
         try
@@ -149,6 +159,8 @@ internal sealed class AppSettings
                 AppSettings onDisk = ReadSettings();
                 JsonObject latest = onDisk.Snapshot();
                 MergeChanges(_savedSnapshot ?? new AppSettings().Snapshot(), current, latest);
+                // The last window to close wins as one unit, never mix two monitors' coordinates.
+                if (closing) latest[nameof(LastWindow)] = current[nameof(LastWindow)]?.DeepClone();
                 List<string>? mergedBrowseFolders = null;
                 if (Gallery.PendingBrowseFolders.Count > 0)
                 {
@@ -287,6 +299,11 @@ internal enum WheelAction
 /// </summary>
 internal sealed class BrowseSettings
 {
+    public bool RememberWindow { get; set; } = true;
+    public bool EnlargeSmall { get; set; }
+    public bool QuickRecycle { get; set; }
+    public ViewerBindings Bindings { get; set; } = new();
+
     public const double DefaultDockScale = 1.6;
     public const double MinDockScale = 1.2;
     public const double MaxDockScale = 2.4;
@@ -335,7 +352,12 @@ internal sealed class BrowseSettings
 
     public double PanelGlassBrightness { get; set; } = DefaultPanelGlassBrightness;
 
-    public BrowseSettings Clone() => (BrowseSettings)MemberwiseClone();
+    public BrowseSettings Clone()
+    {
+        var copy = (BrowseSettings)MemberwiseClone();
+        copy.Bindings = Bindings.Clone();
+        return copy;
+    }
 
     public NativeFrostedStyle ToFrostedStyle() => new()
     {
@@ -349,6 +371,7 @@ internal sealed class BrowseSettings
 
     public void Normalize()
     {
+        (Bindings ??= new()).Normalize();
         if (!Enum.IsDefined(Theme))
         {
             Theme = AppTheme.System;

@@ -15,6 +15,7 @@ using WinRT;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
 using Yaiv.App.Rendering;
+using Yaiv.App.Settings;
 using DispatcherQueueTimer = Microsoft.UI.Dispatching.DispatcherQueueTimer;
 
 namespace Yaiv.App.Controls;
@@ -59,6 +60,30 @@ public sealed partial class ImageViewer : UserControl
     private readonly object _rendererGate = new();
 
     private NativeViewport _viewport;
+    internal Action<ViewAction>? MouseAction { get; set; }
+    internal ViewerBindings Bindings { get; set; } = new();
+    private bool _leftMouse;
+    private bool _enlargeSmall;
+    internal bool EnlargeSmall
+    {
+        get => _enlargeSmall;
+        set
+        {
+            if (_enlargeSmall == value) return;
+            _enlargeSmall = value;
+            _viewport.Reserved = _beforeAstroGrid.Reserved = value ? 1 : 0;
+            if (_hasImage && !_astroGrid && !_fitWidth && !ViewLocked && _viewport.Mode == Interop.ZoomMode.Fit)
+                FitToWindow(false);
+        }
+    }
+
+    private void ApplySmallFit()
+    {
+        if (!EnlargeSmall) return;
+        _viewport.Reserved = 1;
+        NativeMethods.ViewportFit(ref _viewport);
+    }
+
     private bool _hasImage;
     private bool _basePresented;
     private double _sourceWidth;
@@ -516,6 +541,7 @@ public sealed partial class ImageViewer : UserControl
 
         double r = RasterScale;
         NativeMethods.ViewportInit(ref _viewport, sourceWidth, sourceHeight, Host.ActualWidth * r, Host.ActualHeight * r);
+        ApplySmallFit();
         if (restoreLock && _lockedView is { } locked)
         {
             RestoreView(locked, locked.Scale);
@@ -590,6 +616,7 @@ public sealed partial class ImageViewer : UserControl
         {
             double width = _viewport.ViewWidth, height = _viewport.ViewHeight;
             _viewport = saved;
+            _viewport.Reserved = EnlargeSmall ? 1 : 0;
             NativeMethods.ViewportSetViewSize(ref _viewport, width, height);
             _targetScale = _viewport.Scale;
             ApplyView();
@@ -659,6 +686,7 @@ public sealed partial class ImageViewer : UserControl
         _sourceWidth = PictureImage.Width = width;
         _sourceHeight = PictureImage.Height = height;
         NativeMethods.ViewportInit(ref _viewport, width, height, previous.ViewWidth, previous.ViewHeight);
+        ApplySmallFit();
         if (_lockedView is { } locked)
         {
             RestoreView(locked, locked.Scale);
@@ -1798,15 +1826,17 @@ public sealed partial class ImageViewer : UserControl
     {
         var point = e.GetCurrentPoint(Host);
         Focus(FocusState.Pointer);
-        if (point.Properties.IsXButton1Pressed)
+        _leftMouse = point.Properties.IsLeftButtonPressed;
+        int slot = point.Properties.PointerUpdateKind switch
         {
-            NavigateRequested?.Invoke(this, -1);
-            e.Handled = true;
-            return;
-        }
-        if (point.Properties.IsXButton2Pressed)
+            PointerUpdateKind.MiddleButtonPressed => 1,
+            PointerUpdateKind.XButton1Pressed => 2,
+            PointerUpdateKind.XButton2Pressed => 3,
+            _ => -1
+        };
+        if (slot >= 0)
         {
-            NavigateRequested?.Invoke(this, +1);
+            RunMouse(slot, point.Position);
             e.Handled = true;
             return;
         }
@@ -1848,11 +1878,23 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {
-        if (!_hasImage)
-        {
-            return;
-        }
-        Point position = e.GetPosition(Host);
+        if (!_hasImage) return;
+        if (e.PointerDeviceType != PointerDeviceType.Mouse) ToggleZoom(e.GetPosition(Host));
+        else if (_leftMouse) RunMouse(0, e.GetPosition(Host));
+        e.Handled = true;
+    }
+
+    private void RunMouse(int slot, Point position)
+    {
+        var action = Bindings.Mouse[slot];
+        if (action == ViewAction.ToggleZoom) ToggleZoom(position);
+        else MouseAction?.Invoke(action);
+    }
+
+    internal void ToggleZoom(Point? anchor = null)
+    {
+        if (!_hasImage || _astroGrid) return;
+        Point position = anchor ?? new Point(Host.ActualWidth / 2, Host.ActualHeight / 2);
         double r = RasterScale;
         NativeViewport target = _viewport;
         _fitWidth = false;
@@ -1860,6 +1902,5 @@ public sealed partial class ImageViewer : UserControl
         else NativeMethods.ViewportToggleFitActual(ref target, position.X * r, position.Y * r);
         _rawActualSizeRequested = _cameraPreview && !_fullLoaded && target.Scale == 1.0;
         BeginTransitionTo(target);
-        e.Handled = true;
     }
 }
