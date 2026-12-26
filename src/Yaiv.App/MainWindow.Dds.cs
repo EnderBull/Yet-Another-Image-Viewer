@@ -13,6 +13,9 @@ public sealed partial class MainWindow
     // navigation cache always owns the primary face, never a user's selection.
     private const int DdsCrossBase = 65536;
     private static readonly string[] DdsFaces = ["右侧 +X", "左侧 −X", "上方 +Y", "下方 −Y", "前方 +Z", "后方 −Z"];
+    // Documents share the sub-image selector, retained snapshots and export
+    // path with DDS. Their pages can have different intrinsic dimensions.
+    private string? _pageLabel;
     private int _ddsCount;
     private int _ddsIndex;
     private bool _ddsCube;
@@ -86,10 +89,14 @@ public sealed partial class MainWindow
         _ddsPrevious = null;
         _ddsFaceView = null;
         _ddsCount = _ddsIndex = 0;
-        if (image is not { FormatName: "DDS" } || image.Info.FrameCount <= 1)
+        _pageLabel = image?.FormatName switch { "PDF" => "页", "AI" => "画板", _ => null };
+        if (image is null || image.Info.FrameCount <= 1 || (_pageLabel is null && image.FormatName != "DDS"))
         {
             return;
         }
+        string hint = _pageLabel is null ? "选择 DDS 纹理面、数组或切片" : "选择" + (_pageLabel == "页" ? "页面" : "画板");
+        ToolTipService.SetToolTip(DdsViewButton, hint);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(DdsViewButton, hint);
         _ddsCount = (int)image.Info.FrameCount;
         _ddsCube = (image.Info.Flags & NativeImageFlags.DdsCube) != 0;
         _ddsVolume = (image.Info.Flags & NativeImageFlags.DdsVolume) != 0;
@@ -98,6 +105,7 @@ public sealed partial class MainWindow
 
     private string DdsLabel(int index)
     {
+        if (_pageLabel is not null) return $"{_pageLabel} {index + 1}/{_ddsCount}";
         if (!_ddsCube) return $"{(_ddsVolume ? "切片" : "纹理")} {index + 1}/{_ddsCount}";
         bool cross = index >= DdsCrossBase;
         int cube = cross ? index - DdsCrossBase : index / 6;
@@ -174,6 +182,38 @@ public sealed partial class MainWindow
             menu.Add(item);
         }
 
+        if (_pageLabel is not null)
+        {
+            // Keep the flyout bounded even for very long documents.
+            void Range(IList<MenuFlyoutItemBase> menu, int from, int end)
+            {
+                if (end - from <= 20)
+                {
+                    for (int i = from; i < end; i++) Add(menu, i);
+                    return;
+                }
+                int step = 20;
+                while (step * 20 < end - from) step *= 20;
+                for (int i = from; i < end; i += step)
+                {
+                    int first = i, last = Math.Min(i + step, end);
+                    var sub = new MenuFlyoutSubItem { Text = $"{first + 1} – {last}" };
+                    sub.Items.Add(new MenuFlyoutItem { Text = "…" });
+                    sub.Loaded += (_, _) =>
+                    {
+                        if (sub.Items.Count == 1 && sub.Items[0] is MenuFlyoutItem { Text: "…" })
+                        {
+                            sub.Items.Clear();
+                            Range(sub.Items, first, last);
+                        }
+                    };
+                    menu.Add(sub);
+                }
+            }
+            Range(items, 0, _ddsCount);
+            return;
+        }
+
         int groups = _ddsCube ? _ddsCount / 6 : _ddsCount;
         int pageSize = _ddsCube ? 1 : 32;
         for (int start = 0; start < groups; start += pageSize)
@@ -213,7 +253,7 @@ public sealed partial class MainWindow
             NativeImage.DecodeEx(path, 0, 0, index, 0, null, null, out var source);
             return source;
         });
-        if (image is null) ShowHint("无法读取所选纹理的原始尺寸");
+        if (image is null) ShowHint(_pageLabel is null ? "无法读取所选纹理的原始尺寸" : "无法读取所选页面");
         return image;
     }
 
@@ -241,7 +281,7 @@ public sealed partial class MainWindow
             if (cancel.IsCancelled || _ddsPending != cancel || !IsShownFile(path, sequence)) return;
             if (next is null)
             {
-                ShowHint("无法读取所选纹理，已保留当前画面");
+                ShowHint(_pageLabel is null ? "无法读取所选纹理，已保留当前画面" : "无法读取所选页面，已保留当前画面");
                 return;
             }
 
@@ -263,7 +303,15 @@ public sealed partial class MainWindow
             _ddsIndex = index;
             _ddsCurrent = next;
             next = null;
-            Viewer.SetTextureView(_ddsCurrent, wasCross, index >= DdsCrossBase, ref _ddsFaceView);
+            if (_pageLabel is not null)
+            {
+                _vectorRequest?.Cancel();
+                Viewer.BeginImage(_ddsCurrent.Info.SourceWidth, _ddsCurrent.Info.SourceHeight, restoreLock: true);
+                Viewer.SetPreview(_ddsCurrent);
+                _infoRenderedSequence = -1;
+                if (_displayMode == 1) FitBorderless();
+            }
+            else Viewer.SetTextureView(_ddsCurrent, wasCross, index >= DdsCrossBase, ref _ddsFaceView);
             DdsViewText.Text = DdsLabel(index);
             ResolutionText.Text = $"{_ddsCurrent.Info.SourceWidth} × {_ddsCurrent.Info.SourceHeight}";
             SyncZoomControls();
@@ -273,7 +321,7 @@ public sealed partial class MainWindow
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
-            ShowHint("无法加载 DDS 解码组件");
+            ShowHint(_pageLabel is null ? "无法加载 DDS 解码组件" : "无法加载文档解码组件");
         }
         finally
         {

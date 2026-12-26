@@ -9,6 +9,7 @@
 #include "raw/gpr.h"
 #include "raw/libraw_preview.h"
 #include "svg/svg_decoder.h"
+#include "vector/document_decoder.h"
 
 namespace yaiv::native::shell {
 namespace {
@@ -51,6 +52,10 @@ core::DecodeResult Decode(core::IByteSource& input, const core::DecodeRequest& r
     if (input.Size() > kBufferLimit) return {DecodeStatus::Unsupported, {}, {}};
     std::vector<std::uint8_t> bytes(static_cast<std::size_t>(input.Size()));
     if (!input.Read(0, bytes.data(), bytes.size())) return {DecodeStatus::Failed, {}, {}};
+#ifdef YAIV_HAVE_VECTOR_DOCS
+    if (ext == "ai" || ext == "pdf" || ext == "eps" || ext == "emf" || ext == "wmf")
+        return document::Render(bytes, ext, request);
+#endif
     if (ext == "gpr") return raw::DecodeGpr(bytes, request);
     if (!rawPreview) return codecs::DecodePortableImage(bytes, ext, request);
 
@@ -80,6 +85,13 @@ constexpr ThumbnailFormat kFormats[] = {
     {ClassId(0x0d), Decode, kBufferLimit, false, true, "ppm"},
     {ClassId(0x0e), Decode, kBufferLimit, false, true, "pnm"},
     {ClassId(0x0f), Decode, kSvgLimit, false, true, "svgz"},
+#ifdef YAIV_HAVE_VECTOR_DOCS
+    {ClassId(0x10), Decode, kBufferLimit, false, true, "ai"},
+    {ClassId(0x11), Decode, kBufferLimit, false, true, "pdf"},
+    {ClassId(0x12), Decode, kBufferLimit, false, true, "eps"},
+    {ClassId(0x13), Decode, kBufferLimit, false, true, "emf"},
+    {ClassId(0x14), Decode, kBufferLimit, false, true, "wmf"},
+#endif
 };
 }  // namespace
 

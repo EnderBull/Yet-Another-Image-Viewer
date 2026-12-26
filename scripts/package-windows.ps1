@@ -159,14 +159,16 @@ try {
 
     $nativeHash = Get-VerifiedNativeHash $nativeDll
     $svgHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Svg.exe')
+    $vectorHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Vector.exe')
     $svgNoticeHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'resvg.txt')
+    $vectorNoticeHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'stet.txt')
     $gprHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Gpr.exe')
 
     # The WinUI build output includes the unpackaged app's XBF pages and PRI index.
     Write-Host 'Staging the Release x64 application...'
     Invoke-Checked 'dotnet' @('build', $appProject, '-c', 'Release', '-p:Platform=x64', '-o', $stageDir)
 
-    foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'Yaiv.Gpr.exe', 'licenses/gopro-vc5.txt', 'Yaiv.Svg.exe', 'licenses/resvg.txt', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
+    foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'Yaiv.Gpr.exe', 'licenses/gopro-vc5.txt', 'Yaiv.Svg.exe', 'licenses/resvg.txt', 'Yaiv.Vector.exe', 'licenses/stet.txt', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
         'Controls\SettingsWindow.xbf', 'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir $name) -PathType Leaf)) {
             throw "The staged application is missing '$name'."
@@ -181,6 +183,10 @@ try {
     if ((Get-FileHash -LiteralPath (Join-Path $stageDir 'Yaiv.Svg.exe')).Hash -ne $svgHash -or
         (Get-FileHash -LiteralPath (Join-Path $stageDir 'licenses/resvg.txt')).Hash -ne $svgNoticeHash) {
         throw 'Staged SVG renderer or notices did not match the verified build.'
+    }
+    if ((Get-FileHash -LiteralPath (Join-Path $stageDir 'Yaiv.Vector.exe')).Hash -ne $vectorHash -or
+        (Get-FileHash -LiteralPath (Join-Path $stageDir 'licenses/stet.txt')).Hash -ne $vectorNoticeHash) {
+        throw 'Staged vector renderer or notices did not match the verified build.'
     }
     $codecShare = Join-Path $cacheRoot 'vcpkg-installed\x64-windows-static\share'
     $notices = Join-Path $stageDir 'licenses'

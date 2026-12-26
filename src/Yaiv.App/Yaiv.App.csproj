@@ -73,6 +73,12 @@
     <None Include="$(_YaivNativeBinDir)resvg.txt"
           Condition="Exists('$(_YaivNativeBinDir)resvg.txt')"
           Link="licenses/resvg.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(_YaivNativeBinDir)Yaiv.Vector.exe"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Vector.exe')"
+          Link="Yaiv.Vector.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="$(_YaivNativeBinDir)stet.txt"
+          Condition="Exists('$(_YaivNativeBinDir)stet.txt')"
+          Link="licenses/stet.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(_YaivNativeBinDir)Yaiv.Gpr.exe"
           Condition="Exists('$(_YaivNativeBinDir)Yaiv.Gpr.exe')"
           Link="Yaiv.Gpr.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

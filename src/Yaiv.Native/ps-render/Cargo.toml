@@ -1,0 +1,16 @@
+[package]
+name = "yaiv-ps"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+path = "lib.rs"
+crate-type = ["staticlib"]
+
+[dependencies]
+stet = { version = "=0.13.0", default-features = false, features = ["render"] }
+
+[profile.release]
+panic = "abort"

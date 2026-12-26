@@ -71,15 +71,17 @@ def run(directory):
         "SVGZ": gzip.compress(svg),
     }
     rows = re.findall(r'"(\w+)\|([0-9A-F]{2})"', rows)
-    assert len(rows) == 15
+    from windows_vector_documents import samples as documents
+    samples.update({Path(k).suffix[1:].upper(): v for k, v in documents().items()})
+    assert len(rows) == 20
     for key, suffix in rows:
         if key in samples:
             data = samples[key]
             check(factory, prefix + suffix, data, True)
-            check(factory, prefix + suffix, data[:len(data) // 2], False)
+            check(factory, prefix + suffix, data[:8] if key in {"PDF","AI","EPS","EMF","WMF"} else data[:len(data) // 2], False)
         else:
             check(factory, prefix + suffix, b"broken", False)
-    print("15 Shell classes, 9 image streams and 15 invalid inputs passed")
+    print("20 Shell classes, 14 image streams and 20 invalid inputs passed")
 
 
 if __name__ == "__main__":

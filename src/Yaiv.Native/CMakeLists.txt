@@ -198,7 +198,31 @@ if(MSVC AND TARGET pugixml::pugixml)
     endif()
 endif()
 
+if(TARGET Yaiv.Svg AND TARGET ZLIB::ZLIB)
+    set(ps_src "${CMAKE_CURRENT_SOURCE_DIR}/ps-render")
+    set(ps_build "${CMAKE_BINARY_DIR}/ps-target")
+    set(ps_lib "${ps_build}/x86_64-pc-windows-msvc/release/yaiv_ps.lib")
+    set(ps_notice "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/stet.txt")
+    add_custom_command(OUTPUT "${ps_lib}" "${ps_notice}"
+        COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-Ctarget-feature=+crt-static"
+            "${YAIV_CARGO}" build --manifest-path "${ps_src}/Cargo.toml" --release --locked
+            --target x86_64-pc-windows-msvc --target-dir "${ps_build}"
+        COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${svg_src}/notices.ps1"
+            -Cargo "${YAIV_CARGO}" -Root "${ps_src}" -Output "${ps_notice}"
+        DEPENDS ps-render/Cargo.toml ps-render/Cargo.lock ps-render/lib.rs ps-render/paths.ps svg-worker/notices.ps1
+        VERBATIM)
+    add_executable(Yaiv.Vector src/vector/worker.cpp "${ps_lib}" "${ps_notice}")
+    target_compile_definitions(Yaiv.Vector PRIVATE NOMINMAX UNICODE _UNICODE)
+    target_link_libraries(Yaiv.Vector PRIVATE "${ps_lib}" ZLIB::ZLIB windowsapp gdiplus
+        shlwapi ole32 crypt32 ntdll ws2_32 userenv bcrypt)
+endif()
+
 function(yaiv_enable_svg_text target)
+    if(TARGET Yaiv.Vector)
+        target_sources(${target} PRIVATE src/vector/document_decoder.cpp)
+        add_dependencies(${target} Yaiv.Vector)
+        target_compile_definitions(${target} PRIVATE YAIV_HAVE_VECTOR_DOCS=1)
+    endif()
     if(TARGET Yaiv.Svg)
         target_sources(${target} PRIVATE src/svg/svg_effects.cpp)
         add_dependencies(${target} Yaiv.Svg)

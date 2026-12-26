@@ -24,14 +24,14 @@
 #define PhotoshopClsid(int Index) "F0B8E0D3-7202-4D80-9AFF-00A9C4C3EB" + Copy(PhotoshopTypes[Index], Pos("|", PhotoshopTypes[Index]) + 1, 2)
 #define PhotoshopIndex
 
-#dim ExtendedTypes[15] { "NRWRAW|01", "GPRRAW|02", "SR2RAW|03", "X3FRAW|04", "DCRRAW|05", "KDCRAW|06", "TGA|07", "DDS|08", "PCX|09", "QOI|0A", "PBM|0B", "PGM|0C", "PPM|0D", "PNM|0E", "SVGZ|0F" }
+#dim ExtendedTypes[20] { "NRWRAW|01", "GPRRAW|02", "SR2RAW|03", "X3FRAW|04", "DCRRAW|05", "KDCRAW|06", "TGA|07", "DDS|08", "PCX|09", "QOI|0A", "PBM|0B", "PGM|0C", "PPM|0D", "PNM|0E", "SVGZ|0F", "AI|10", "PDF|11", "EPS|12", "EMF|13", "WMF|14" }
 #define ExtendedProgId(int Index) "Yaiv.Image." + Copy(ExtendedTypes[Index], 1, Pos("|", ExtendedTypes[Index]) - 1)
 #define ExtendedClsid(int Index) "62CD719D-78E5-4FEB-B329-AAE0BC0BE1" + Copy(ExtendedTypes[Index], Pos("|", ExtendedTypes[Index]) + 1, 2)
 #define ExtendedIndex
 
 ; The format name identifies its stable ProgID and its icon file. Keep the
 ; suffixes in sync with the native decoder registry.
-#dim Formats[54] { \
+#dim Formats[59] { \
   "JPEG|.jpg .jpeg .jpe .jfif .jif .jfi", "PNG|.png", "APNG|.apng", "WebP|.webp", "BMP|.bmp .dib", \
   "GIF|.gif", "TIFF|.tif .tiff", "ICO|.ico", "JPEG XR|.jxr .wdp .hdp", \
   "DNG RAW|.dng", "ARW RAW|.arw", "NEF RAW|.nef", "CR2 RAW|.cr2", "CR3 RAW|.cr3", "ORF RAW|.orf", \
@@ -40,7 +40,7 @@
   "MRW RAW|.mrw", "X3F RAW|.x3f", "DCR RAW|.dcr", "KDC RAW|.kdc", "ERF RAW|.erf", \
   "TGA|.tga .targa", "DDS|.dds", "CUR|.cur", "PCX|.pcx", "QOI|.qoi", \
   "PBM|.pbm", "PGM|.pgm", "PPM|.ppm", "PNM|.pnm", \
-  "SVG|.svg", "SVGZ|.svgz", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
+  "AI|.ai", "PDF|.pdf", "EPS|.eps", "EMF|.emf", "WMF|.wmf", "SVG|.svg", "SVGZ|.svgz", "JPEG XL|.jxl", "AVIF|.avif", "HEIF|.heic .heif .hif", "FITS|.fit .fits .fts .fz", \
   "PSD|.psd", "PSB|.psb", "OpenEXR|.exr", "Radiance HDR|.hdr", "JPEG 2000|.jp2 .j2k .j2c .jpc", "XISF|.xisf" }
 #define FormatName(int Index) Copy(Formats[Index], 1, Pos("|", Formats[Index]) - 1)
 #define FormatKey(int Index) StringChange(FormatName(Index), " ", "")
@@ -109,6 +109,7 @@ Source: "{#TiffThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#TiffThumb
 Source: "{#ExtendedThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#ExtendedThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#StageDir}\Yaiv.Gpr.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#StageDir}\Yaiv.Svg.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#StageDir}\Yaiv.Vector.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#PhotoshopThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PhotoshopThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 #if FormatKey(FormatIndex) != "SVGZ"

@@ -125,7 +125,7 @@ enum ImageFlags : std::uint32_t {
     kImageFlagFits = 1u << 8,          // astronomical FITS (Auto-STF / linear toggle: DecodeRequest::fitsLinear)
     // Phase 6
     kImageFlagThumbCache = 1u << 9,    // thumbnail served by the on-disk thumbnail cache
-    kImageFlagDocumentPreview = 1u << 10,  // Photoshop document's saved preview only
+    kImageFlagDocumentPreview = 1u << 10,  // Saved preview only (Photoshop or Illustrator)
     kImageFlagDdsCube = 1u << 12,    // frameCount is face count, six per cube
     kImageFlagDdsVolume = 1u << 13,  // frameCount is base-level depth
     kImageFlagXisf = 1u << 11,        // XISF with the same stretch control as FITS

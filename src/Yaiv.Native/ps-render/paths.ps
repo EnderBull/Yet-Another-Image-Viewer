@@ -1,0 +1,16 @@
+% SPDX-License-Identifier: GPL-3.0-or-later
+/m /moveto load def /l /lineto load def /L /l load def
+/c /curveto load def /C /c load def
+/v {currentpoint 6 2 roll curveto} bind def /V /v load def
+/y {2 copy curveto} bind def /Y /y load def
+/n {closepath newpath} bind def /N /newpath load def
+/W /clip load def /w /setlinewidth load def
+/j /setlinejoin load def /J /setlinecap load def /M /setmiterlimit load def
+/d /setdash load def /u {} def /U {} def
+/fc {0 setgray} def /sc {0 setgray} def
+/g {/setgray load 2 array astore cvx /fc exch def} bind def
+/G {/setgray load 2 array astore cvx /sc exch def} bind def
+/k {/setcmykcolor load 5 array astore cvx /fc exch def} bind def
+/K {/setcmykcolor load 5 array astore cvx /sc exch def} bind def
+/F {fc fill} def /f {closepath F} def /S {sc stroke} def /s {closepath S} def
+/B {gsave F grestore S} def /b {closepath B} def

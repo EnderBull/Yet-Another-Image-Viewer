@@ -150,7 +150,7 @@ TEST_CASE("Save policy: plain raster formats may be overwritten, professional so
     for (const char* e : {"arw", "cr2", "CR3", "nef", "nrw", "fff", "gpr", "crw", "srf", "sr2", "mrw", "dcr",
                           "kdc", "erf", "tga", "targa", "dds", "pbm", "pgm", "ppm", "pnm", "pcx", "cur",
                           "qoi", "fit.gz", "fts.gz", "fits.gz", "svgz", "dng", "raf", "orf", "rw2", "pef", "srw", "x3f", "psd",
-                          "psb", "fits", "fit", "fts", "svg", "ico", "gif", "heic", "heif", "avif", "jxl", "jxr"}) {
+                          "ai", ".PDF", "eps", "emf", "wmf", "psb", "fits", "fit", "fts", "svg", "ico", "gif", "heic", "heif", "avif", "jxl", "jxr"}) {
         CHECK(!IsOverwritableExtension(e));
         CHECK(IsProtectedSourceExtension(e));
     }

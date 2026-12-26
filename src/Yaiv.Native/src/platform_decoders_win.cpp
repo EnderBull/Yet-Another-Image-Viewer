@@ -15,6 +15,7 @@
 #include "platform_decoders.h"
 #include "raw/raw_decoder.h"
 #include "svg/svg_decoder.h"
+#include "vector/document_decoder.h"
 #include "wic/wic_decoder.h"
 
 #if defined(YAIV_HAVE_TURBOJPEG)
@@ -52,6 +53,9 @@ void RegisterPlatformDecoders(core::DecoderRegistry& registry) {
     registry.Register(std::make_shared<codecs::TextureDecoder>());
 #endif
     registry.Register(std::make_shared<svg::SvgDecoder>());
+#ifdef YAIV_HAVE_VECTOR_DOCS
+    registry.Register(std::make_shared<document::Decoder>());
+#endif
     // Phase 3B ---------------------------------------------------------------
     registry.Register(std::make_shared<codecs::PsdNativeDecoder>());
     registry.Register(std::make_shared<codecs::RadianceDecoder>());

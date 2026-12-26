@@ -683,7 +683,7 @@ public sealed partial class MainWindow : Window
         {
             NativeImageInfo info = image.Info;
             string fmt = FormatDisplayLabel(image.FormatName, path);
-            FormatText.Text = image.IsDocumentPreview ? fmt + " · 预览图" : image.IsHdr ? fmt + " · HDR" : fmt;
+            FormatText.Text = image.IsDocumentPreview ? fmt + (image.FormatName == "AI" ? " · 低分辨率预览" : " · 预览图") : image.IsHdr ? fmt + " · HDR" : fmt;
             ResolutionText.Text = $"{info.SourceWidth} × {info.SourceHeight}";
         }
         else
@@ -2567,13 +2567,14 @@ public sealed partial class MainWindow : Window
         }
         using var cancel = new DecodeCancellation();
         _vectorRequest = cancel;
+        int page = _pageLabel is null ? -1 : _ddsIndex;
         int status;
         NativeImage? image;
         try
         {
             (status, image) = await Task.Run(() =>
             {
-                int s = NativeImage.DecodeEx(path, 0, 0, -1, (float)request.Scale, request.Region, cancel, out NativeImage? i);
+                int s = NativeImage.DecodeEx(path, 0, 0, page, (float)request.Scale, request.Region, cancel, out NativeImage? i);
                 return (s, i);
             });
         }
@@ -3093,7 +3094,8 @@ public sealed partial class MainWindow : Window
         }
         if (_shownIsDocumentPreview)
         {
-            ShowHint("当前显示的是内嵌预览图。请在 Photoshop 中启用「最大兼容性」后另存再编辑。");
+            ShowHint(string.Equals(Path.GetExtension(_currentPath), ".ai", StringComparison.OrdinalIgnoreCase)
+                ? "当前仅有低分辨率内嵌预览，无法编辑。" : "当前显示的是内嵌预览图。请在 Photoshop 中启用「最大兼容性」后另存再编辑。");
             return;
         }
         bool animated = _shownAnimated;

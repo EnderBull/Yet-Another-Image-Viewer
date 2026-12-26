@@ -47,7 +47,7 @@ def check_registry(dll):
     dll.yaiv_supported_extensions.restype = c.c_char_p
     formats = set(dll.yaiv_supported_extensions().decode().split(";"))
     expected = set("nrw fff gpr crw srf sr2 mrw x3f dcr kdc erf tga targa dds "
-                   "fits.gz fit.gz fts.gz svgz jif jfi pbm pgm ppm pnm qoi cur pcx".split())
+                   "fits.gz fit.gz fts.gz svgz jif jfi pbm pgm ppm pnm qoi cur pcx ai pdf eps emf wmf".split())
     assert expected <= formats and "gz" not in formats
     installer = (ROOT / "installer/yaiv.iss").read_text(encoding="utf-8-sig")
     table = installer.split("#dim Formats[", 1)[1].split("#define FormatName", 1)[0]
@@ -80,7 +80,7 @@ def check_registry(dll):
     for key, suffix in providers:
         assert "." + classes[suffix.lower()] in keys[key]
         optimized.update(keys[key])
-    assert optimized == set(".nrw .gpr .sr2 .x3f .dcr .kdc .tga .targa .dds .pcx .qoi .pbm .pgm .ppm .pnm .svgz".split())
+    assert optimized == set(".nrw .gpr .sr2 .x3f .dcr .kdc .tga .targa .dds .pcx .qoi .pbm .pgm .ppm .pnm .svgz .ai .pdf .eps .emf .wmf".split())
     print(len(formats), "suffixes,", len(suffixes), "associations,", len(groups), "ProgIDs,", len(providers), "new Shell classes")
 
 
