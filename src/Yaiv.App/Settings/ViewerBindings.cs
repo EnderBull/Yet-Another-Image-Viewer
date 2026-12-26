@@ -7,20 +7,49 @@ namespace Yaiv.App.Settings;
 internal enum ViewAction
 {
     None, ToggleZoom, Previous, Next, Info, Fit, Actual, Width, RotateRight, RotateLeft,
-    Borderless, FullScreen, Edit, Close
+    Borderless, FullScreen, Edit, Close,
+    Gallery, First, Last, Tree, LockView, AstroGrid, Open, SaveAs, Print, CopyImage, CopyPath,
+    PlayPause, PreviousFrame, NextFrame, Settings
 }
+
+internal enum EscapeAction { Back, Close, None }
 
 internal sealed class ViewerBindings
 {
     internal static readonly string[] Names = ["无操作", "适应窗口 / 原大", "上一张", "下一张", "详细信息",
-        "适应窗口", "原大 1:1", "适应宽度", "顺时针旋转", "逆时针旋转", "无边框", "全屏", "编辑", "关闭当前窗口"];
+        "适应窗口", "原大 1:1", "适应宽度", "顺时针旋转", "逆时针旋转", "无边框", "全屏", "编辑", "关闭当前窗口",
+        "返回缩略图库", "第一张", "最后一张", "目录树", "锁定缩放和位置", "天文九宫格", "打开图片", "另存为", "打印",
+        "复制图片", "复制文件路径", "播放 / 暂停", "上一帧", "下一帧", "打开设置"];
+    internal static readonly (string Title, ViewAction[] Actions)[] Groups =
+    [
+        ("图片导航", [ViewAction.Previous, ViewAction.Next, ViewAction.First, ViewAction.Last, ViewAction.Gallery]),
+        ("缩放与旋转", [ViewAction.ToggleZoom, ViewAction.Fit, ViewAction.Actual, ViewAction.Width, ViewAction.LockView,
+            ViewAction.RotateRight, ViewAction.RotateLeft]),
+        ("显示与窗口", [ViewAction.Info, ViewAction.Tree, ViewAction.AstroGrid, ViewAction.Borderless,
+            ViewAction.FullScreen, ViewAction.Settings, ViewAction.Close]),
+        ("文件与编辑", [ViewAction.Open, ViewAction.Edit, ViewAction.SaveAs, ViewAction.Print, ViewAction.CopyImage, ViewAction.CopyPath]),
+        ("动图播放", [ViewAction.PlayPause, ViewAction.PreviousFrame, ViewAction.NextFrame])
+    ];
+    internal static readonly string[] EscapeNames = ["返回缩略图库（默认）", "直接关闭当前窗口", "无操作"];
     internal static readonly string[] MouseNames = ["左键双击图片", "中键", "后退侧键", "前进侧键"];
     private const int Ctrl = 256, Shift = 512;
     public int[] Keys { get; set; } = [0, 0, (int)VirtualKey.Left, (int)VirtualKey.Right, 'I', 0, 0, 'W',
-        'R', Shift + 'R', (int)VirtualKey.F10, (int)VirtualKey.F11, 'E', Ctrl + 'W'];
+        'R', Shift + 'R', (int)VirtualKey.F10, (int)VirtualKey.F11, 'E', Ctrl + 'W',
+        (int)VirtualKey.Back, (int)VirtualKey.Home, (int)VirtualKey.End, Ctrl + 'B', 0, 0,
+        Ctrl + 'O', Ctrl + 'S', Ctrl + 'P', Ctrl + 'C', Ctrl + Shift + 'C',
+        (int)VirtualKey.Space, 188, 190, Ctrl + 188];
+    public int[] AlternateKeys { get; set; } = DefaultAlternates();
+    private static int[] DefaultAlternates()
+    {
+        var result = new int[Names.Length];
+        result[(int)ViewAction.Previous] = (int)VirtualKey.PageUp;
+        result[(int)ViewAction.Next] = (int)VirtualKey.PageDown;
+        return result;
+    }
+    public EscapeAction Escape { get; set; }
     public ViewAction[] Mouse { get; set; } = [ViewAction.ToggleZoom, ViewAction.None, ViewAction.Previous, ViewAction.Next];
 
-    internal ViewerBindings Clone() => new() { Keys = [.. Keys], Mouse = [.. Mouse] };
+    internal ViewerBindings Clone() => new() { Keys = [.. Keys], AlternateKeys = [.. AlternateKeys], Mouse = [.. Mouse], Escape = Escape };
     internal static int Chord(VirtualKey key, bool ctrl, bool shift) =>
         (int)key | (ctrl ? Ctrl : 0) | (shift ? Shift : 0);
 
@@ -28,36 +57,102 @@ internal sealed class ViewerBindings
     {
         if (chord is <= 0 or >= 1024) return false;
         int key = chord & 255;
-        if ((chord & Ctrl) != 0 && key is 'B' or 'C' or 'O' or 'P' or 'S' or 'V' or 'X' or 'Z') return false;
+        if ((chord & Ctrl) != 0 && key is 'V' or 'X' or 'Z') return false;
         return key is >= 'A' and <= 'Z' or >= '0' and <= '9' or >= (int)VirtualKey.F1 and <= (int)VirtualKey.F12
-            or (int)VirtualKey.Left or (int)VirtualKey.Right or (int)VirtualKey.Up or (int)VirtualKey.Down;
+            or (int)VirtualKey.Left or (int)VirtualKey.Right or (int)VirtualKey.Up or (int)VirtualKey.Down
+            or (int)VirtualKey.Back or (int)VirtualKey.Enter or (int)VirtualKey.Space
+            or (int)VirtualKey.Home or (int)VirtualKey.End or (int)VirtualKey.PageUp or (int)VirtualKey.PageDown
+            or >= 186 and <= 192 or >= 219 and <= 222;
     }
 
     internal ViewAction Lookup(int chord)
     {
+        if (chord == 0) return ViewAction.None;
         int index = Array.IndexOf(Keys, chord);
+        if (index < 0) index = Array.IndexOf(AlternateKeys, chord);
         return index > 0 ? (ViewAction)index : ViewAction.None;
     }
 
     internal string Label(ViewAction action)
     {
-        int chord = Keys[(int)action];
+        string first = Format(Keys[(int)action]), second = Format(AlternateKeys[(int)action]);
+        return first.Length == 0 ? second : second.Length == 0 ? first : first + " / " + second;
+    }
+
+    internal static string Format(int chord)
+    {
         if (chord == 0) return "";
         int key = chord & 255;
         return ((chord & Ctrl) != 0 ? "Ctrl+" : "") + ((chord & Shift) != 0 ? "Shift+" : "") +
             (key is >= '0' and <= '9' ? ((char)key).ToString() : ((VirtualKey)key) switch
             {
                 VirtualKey.Left => "←", VirtualKey.Right => "→", VirtualKey.Up => "↑", VirtualKey.Down => "↓",
+                VirtualKey.Back => "Backspace", VirtualKey.Space => "Space", VirtualKey.Enter => "Enter",
+                VirtualKey.PageUp => "PageUp", VirtualKey.PageDown => "PageDown",
+                (VirtualKey)186 => ";", (VirtualKey)187 => "=", (VirtualKey)188 => ",", (VirtualKey)189 => "-",
+                (VirtualKey)190 => ".", (VirtualKey)191 => "/", (VirtualKey)192 => "\u0060", (VirtualKey)219 => "[",
+                (VirtualKey)220 => "\\", (VirtualKey)221 => "]", (VirtualKey)222 => "'",
                 var other => other.ToString()
             });
     }
 
+    internal string? Assign(ViewAction action, bool alternate, int chord)
+    {
+        if (chord != 0 && !Allowed(chord)) return "该按键已保留或不受支持，请换一个。";
+        int slot = (int)action;
+        int[] target = alternate ? AlternateKeys : Keys;
+        if (target[slot] == chord) return null;
+        var owner = Lookup(chord);
+        if (owner != ViewAction.None) return Conflict(chord, owner);
+        target[slot] = chord;
+        return null;
+    }
+
+    private static string Conflict(int key, ViewAction owner) =>
+        $"{Format(key)} 已用于「{Names[(int)owner]}」，请先解除该绑定。";
+
+    internal string? Restore(ViewAction action)
+    {
+        int slot = (int)action;
+        var defaults = new ViewerBindings();
+        // Check both slots before changing either. A user may have swapped them.
+        foreach (int key in new[] { defaults.Keys[slot], defaults.AlternateKeys[slot] })
+        {
+            var owner = Lookup(key);
+            if (owner != ViewAction.None && owner != action) return Conflict(key, owner);
+        }
+        Keys[slot] = defaults.Keys[slot];
+        AlternateKeys[slot] = defaults.AlternateKeys[slot];
+        return null;
+    }
+
     internal void Normalize()
     {
-        if (Keys == null || Keys.Length != Names.Length || Keys[0] != 0 ||
-            Keys.Any(k => k != 0 && !Allowed(k)) || Keys.Where(k => k != 0).GroupBy(k => k).Any(g => g.Count() > 1))
-            Keys = new ViewerBindings().Keys;
+        var defaults = new ViewerBindings();
+        // test.1–3 persisted only the first 14 primary slots, including explicit unbindings.
+        // Grow the arrays without shifting action IDs or letting new defaults evict custom keys.
+        var used = new HashSet<int>();
+        var duplicates = (Keys ?? []).Concat(AlternateKeys ?? []).Where(key => key != 0)
+            .GroupBy(key => key).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        var missing = new List<(int[] Target, int Index, int Default)>();
+        int[] Read(int[]? saved, int[] fallback)
+        {
+            var result = new int[Names.Length];
+            for (int i = 1; i < result.Length; i++)
+            {
+                if (saved != null && i < saved.Length && (saved[i] == 0 || Allowed(saved[i]) && !duplicates.Contains(saved[i]) && used.Add(saved[i])))
+                    result[i] = saved[i];
+                else
+                    missing.Add((result, i, fallback[i]));
+            }
+            return result;
+        }
+        Keys = Read(Keys, defaults.Keys);
+        AlternateKeys = Read(AlternateKeys, defaults.AlternateKeys);
+        foreach (var (target, index, key) in missing)
+            if (key != 0 && used.Add(key)) target[index] = key;
+        if (!Enum.IsDefined(Escape)) Escape = EscapeAction.Back;
         if (Mouse == null || Mouse.Length != MouseNames.Length || Mouse.Any(m => !Enum.IsDefined(m)))
-            Mouse = new ViewerBindings().Mouse;
+            Mouse = defaults.Mouse;
     }
 }

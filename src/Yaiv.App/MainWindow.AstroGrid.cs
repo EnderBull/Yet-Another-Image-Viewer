@@ -20,7 +20,9 @@ public sealed partial class MainWindow
         path.EndsWith(".fits.gz", StringComparison.OrdinalIgnoreCase) ||
         path.EndsWith(".fts.gz", StringComparison.OrdinalIgnoreCase);
 
-    private void AstroGridButton_Click(object sender, RoutedEventArgs e)
+    private void AstroGridButton_Click(object sender, RoutedEventArgs e) => ToggleAstroGrid();
+
+    private void ToggleAstroGrid()
     {
         if (!ImageIsAstronomical || _shownSequence != _sequence || !Viewer.SupportsAstroGrid)
         {
@@ -69,7 +71,7 @@ public sealed partial class MainWindow
         AstroGridText.Text = active ? Viewer.AstroGridIsSharp ? "九宫格 · 1:1" : "九宫格 · 预览" : "九宫格";
         string description = active ? "退出九宫格" : "九宫格检查星点像差";
         AutomationProperties.SetName(AstroGridButton, description);
-        ToolTipService.SetToolTip(AstroGridButton, description);
+        SetViewTip(AstroGridButton, description, Settings.ViewAction.AstroGrid);
     }
 
     private void RefreshAstroGridRendition()

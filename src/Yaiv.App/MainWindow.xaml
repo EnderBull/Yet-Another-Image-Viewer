@@ -436,14 +436,14 @@
                 </Button>
 
                 <StackPanel x:Name="ViewTools" Orientation="Horizontal" Visibility="Collapsed" Spacing="2">
-                    <Button Click="TurnRight" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
+                    <Button x:Name="TurnButton" Click="TurnRight" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
                             ToolTipService.ToolTip="顺时针旋转" AutomationProperties.Name="顺时针旋转">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon Glyph="&#xE7AD;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <TextBlock Text="旋转" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                         </StackPanel>
                     </Button>
-                    <Button Click="FullClick" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
+                    <Button x:Name="FullButton" Click="FullClick" Height="26" Padding="8,0" Style="{StaticResource StatusBarButtonStyle}"
                             ToolTipService.ToolTip="切换全屏" AutomationProperties.Name="全屏">
                         <StackPanel Orientation="Horizontal" Spacing="5">
                             <FontIcon x:Name="FullscreenIcon" Glyph="&#xE740;" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>

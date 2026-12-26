@@ -11,104 +11,173 @@ namespace Yaiv.App.Controls;
 
 internal static partial class SettingsDialog
 {
-    private static Border CreateBindingsCard(ViewerBindings bindings, RadioButtons wheel, CheckBox autoWidth)
+    private static UIElement[] CreateBindingsPage(ViewerBindings bindings, RadioButtons wheel, CheckBox autoWidth)
     {
-        var panel = new StackPanel { Spacing = 8 };
+        var defaults = new ViewerBindings();
         var mouse = new List<ComboBox>();
-        var keys = new List<Button>();
-        var hint = new TextBlock { TextWrapping = TextWrapping.Wrap, Opacity = .8 };
-        const string help = "点击右侧按键后，按字母、数字、方向键或 F1–F12，可搭配 Ctrl、Shift。退格清空，Esc 取消。";
-        hint.Text = help;
-        void Row(string name, Control control)
+        var keys = new List<(Button Button, ViewAction Action, bool Alternate)>();
+        Button? armed = null;
+        TextBlock? message = null;
+
+        static Button RestoreButton(string name, Action restore)
         {
-            var row = new Grid();
-            row.Children.Add(new TextBlock { Text = name, VerticalAlignment = VerticalAlignment.Center });
-            control.HorizontalAlignment = HorizontalAlignment.Right;
-            control.HorizontalContentAlignment = HorizontalAlignment.Center;
-            control.Width = 180;
-            AutomationProperties.SetName(control, name);
-            row.Children.Add(control);
-            panel.Children.Add(row);
+            var button = new Button
+            {
+                Content = new FontIcon { Glyph = "\uE72C", FontSize = 14 },
+                Width = 32, Height = 32, Padding = new Thickness(0)
+            };
+            string label = $"恢复「{name}」默认设置";
+            AutomationProperties.SetName(button, label);
+            ToolTipService.SetToolTip(button, label);
+            button.Click += (_, _) => restore();
+            return button;
         }
 
-        panel.Children.Add(wheel);
-        panel.Children.Add(autoWidth);
+        static Grid Row(string name, Button reset)
+        {
+            var row = new Grid { ColumnSpacing = 6 };
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = WrappedText(name);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            row.Children.Add(label);
+            Grid.SetColumn(reset, 2);
+            row.Children.Add(reset);
+            return row;
+        }
+
+        static ComboBox Choice(Panel parent, string name, string[] choices, int selected, int original, Action<int> change)
+        {
+            var combo = new SettingsComboBox(choices) { SelectedIndex = selected, HorizontalAlignment = HorizontalAlignment.Stretch };
+            AutomationProperties.SetName(combo, name);
+            combo.SelectionChanged += (_, _) =>
+            {
+                if (combo.SelectedIndex >= 0) change(combo.SelectedIndex);
+            };
+            var row = Row(name, RestoreButton(name, () => combo.SelectedIndex = original));
+            Grid.SetColumn(combo, 1);
+            row.Children.Add(combo);
+            parent.Children.Add(row);
+            return combo;
+        }
+
+        var behavior = new StackPanel { Spacing = 8 };
+        var escape = Choice(behavior, "按 Esc 时", ViewerBindings.EscapeNames, (int)bindings.Escape, 0,
+            value => bindings.Escape = (EscapeAction)value);
+        behavior.Children.Add(WrappedText("默认先退出全屏或收起普通窗口的侧栏。选择直接关闭后，普通、无边框和全屏均会关闭当前看图窗口。"));
+
+        var pointer = new StackPanel { Spacing = 8 };
+        pointer.Children.Add(wheel);
+        pointer.Children.Add(autoWidth);
         for (int i = 0; i < bindings.Mouse.Length; i++)
         {
             int slot = i;
-            var combo = new SettingsComboBox(ViewerBindings.Names) { SelectedIndex = (int)bindings.Mouse[i] };
-            combo.SelectionChanged += (_, _) =>
+            mouse.Add(Choice(pointer, ViewerBindings.MouseNames[i], ViewerBindings.Names,
+                (int)bindings.Mouse[i], (int)defaults.Mouse[i], value => bindings.Mouse[slot] = (ViewAction)value));
+        }
+        pointer.Children.Add(WrappedText("侧键设为「无操作」时，后退返回图库，前进重开原图。"));
+
+        void Refresh(Button? capture = null, TextBlock? error = null, string? text = null)
+        {
+            armed = capture;
+            if (message != null) message.Visibility = Visibility.Collapsed;
+            message = error;
+            if (message != null && text != null)
             {
-                if (combo.SelectedIndex >= 0) bindings.Mouse[slot] = (ViewAction)combo.SelectedIndex;
-            };
-            mouse.Add(combo);
-            Row(ViewerBindings.MouseNames[i], combo);
+                message.Text = text;
+                message.Visibility = Visibility.Visible;
+            }
+            foreach (var (button, action, alternate) in keys)
+            {
+                int key = (alternate ? bindings.AlternateKeys : bindings.Keys)[(int)action];
+                string label = button == armed ? "请按键…" : key == 0 ? "未设置" : ViewerBindings.Format(key);
+                if (button.Content is TextBlock block && block.Text != label)
+                {
+                    block.Text = label;
+                    AutomationProperties.SetName(button, $"{ViewerBindings.Names[(int)action]}{(alternate ? "备用键" : "主键")} {label}");
+                }
+            }
         }
 
-        panel.Children.Add(new TextBlock
-        {
-            Text = "侧键设为「无操作」时，后退键返回图库，前进键重新打开刚才的图片。",
-            TextWrapping = TextWrapping.Wrap, Opacity = .8
-        });
-        panel.Children.Add(hint);
-        Button? armed = null;
-        void Refresh()
-        {
-            for (int i = 0; i < keys.Count; i++)
-                keys[i].Content = keys[i] == armed ? "请按键…" :
-                    bindings.Label((ViewAction)(i + 1)) is { Length: > 0 } text ? text : "未设置";
-        }
         static bool Down(VirtualKey key) => InputKeyboardSource.GetKeyStateForCurrentThread(key).HasFlag(CoreVirtualKeyStates.Down);
-        for (int i = 1; i < bindings.Keys.Length; i++)
+        Button KeyButton(ViewAction action, bool alternate, TextBlock feedback)
         {
-            int index = i;
-            var button = new Button();
-            keys.Add(button);
-            Row(ViewerBindings.Names[i], button);
+            var button = new Button
+            {
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Center,
+                Padding = new Thickness(3, 5, 3, 5), MinHeight = 32,
+                Content = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }
+            };
+            keys.Add((button, action, alternate));
+            ToolTipService.SetToolTip(button, (alternate ? "备用键" : "主键") + " · 点击后按新键，Delete 清空，Esc 取消");
             button.Click += (_, _) =>
             {
-                armed = armed == button ? null : button;
-                hint.Text = help;
                 button.Focus(FocusState.Programmatic);
-                Refresh();
+                Refresh(armed == button ? null : button);
             };
-            button.LostFocus += (_, _) => { if (armed == button) { armed = null; Refresh(); } };
+            button.LostFocus += (_, _) => { if (armed == button) Refresh(); };
             button.PreviewKeyDown += (_, e) =>
             {
                 if (armed != button || e.Key == VirtualKey.Tab) return;
                 e.Handled = true;
                 if (e.KeyStatus.WasKeyDown || e.Key is VirtualKey.Control or VirtualKey.Shift) return;
-                int chord = ViewerBindings.Chord(e.Key, Down(VirtualKey.Control), Down(VirtualKey.Shift));
-                var existing = bindings.Lookup(chord);
-                string? error = null;
-                if (e.Key == VirtualKey.Back) bindings.Keys[index] = 0;
-                else if (e.Key != VirtualKey.Escape)
-                {
-                    if (!ViewerBindings.Allowed(chord) || Down(VirtualKey.Menu) || Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows))
-                        error = "该组合已保留或不受支持，请换一个按键。";
-                    else if (existing != ViewAction.None && (int)existing != index)
-                        error = $"已用于「{ViewerBindings.Names[(int)existing]}」，请先清空原绑定。";
-                    else bindings.Keys[index] = chord;
-                }
-                hint.Text = error ?? help;
-                if (error == null) armed = null;
-                Refresh();
+                if (e.Key == VirtualKey.Escape) { Refresh(); return; }
+                bool ctrl = Down(VirtualKey.Control), shift = Down(VirtualKey.Shift);
+                int chord = e.Key == VirtualKey.Delete && !ctrl && !shift ? 0 : ViewerBindings.Chord(e.Key, ctrl, shift);
+                string? error = Down(VirtualKey.Menu) || Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows)
+                    ? "请使用 Ctrl 或 Shift 组合键。" : bindings.Assign(action, alternate, chord);
+                if (error == null) Refresh();
+                else Refresh(button, feedback, error);
             };
+            return button;
+        }
+
+        var page = new List<UIElement>
+        {
+            CreateCard("单图查看", behavior),
+            new Expander { Header = "鼠标与滚轮", Content = pointer, HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch },
+            WrappedText("左列为主键，右列为备用键。点击后按新键，可搭配 Ctrl、Shift。Delete 清空，Esc 取消。每行右侧可恢复该操作的两个默认键。")
+        };
+        foreach (var (title, actions) in ViewerBindings.Groups)
+        {
+            var group = new StackPanel { Spacing = 8 };
+            foreach (var action in actions)
+            {
+                string name = ViewerBindings.Names[(int)action];
+                var feedback = WrappedText("");
+                feedback.Visibility = Visibility.Collapsed;
+                var row = Row(name, RestoreButton(name, () => Refresh(null, feedback, bindings.Restore(action))));
+                var pair = new Grid { ColumnSpacing = 6 };
+                pair.ColumnDefinitions.Add(new ColumnDefinition());
+                pair.ColumnDefinitions.Add(new ColumnDefinition());
+                pair.Children.Add(KeyButton(action, false, feedback));
+                var second = KeyButton(action, true, feedback);
+                Grid.SetColumn(second, 1);
+                pair.Children.Add(second);
+                Grid.SetColumn(pair, 1);
+                row.Children.Add(pair);
+                group.Children.Add(row);
+                group.Children.Add(feedback);
+            }
+            page.Add(new Expander { Header = title, Content = group, IsExpanded = actions.Contains(ViewAction.Previous),
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
         }
         Refresh();
         var reset = new Button { Content = "恢复本页默认设置" };
         reset.Click += (_, _) =>
         {
-            var defaults = new ViewerBindings();
-            bindings.Keys = defaults.Keys;
+            bindings.Keys = [.. defaults.Keys];
+            bindings.AlternateKeys = [.. defaults.AlternateKeys];
+            escape.SelectedIndex = (int)defaults.Escape;
             for (int i = 0; i < mouse.Count; i++) mouse[i].SelectedIndex = (int)defaults.Mouse[i];
-            wheel.SelectedIndex = (int)new BrowseSettings().Wheel;
-            autoWidth.IsChecked = new BrowseSettings().AutoWidth;
-            armed = null;
-            hint.Text = help;
+            var browse = new BrowseSettings();
+            wheel.SelectedIndex = (int)browse.Wheel;
+            autoWidth.IsChecked = browse.AutoWidth;
             Refresh();
         };
-        panel.Children.Add(reset);
-        return CreateCard("单图查看", panel);
+        page.Add(reset);
+        return [.. page];
     }
 }

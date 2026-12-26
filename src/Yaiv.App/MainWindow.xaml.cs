@@ -77,7 +77,6 @@ public sealed partial class MainWindow : Window
     private static readonly long PlaybackStepSlackTicks = Stopwatch.Frequency / 500;
 
     private const VirtualKey CommaKey = (VirtualKey)188;  // VK_OEM_COMMA
-    private const VirtualKey PeriodKey = (VirtualKey)190; // VK_OEM_PERIOD
 
     private readonly ImageLoader _loader;
     private readonly DispatcherQueueTimer _dwellTimer;
@@ -782,7 +781,9 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== zoom bar sync
 
-    private void ViewLockButton_Click(object sender, RoutedEventArgs e)
+    private void ViewLockButton_Click(object sender, RoutedEventArgs e) => ToggleViewLock();
+
+    private void ToggleViewLock()
     {
         if (!Viewer.HasImage || AstroGridActive || _editing) return;
         Viewer.LockView(!Viewer.ViewLocked);
@@ -800,7 +801,7 @@ public sealed partial class MainWindow : Window
             ViewLockIcon.ClearValue(FontIcon.ForegroundProperty);
         string text = locked ? "解除缩放和位置锁定" : "锁定切图时的缩放和位置";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ViewLockButton, text);
-        ToolTipService.SetToolTip(ViewLockButton, text);
+        SetViewTip(ViewLockButton, text, ViewAction.LockView);
     }
 
     private void SyncZoomControls()
@@ -1809,12 +1810,14 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (_viewerMode && !AnyDialogOpen && !IsTextInputFocused() && HandleViewKey(e.Key, repeat))
+        // Leave navigation, Escape and text editing to the active dialog/control.
+        if (_viewerMode && (AnyDialogOpen || IsTextInputFocused())) return;
+        if (_viewerMode && HandleViewKey(e.Key, repeat))
         {
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == VirtualKey.O)
+        if (!_viewerMode && ctrl && e.Key == VirtualKey.O)
         {
             if (!repeat)
             {
@@ -1823,7 +1826,7 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == CommaKey)
+        if (!_viewerMode && ctrl && e.Key == CommaKey)
         {
             if (!repeat)
             {
@@ -1832,19 +1835,9 @@ public sealed partial class MainWindow : Window
             e.Handled = true;
             return;
         }
-        if (ctrl && e.Key == VirtualKey.B)
+        if (!_viewerMode && ctrl && e.Key == VirtualKey.B)
         {
-            if (!repeat)
-            {
-                if (!_viewerMode)
-                {
-                    ToggleDockedTree();
-                }
-                else
-                {
-                    ToggleTree();
-                }
-            }
+            if (!repeat) ToggleDockedTree();
             e.Handled = true;
             return;
         }
@@ -1861,19 +1854,6 @@ public sealed partial class MainWindow : Window
         if (_tree?.IsAutoScrollLatched == true)
         {
             _tree.StopAutoScroll();
-            e.Handled = true;
-            return;
-        }
-        if (e.Key == VirtualKey.Escape && (_infoOpen || _treeOpen))
-        {
-            if (_infoOpen)
-            {
-                SetInfoOpen(false);
-            }
-            else
-            {
-                SetTreeOpen(false);
-            }
             e.Handled = true;
             return;
         }
@@ -1910,94 +1890,13 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        if (ctrl && !repeat && !AnyDialogOpen)
+        if (e.Key == VirtualKey.Delete)
         {
-            bool shiftDown = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
-            if (e.Key == VirtualKey.P && !shiftDown)
+            if (!repeat && !ctrl && !DownKey(VirtualKey.Shift) && !DownKey(VirtualKey.Menu) && !IsTextInputFocused())
             {
-                _ = PrintCurrentAsync();
-                e.Handled = true;
-                return;
+                RequestDelete(fromKey: true);
             }
-            if (e.Key == VirtualKey.S && !shiftDown)
-            {
-                _ = SaveCurrentAsAsync();
-                e.Handled = true;
-                return;
-            }
-            if (e.Key == VirtualKey.C && (shiftDown || RootGrid.XamlRoot is not { } root ||
-                FocusManager.GetFocusedElement(root) is not (TextBox or NumberBox)))
-            {
-                if (shiftDown) CopyCurrentPathToClipboard();
-                else if (_currentPath is { } path) _ = CopyCurrentImageAsync(path, _sequence);
-                e.Handled = true;
-                return;
-            }
-        }
-        switch (e.Key)
-        {
-            case VirtualKey.Back:
-            case VirtualKey.Escape:
-                // Phase 6 (decision Q17): back to the folder's grid.
-                if (!repeat && CanReturnToGallery && !AnyDialogOpen)
-                {
-                    BackToGallery();
-                    e.Handled = true;
-                }
-                break;
-            case VirtualKey.PageUp:
-                OnArrowKeyDown(e.Key, -1, repeat);
-                e.Handled = true;
-                break;
-            case VirtualKey.PageDown:
-                OnArrowKeyDown(e.Key, +1, repeat);
-                e.Handled = true;
-                break;
-            case VirtualKey.Home:
-                if (!repeat)
-                {
-                    Navigate(NavCommand.First, false);
-                }
-                e.Handled = true;
-                break;
-            case VirtualKey.End:
-                if (!repeat)
-                {
-                    Navigate(NavCommand.Last, false);
-                }
-                e.Handled = true;
-                break;
-            case VirtualKey.Delete:
-                if (!repeat && !ctrl && !DownKey(VirtualKey.Shift) && !DownKey(VirtualKey.Menu) && !IsTextInputFocused())
-                {
-                    RequestDelete(fromKey: true);
-                }
-                e.Handled = true;
-                break;
-            case VirtualKey.Space:
-                if (_animation is not null)
-                {
-                    if (!repeat)
-                    {
-                        ToggleAnimationPlayback();
-                    }
-                    e.Handled = true;
-                }
-                break;
-            case CommaKey:  // Ctrl+, was handled above
-                if (_animation is not null)
-                {
-                    StepAnimation(-1);
-                    e.Handled = true;
-                }
-                break;
-            case PeriodKey:
-                if (_animation is not null)
-                {
-                    StepAnimation(+1);
-                    e.Handled = true;
-                }
-                break;
+            e.Handled = true;
         }
     }
 
@@ -3435,6 +3334,7 @@ public sealed partial class MainWindow : Window
             };
             _tree.SetSortState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             _tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
+            _tree.SetCloseTip(ViewTip("关闭目录", ViewAction.Tree));
             _tree.CloseRequested += (_, _) => SetTreeOpen(false);
             HookTreeCommon(_tree);  // Phase 6: pinned folders + drop target
             _tree.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
@@ -3552,6 +3452,7 @@ public sealed partial class MainWindow : Window
                 FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
                 FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
             };
+            _info.SetCloseTip(ViewTip("关闭", ViewAction.Info));
             _info.CloseRequested += (_, _) => SetInfoOpen(false);
             _info.VisualChanged += (_, _) =>
             {
@@ -4103,6 +4004,7 @@ public sealed partial class MainWindow : Window
         _sequence++;
         ExitViewing();
         _viewerMode = false;
+        ToolTipService.SetToolTip(CacheSettingsButton, "设置 (Ctrl+,)");
         ResetDds(null);
         Viewer.Clear();
         Viewer.Visibility = Visibility.Collapsed;

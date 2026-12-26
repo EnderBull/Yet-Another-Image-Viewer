@@ -443,6 +443,7 @@ public sealed partial class MainWindow
         _shownIndex = -1;
         ExitViewing();
         _viewerMode = false;
+        ToolTipService.SetToolTip(CacheSettingsButton, "设置 (Ctrl+,)");
         ResetDds(null);
         Viewer.Clear();
         Viewer.Visibility = Visibility.Collapsed;
@@ -906,7 +907,7 @@ public sealed partial class MainWindow
         {
             Text = CurrentTurns == 0 ? "另存为…" : "保存旋转结果为…",
             Icon = new FontIcon { Glyph = "\uE792" },
-            KeyboardAcceleratorTextOverride = "Ctrl+S",
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.SaveAs),
         };
         saveAs.Click += (_, _) => _ = SaveCurrentAsAsync();
         menu.Items.Add(saveAs);
@@ -914,7 +915,7 @@ public sealed partial class MainWindow
         {
             Text = "打印…",
             Icon = new FontIcon { Glyph = "\uE749" },
-            KeyboardAcceleratorTextOverride = "Ctrl+P",
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.Print),
         };
         print.Click += (_, _) => _ = PrintCurrentAsync();
         menu.Items.Add(print);
@@ -948,7 +949,7 @@ public sealed partial class MainWindow
         {
             Text = "复制图片",
             Icon = new FontIcon { Glyph = "\uE8C8" },
-            KeyboardAcceleratorTextOverride = "Ctrl+C",
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyImage),
         };
         copyImage.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence);
         menu.Items.Add(copyImage);
@@ -957,7 +958,7 @@ public sealed partial class MainWindow
         {
             Text = "复制路径",
             Icon = new FontIcon { Glyph = "\uE8C8" },
-            KeyboardAcceleratorTextOverride = "Ctrl+Shift+C",
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyPath),
         };
         copyPath.Click += (_, _) => CopyCurrentPathToClipboard();
         menu.Items.Add(copyPath);

@@ -686,6 +686,8 @@ public sealed partial class FolderTreePanel : UserControl
 
     // ------------------------------------------------------------------ events
 
+    internal void SetCloseTip(string text) => ToolTipService.SetToolTip(CloseButton, text);
+
     private void CloseButton_Click(object sender, RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);
 
     private void FolderList_ItemClick(object sender, ItemClickEventArgs e)

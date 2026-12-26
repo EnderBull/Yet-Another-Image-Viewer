@@ -113,17 +113,23 @@ internal static partial class SettingsDialog
         using var window = new SettingsWindow(owner, theme, icon);
         var thumbSection = new ThumbnailCacheSection(current.ThumbnailCache, window.Hwnd);
 
-        Grid layout = CreateLayout(
+        var shortcutHost = new ContentPresenter { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        Grid layout = CreateLayout(cards =>
+            {
+                if (cards.Contains(shortcutHost))
+                    shortcutHost.Content = CreateShortcutsCard(browse.Bindings, (WheelAction)wheelRadios.SelectedIndex,
+                        recycle.IsChecked == true);
+            },
             ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios, remember, display), CreateDefaultAppsCard(window)]),
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
             ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, recycle, rawToggle),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
-            ("快捷键与鼠标", "\uE765", [CreateBindingsCard(browse.Bindings, wheelRadios, autoWidth)]),
+            ("快捷键与鼠标", "\uE765", CreateBindingsPage(browse.Bindings, wheelRadios, autoWidth)),
             ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
                 CreateCard("内存与预读缓存", cacheSection.Element)]),
-            ("关于", "\uE946", [CreateAboutCard(icon), CreateUpdateCard(browse, updates.Token, () => { ((MainWindow)owner).QueueUpdateAfterSettings(); window.SaveAndClose(); }), CreateShortcutsCard()]));
+            ("关于", "\uE946", [CreateAboutCard(icon), CreateUpdateCard(browse, updates.Token, () => { ((MainWindow)owner).QueueUpdateAfterSettings(); window.SaveAndClose(); }), shortcutHost]));
 
         bool save;
         try
@@ -171,7 +177,7 @@ internal static partial class SettingsDialog
 
     private const string XamlNamespace = "http://schemas.microsoft.com/winfx/2006/xaml/presentation";
 
-    private static Grid CreateLayout(params (string Title, string Glyph, UIElement[] Cards)[] categories)
+    private static Grid CreateLayout(Action<UIElement[]> prepare, params (string Title, string Glyph, UIElement[] Cards)[] categories)
     {
         var layout = new Grid();
         layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(168) });
@@ -239,6 +245,7 @@ internal static partial class SettingsDialog
 
         rail.SelectionChanged += (_, _) =>
         {
+            if (rail.SelectedIndex >= 0) prepare(categories[rail.SelectedIndex].Cards);
             for (int i = 0; i < pages.Length; i++)
             {
                 pages[i].Visibility = i == rail.SelectedIndex ? Visibility.Visible : Visibility.Collapsed;
@@ -304,7 +311,7 @@ internal static partial class SettingsDialog
             });
     }
 
-    private static Border CreateShortcutsCard()
+    private static Border CreateShortcutsCard(ViewerBindings bindings, WheelAction wheelAction, bool quickRecycle)
     {
         var keycapStyle = (Style)XamlReader.Load($$"""
             <Style xmlns="{{XamlNamespace}}" TargetType="Border">
@@ -316,30 +323,39 @@ internal static partial class SettingsDialog
             </Style>
             """);
 
-        return CreateCard("默认快捷键说明",
-            CreateShortcutGroup(keycapStyle, "看图与导航",
-                (["←", "→", "PageUp", "PageDown"], "上一张 / 下一张，长按连播"),
-                (["Home", "End"], "跳到第一张 / 最后一张"),
-                (["双击图片"], "切换适应窗口和 100% 原大"),
-                (["鼠标滚轮"], "以指针为中心缩放，可设为切图。Ctrl+滚轮始终缩放。"),
-                (["Backspace", "Esc"], "返回缩略图图库。Esc 优先关闭已展开的侧栏。"),
-                (["I"], "展开 / 收起右侧图片信息抽屉"),
-                (["Ctrl+B"], "展开 / 收起左侧目录树"),
-                (["Space", ",", "."], "暂停 / 继续动图，或退到上一帧 / 进到下一帧")),
-            CreateShortcutGroup(keycapStyle, "文件与操作",
-                (["Ctrl+O"], "打开图片"),
-                (["Ctrl+W"], "关闭当前看图窗口"),
-                (["Ctrl+S"], "另存为"),
-                (["W"], "适应宽度"),
-                (["R", "Shift+R"], "顺时针、逆时针旋转"),
-                (["F10", "F11"], "切换无边框或全屏。Esc 在无边框下返回图库，在全屏下退出全屏。"),
-                (["Ctrl+P"], "打印当前图片"),
-                (["Ctrl+C"], "复制当前图片"),
-                (["Ctrl+Shift+C"], "复制当前文件路径"),
-                (["E"], "进入二级编辑面板"),
-                (["Delete"], "删除至回收站，快速按两次可跳过确认"),
-                (["Ctrl+Z"], "按批次撤回本窗口的删除、移动或复制"),
-                (["Ctrl+,"], "打开设置")),
+        string wheel = wheelAction switch
+        {
+            WheelAction.Navigate => "切换图片", WheelAction.Scroll => "上下滚动图片", _ => "以指针为中心缩放"
+        };
+        string escape = bindings.Escape == EscapeAction.Back
+            ? "返回图库。全屏先退出，普通窗口先收起侧栏。" : ViewerBindings.EscapeNames[(int)bindings.Escape];
+        var general = CreateShortcutGroup(keycapStyle, "单图查看",
+            (["Esc"], escape), (["鼠标滚轮"], wheel + "，Ctrl+滚轮始终缩放。"),
+            (["Delete"], quickRecycle ? "移至回收站" : "删除至回收站，快速按两次可跳过确认"),
+            (["Ctrl+Z"], "按批次撤回本窗口的删除、移动或复制"));
+        var groups = new List<UIElement> { general };
+        for (int i = 0; i < bindings.Mouse.Length; i++)
+        {
+            var action = bindings.Mouse[i];
+            string label = action == ViewAction.None && i >= 2 ? (i == 2 ? "返回图库" : "重开原图")
+                : ViewerBindings.Names[(int)action];
+            general.Children.Add(ShortcutRow(keycapStyle, [ViewerBindings.MouseNames[i]], label));
+        }
+        foreach (var (title, actions) in ViewerBindings.Groups)
+        {
+            var rows = new List<(string[], string)>();
+            foreach (var action in actions)
+            {
+                int i = (int)action;
+                var labels = new[] { bindings.Keys[i], bindings.AlternateKeys[i] }
+                    .Where(key => key != 0).Select(ViewerBindings.Format).ToArray();
+                string description = ViewerBindings.Names[i];
+                if (action is ViewAction.Previous or ViewAction.Next) description += "，长按连播";
+                rows.Add((labels.Length == 0 ? ["未设置"] : labels, description));
+            }
+            groups.Add(CreateShortcutGroup(keycapStyle, title, [.. rows]));
+        }
+        groups.Add(
             CreateShortcutGroup(keycapStyle, "缩略图图库与编辑",
                 (["Ctrl+C", "Ctrl+X", "Ctrl+V"], "图库：复制、剪切、粘贴图片文件"),
                 (["Ctrl+A", "Esc"], "图库：全选 / 取消选择"),
@@ -351,6 +367,7 @@ internal static partial class SettingsDialog
                 (["V"], "编辑：切换到选择工具"),
                 (["长按 Space"], "编辑：按住对比原图"),
                 (["Esc"], "编辑：先取消批注选中或回到选择工具，再按可退出编辑")));
+        return CreateCard("当前快捷键说明", [.. groups]);
     }
 
     private static StackPanel CreateShortcutGroup(Style keycapStyle, string title, params (string[] Keys, string Description)[] shortcuts)
@@ -361,23 +378,27 @@ internal static partial class SettingsDialog
         AutomationProperties.SetHeadingLevel(heading, AutomationHeadingLevel.Level3);
         group.Children.Add(heading);
         foreach (var (keys, description) in shortcuts)
-        {
-            var row = new Grid { ColumnSpacing = 10 };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MinWidth = 200 });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            var badges = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
-            foreach (string key in keys)
-            {
-                badges.Children.Add(new Border { Style = keycapStyle, Child = new TextBlock { Text = key, FontSize = 12 } });
-            }
-            row.Children.Add(badges);
-            TextBlock details = WrappedText(description);
-            details.VerticalAlignment = VerticalAlignment.Center;
-            Grid.SetColumn(details, 1);
-            row.Children.Add(details);
-            group.Children.Add(row);
-        }
+            group.Children.Add(ShortcutRow(keycapStyle, keys, description));
         return group;
+    }
+
+    private static Grid ShortcutRow(Style keycapStyle, string[] keys, string description)
+    {
+        var row = new Grid { ColumnSpacing = 10 };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var badges = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+        foreach (string key in keys)
+        {
+            badges.Children.Add(new Border { Style = keycapStyle, HorizontalAlignment = HorizontalAlignment.Left,
+                Child = new TextBlock { Text = key, FontSize = 12, TextWrapping = TextWrapping.Wrap } });
+        }
+        row.Children.Add(badges);
+        TextBlock details = WrappedText(description);
+        details.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(details, 1);
+        row.Children.Add(details);
+        return row;
     }
 
     internal static BitmapImage? LoadAppIcon()

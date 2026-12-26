@@ -303,6 +303,8 @@ public sealed partial class InfoDrawer : UserControl
         }
     }
 
+    internal void SetCloseTip(string text) => ToolTipService.SetToolTip(CloseButton, text);
+
     private void CloseButton_Click(object sender, RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);
 
     internal static string FormatBytes(long bytes)

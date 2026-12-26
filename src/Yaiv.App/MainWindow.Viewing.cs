@@ -37,6 +37,40 @@ public sealed partial class MainWindow
         Viewer.AutoWidth = AppConfig.Browse.AutoWidth;
         Viewer.Bindings = AppConfig.Browse.Bindings;
         Viewer.EnlargeSmall = AppConfig.Browse.EnlargeSmall;
+        if (_viewerMode) UpdateViewTips();
+    }
+
+    private void SetViewTip(DependencyObject target, string text, ViewAction action) =>
+        ToolTipService.SetToolTip(target, ViewTip(text, action));
+
+    private string ViewTip(string text, ViewAction action)
+    {
+        string keys = Viewer.Bindings.Label(action);
+        if (action == ViewAction.Gallery && Viewer.Bindings.Escape == EscapeAction.Back && _displayMode != 2)
+            keys = keys.Length == 0 ? "Esc" : keys + " / Esc";
+        return keys.Length == 0 ? text : $"{text} ({keys})";
+    }
+
+    private void UpdateViewTips()
+    {
+        SetViewTip(BackButton, "返回缩略图", ViewAction.Gallery);
+        SetViewTip(TreeGlassButton, "目录树", ViewAction.Tree);
+        SetViewTip(InfoGlassButton, "详细信息", ViewAction.Info);
+        SetViewTip(PrevGlassButton, "上一张", ViewAction.Previous);
+        SetViewTip(NextGlassButton, "下一张", ViewAction.Next);
+        SetViewTip(EditButton, "编辑", ViewAction.Edit);
+        SetViewTip(TurnButton, "顺时针旋转", ViewAction.RotateRight);
+        SetViewTip(FullButton, "切换全屏", ViewAction.FullScreen);
+        SetViewTip(CacheSettingsButton, "设置", ViewAction.Settings);
+        SetViewTip(AnimPrevButton, "上一帧", ViewAction.PreviousFrame);
+        SetViewTip(AnimPlayButton, "播放 / 暂停", ViewAction.PlayPause);
+        SetViewTip(AnimNextButton, "下一帧", ViewAction.NextFrame);
+        SetViewTip(FitButton, "适应窗口", ViewAction.Fit);
+        SetViewTip(FitWidthButton, "适应宽度", ViewAction.Width);
+        SetViewTip(ActualSizeButton, "100% 原大", ViewAction.Actual);
+        UpdateViewLockButton();
+        if (_tree != null) _tree.SetCloseTip(ViewTip("关闭目录", ViewAction.Tree));
+        if (_info != null) _info.SetCloseTip(ViewTip("关闭", ViewAction.Info));
     }
 
     private static NativeImage? RotatedBitmap(NativeImage? source, int turns)
@@ -119,12 +153,23 @@ public sealed partial class MainWindow
     private bool HandleViewKey(VirtualKey key, bool repeat)
     {
         if (DownKey(VirtualKey.Menu) || DownKey(VirtualKey.LeftWindows) || DownKey(VirtualKey.RightWindows)) return false;
-        if (key == VirtualKey.Escape && _displayMode != 0)
+        if (key == VirtualKey.Escape)
         {
-            if (!repeat)
+            if (repeat) return true;
+            if (RootGrid.XamlRoot is { } root && Microsoft.UI.Xaml.Media.VisualTreeHelper
+                .GetOpenPopupsForXamlRoot(root).Any(p => p.IsLightDismissEnabled)) return false;
+            switch (Viewer.Bindings.Escape)
             {
-                if (_displayMode == 1) RequestGalleryBack();
-                else SetDisplay(0);
+                case EscapeAction.Close: RunViewAction(ViewAction.Close); break;
+                case EscapeAction.None: break;
+                default:
+                    if (_displayMode == 2) SetDisplay(0);
+                    else if (_displayMode == 1) RequestGalleryBack();
+                    else if (_tree?.IsAutoScrollLatched == true) _tree.StopAutoScroll();
+                    else if (_infoOpen) SetInfoOpen(false);
+                    else if (_treeOpen) SetTreeOpen(false);
+                    else RequestGalleryBack();
+                    break;
             }
             return true;
         }
@@ -132,7 +177,7 @@ public sealed partial class MainWindow
         if (action == ViewAction.None) return false;
         if (action is ViewAction.Previous or ViewAction.Next)
             OnArrowKeyDown(key, action == ViewAction.Previous ? -1 : 1, repeat);
-        else if (!repeat) RunViewAction(action);
+        else if (!repeat || action is ViewAction.PreviousFrame or ViewAction.NextFrame) RunViewAction(action);
         return true;
     }
 
@@ -153,6 +198,21 @@ public sealed partial class MainWindow
             case ViewAction.Borderless: ToggleDisplay(1); break;
             case ViewAction.FullScreen: ToggleDisplay(2); break;
             case ViewAction.Edit: _ = EnterEditorAsync(); break;
+            case ViewAction.Gallery: RequestGalleryBack(); break;
+            case ViewAction.First: Navigate(NavCommand.First, false); break;
+            case ViewAction.Last: Navigate(NavCommand.Last, false); break;
+            case ViewAction.Tree: ToggleTree(); break;
+            case ViewAction.LockView: ToggleViewLock(); break;
+            case ViewAction.AstroGrid: ToggleAstroGrid(); break;
+            case ViewAction.Open: _ = PickFileAsync(); break;
+            case ViewAction.SaveAs: _ = SaveCurrentAsAsync(); break;
+            case ViewAction.Print: _ = PrintCurrentAsync(); break;
+            case ViewAction.CopyImage when _currentPath is { } path: _ = CopyCurrentImageAsync(path, _sequence); break;
+            case ViewAction.CopyPath: CopyCurrentPathToClipboard(); break;
+            case ViewAction.PlayPause when _animation != null: ToggleAnimationPlayback(); break;
+            case ViewAction.PreviousFrame when _animation != null: StepAnimation(-1); break;
+            case ViewAction.NextFrame when _animation != null: StepAnimation(1); break;
+            case ViewAction.Settings: _ = ShowSettingsAsync(); break;
             case ViewAction.Close: PostWindowMessage(WindowNative.GetWindowHandle(this), 0x0010, 0, 0); break;
         }
     }
@@ -211,6 +271,7 @@ public sealed partial class MainWindow
             }
         }
         FullscreenIcon.Glyph = _displayMode == 2 ? "\uE73F" : "\uE740";
+        SetViewTip(BackButton, "返回缩略图", ViewAction.Gallery);
         FullscreenLabel.Text = _displayMode == 2 ? "退出全屏" : "全屏";
         bool plain = _displayMode == 0;
         FrameButtons.Visibility = _displayMode == 1 ? Visibility.Visible : Visibility.Collapsed;

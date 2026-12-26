@@ -12,7 +12,7 @@ public sealed partial class MainWindow
     private bool BlockBookChanges()
     {
         if (_book == null) return false;
-        ShowHint("压缩包为只读。请打开图片后按 Ctrl+S 另存到其他文件夹");
+        ShowHint("压缩包为只读。请打开图片后使用「另存为」保存到其他文件夹");
         return true;
     }
 

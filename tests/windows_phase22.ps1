@@ -30,6 +30,49 @@ foreach ($bad in 343, 323, 46) {
     if ($read.Bindings.Keys[4] -ne 73) { throw 'duplicate, reserved or unsafe key accepted' }
 }
 'PASS preferences, cancel, remap, save/load, protected shortcuts'
+# Load an older 14-action profile. Preserve both custom keys and deliberately empty slots.
+$legacy = $read.Bindings.GetType().GetMethod('Clone',$instance).Invoke($read.Bindings,@())
+$legacy.Keys = [int[]](0,0,37,78,0,0,0,87,82,594,121,122,69,81)
+$legacy.GetType().GetMethod('Normalize',$instance).Invoke($legacy,@())
+if ($legacy.Keys.Length -ne 29 -or $legacy.Keys[4] -ne 0 -or $legacy.Keys[3] -ne 78 -or
+    $legacy.Keys[13] -ne 81 -or $legacy.Keys[14] -ne 8 -or $legacy.AlternateKeys[3] -ne 34) { throw 'upgrade' }
+$type = $legacy.GetType()
+$action = $legacy.Mouse.GetType().GetElementType()
+$names = $type.GetField('Names',$static).GetValue($null)
+$groups = $type.GetField('Groups',$static).GetValue($null)
+$actions = @($groups | ForEach-Object { $_.Item2 } | Sort-Object -Unique)
+if ($actions.Count -ne $names.Length-1 -or $actions.Count -ne [Enum]::GetNames($action).Length-1) { throw 'action groups incomplete' }
+foreach ($pair in @(@(8,'Gallery'),@(36,'First'),@(35,'Last'),@(322,'Tree'),@(335,'Open'),@(339,'SaveAs'),
+                    @(336,'Print'),@(323,'CopyImage'),@(835,'CopyPath'),@(32,'PlayPause'),@(188,'PreviousFrame'),
+                    @(190,'NextFrame'),@(444,'Settings'),@(33,'Previous'),@(34,'Next'))) {
+    if ($lookup.Invoke($legacy,@($pair[0])) -ne $pair[1]) { throw "wrong default for $($pair[1])" }
+}
+$assign = $type.GetMethod('Assign',$instance)
+$restore = $type.GetMethod('Restore',$instance)
+$label = $type.GetMethod('Label',$instance)
+function Set-TestKey([string]$name,[bool]$second,[int]$key) {
+    $assign.Invoke($legacy,@([Enum]::Parse($action,$name),$second,$key))
+}
+function Restore-TestAction([string]$name) {
+    $restore.Invoke($legacy,@([Enum]::Parse($action,$name)))
+}
+if ((Set-TestKey Next $true 13) -or (Set-TestKey Info $true 34)) { throw 'assign secondary' }
+if ((Restore-TestAction Next) -notmatch '详细信息' -or $legacy.Keys[3] -ne 78 -or
+    $legacy.AlternateKeys[3] -ne 13 -or $legacy.AlternateKeys[4] -ne 34) { throw 'restore must be atomic' }
+if ((Set-TestKey Previous $false 13) -notmatch '下一张' -or (Set-TestKey Info $false 34) -notmatch '详细信息') { throw 'conflict' }
+if ((Set-TestKey Info $true 0) -or (Restore-TestAction Next) -or $legacy.Keys[3] -ne 39 -or
+    $legacy.AlternateKeys[3] -ne 34 -or $legacy.Keys[13] -ne 81 -or $legacy.Keys[4] -ne 0) { throw 'isolated restore' }
+foreach ($n in 27,46,346,342,344) { if (!(Set-TestKey Info $true $n)) { throw "reserved $n" } }
+foreach ($n in 13,187,191,219,222,833) { if (Set-TestKey Info $true $n) { throw "allowed $n" } }
+$legacy.Escape = 'Close'
+$legacy.Mouse[1] = 'Gallery'
+$settings.Browse.Bindings = $legacy
+if (!$settings.TrySave([ref]$err)) { throw $err }
+$saved = $config.GetMethod('Load').Invoke($null,@()).Browse.Bindings
+if ($saved.Escape -ne 'Close' -or $saved.Mouse[1] -ne 'Gallery' -or
+    $label.Invoke($saved,@([Enum]::Parse($action,'Info'))) -ne 'Ctrl+Shift+A' -or
+    $lookup.Invoke($saved,@(34)) -ne 'Next' -or $lookup.Invoke($saved,@(323)) -ne 'CopyImage') { throw 'extended bindings persistence' }
+'PASS legacy upgrade, alternate shortcuts, conflicts, per-action restore, Escape, mouse and persistence'
 $zip = $app.GetType('Yaiv.App.Imaging.ZipReadWindow',$true)
 $rng = [Random]::new(22)
 foreach ($len in 1,2000,262145,393216,2097152) {
