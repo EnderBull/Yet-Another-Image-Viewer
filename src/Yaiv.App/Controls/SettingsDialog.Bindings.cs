@@ -36,7 +36,7 @@ internal static partial class SettingsDialog
         for (int i = 0; i < bindings.Mouse.Length; i++)
         {
             int slot = i;
-            var combo = new ComboBox { ItemsSource = ViewerBindings.Names, SelectedIndex = (int)bindings.Mouse[i] };
+            var combo = new SettingsComboBox(ViewerBindings.Names) { SelectedIndex = (int)bindings.Mouse[i] };
             combo.SelectionChanged += (_, _) =>
             {
                 if (combo.SelectedIndex >= 0) bindings.Mouse[slot] = (ViewAction)combo.SelectedIndex;

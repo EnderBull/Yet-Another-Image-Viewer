@@ -45,11 +45,8 @@ internal static partial class SettingsDialog
         themeRadios.Items.Add("浅色");
         themeRadios.SelectedIndex = (int)browse.Theme;
 
-        var backgroundBox = new ComboBox { Header = "透明图片底色", MinWidth = 144 };
-        backgroundBox.Items.Add("柔和棋盘格");
-        backgroundBox.Items.Add("纯黑");
-        backgroundBox.Items.Add("纯白");
-        backgroundBox.Items.Add("深灰");
+        var backgroundBox = new SettingsComboBox(["柔和棋盘格", "纯黑", "纯白", "深灰"])
+            { Header = "透明图片底色", MinWidth = 144 };
         backgroundBox.SelectedIndex = Math.Clamp((int)current.Viewer.TransparencyBackground, 0, 3);
 
         // ---- frosted glass (4 floating buttons vs. Dock + Left/Right panels)
@@ -205,7 +202,7 @@ internal static partial class SettingsDialog
             navLabel.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(navLabel, 1);
             navContent.Children.Add(navLabel);
-            var item = new ListViewItem
+            var item = new CategoryItem
             {
                 Content = navContent,
                 HorizontalContentAlignment = HorizontalAlignment.Stretch,
