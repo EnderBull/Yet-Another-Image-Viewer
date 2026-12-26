@@ -252,7 +252,6 @@
                                         MagneticRadius="58"
                                         Visibility="Collapsed"
                                         Click="TreeGlassButton_Click"
-                                        ToolTipService.ToolTip="目录树 (Ctrl+B)"
                                         AutomationProperties.Name="目录树" />
 
             <!-- Top-right: Image info / EXIF / histogram drawer toggle -->
@@ -268,7 +267,6 @@
                                         MagneticRadius="58"
                                         Visibility="Collapsed"
                                         Click="InfoGlassButton_Click"
-                                        ToolTipService.ToolTip="详细信息"
                                         AutomationProperties.Name="详细信息" />
 
             <!-- Left vertical center: Previous image -->
@@ -284,7 +282,6 @@
                                         MagneticRadius="66"
                                         Visibility="Collapsed"
                                         Click="PrevButton_Click"
-                                        ToolTipService.ToolTip="上一张 (←)"
                                         AutomationProperties.Name="上一张" />
 
             <!-- Right vertical center: Next image -->
@@ -300,7 +297,6 @@
                                         MagneticRadius="66"
                                         Visibility="Collapsed"
                                         Click="NextButton_Click"
-                                        ToolTipService.ToolTip="下一张 (→)"
                                         AutomationProperties.Name="下一张" />
 
             <!-- Phase 4: left folder tree / right info drawer hosts. The panels are created on

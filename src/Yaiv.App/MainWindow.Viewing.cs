@@ -54,10 +54,6 @@ public sealed partial class MainWindow
     private void UpdateViewTips()
     {
         SetViewTip(BackButton, "返回缩略图", ViewAction.Gallery);
-        SetViewTip(TreeGlassButton, "目录树", ViewAction.Tree);
-        SetViewTip(InfoGlassButton, "详细信息", ViewAction.Info);
-        SetViewTip(PrevGlassButton, "上一张", ViewAction.Previous);
-        SetViewTip(NextGlassButton, "下一张", ViewAction.Next);
         SetViewTip(EditButton, "编辑", ViewAction.Edit);
         SetViewTip(TurnButton, "顺时针旋转", ViewAction.RotateRight);
         SetViewTip(FullButton, "切换全屏", ViewAction.FullScreen);
@@ -120,12 +116,18 @@ public sealed partial class MainWindow
 
     private void LayoutTurn(int turns, bool animate, int step = 0)
     {
-        _turnAnimation?.Stop();
+        var previous = _turnAnimation;
         _turnAnimation = null;
+        previous?.Stop();
         Viewer.Turns = turns;
         SizeTurn();
         _angle.Angle = turns * 90;
-        if (!animate) return;
+        if (!animate)
+        {
+            // Navigation may interrupt a turn or restore a half turn without resizing.
+            UpdateFloatingBackdropMode();
+            return;
+        }
         var a = new DoubleAnimation
         {
             From = (turns - step) * 90, To = turns * 90, Duration = TimeSpan.FromMilliseconds(200),
@@ -133,9 +135,17 @@ public sealed partial class MainWindow
         };
         Storyboard.SetTarget(a, _angle);
         Storyboard.SetTargetProperty(a, "Angle");
-        _turnAnimation = new Storyboard();
-        _turnAnimation.Children.Add(a);
-        _turnAnimation.Begin();
+        var animation = new Storyboard();
+        animation.Children.Add(a);
+        animation.Completed += (_, _) =>
+        {
+            if (_turnAnimation != animation) return;
+            _turnAnimation = null;
+            if (!_closing) UpdateFloatingBackdropMode();
+        };
+        _turnAnimation = animation;
+        if (previous == null) UpdateFloatingBackdropMode();
+        animation.Begin();
     }
 
     private void AddViewCommands(MenuFlyout menu)

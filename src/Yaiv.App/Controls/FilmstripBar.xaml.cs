@@ -158,14 +158,13 @@ public sealed partial class FilmstripBar : UserControl
         try
         {
             GeneralTransform xf = Card.TransformToVisual(target);
-            Point tl = xf.TransformPoint(new Point(0, 0));
-            Point br = xf.TransformPoint(new Point(Card.ActualWidth, Card.ActualHeight));
+            Rect bounds = xf.TransformBounds(new Rect(0, 0, Card.ActualWidth, Card.ActualHeight));
             panel = new NativeFrostedPanel
             {
-                Left = (float)(tl.X * scaleX),
-                Top = (float)(tl.Y * scaleY),
-                Right = (float)(br.X * scaleX),
-                Bottom = (float)(br.Y * scaleY),
+                Left = (float)(bounds.Left * scaleX),
+                Top = (float)(bounds.Top * scaleY),
+                Right = (float)(bounds.Right * scaleX),
+                Bottom = (float)(bounds.Bottom * scaleY),
                 CornerRadius = 12.0f * scaleX,
                 Opacity = (float)_reveal,
             };

@@ -181,17 +181,13 @@ internal sealed class PanelMorphController
         try
         {
             GeneralTransform xf = _host.TransformToVisual(target);
-            Point origin = xf.TransformPoint(new Point(0, 0));
-            double tlX = origin.X + _curLeft;
-            double tlY = origin.Y + _curTop;
-            double brX = origin.X + _curRight;
-            double brY = origin.Y + _curBottom;
+            Rect bounds = xf.TransformBounds(new Rect(_curLeft, _curTop, _curRight - _curLeft, _curBottom - _curTop));
             panel = new NativeFrostedPanel
             {
-                Left = (float)(tlX * scaleX),
-                Top = (float)(tlY * scaleY),
-                Right = (float)(brX * scaleX),
-                Bottom = (float)(brY * scaleY),
+                Left = (float)(bounds.Left * scaleX),
+                Top = (float)(bounds.Top * scaleY),
+                Right = (float)(bounds.Right * scaleX),
+                Bottom = (float)(bounds.Bottom * scaleY),
                 CornerRadius = (float)(_curRadius * scaleX),
                 Opacity = (float)_curAlpha,
             };

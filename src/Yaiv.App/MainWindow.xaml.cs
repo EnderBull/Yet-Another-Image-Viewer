@@ -2670,9 +2670,18 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private bool UseFloatingGpuBackdrop => _viewerMode && Viewer.IsGpuRendering && _turnAnimation == null;
+
     private void UpdateFloatingBackdropMode()
     {
-        bool useGpu = _viewerMode && Viewer.IsGpuRendering;
+        // The compositor rotates the entire swap chain, including any baked-in glass.
+        // Use the stationary XAML backdrops until the surface reaches its final angle.
+        bool useGpu = UseFloatingGpuBackdrop;
+        if (_turnAnimation != null && _viewerMode && Viewer.IsGpuRendering)
+        {
+            Viewer.SetFrostedCircles([], renderImmediately: false);
+            Viewer.SetFrostedPanels([], renderImmediately: true);
+        }
         TreeGlassButton.UseGpuBackdrop = useGpu;
         InfoGlassButton.UseGpuBackdrop = useGpu;
         PrevGlassButton.UseGpuBackdrop = useGpu;
@@ -2734,7 +2743,7 @@ public sealed partial class MainWindow : Window
 
     private void SyncFrostedCircles(bool renderImmediately)
     {
-        if (!_viewerMode || !Viewer.IsGpuRendering)
+        if (!UseFloatingGpuBackdrop)
         {
             return;
         }
@@ -2752,7 +2761,7 @@ public sealed partial class MainWindow : Window
 
     private void SyncFrostedPanels(bool renderImmediately)
     {
-        if (!_viewerMode || !Viewer.IsGpuRendering)
+        if (!UseFloatingGpuBackdrop)
         {
             return;
         }
@@ -3343,7 +3352,7 @@ public sealed partial class MainWindow : Window
         {
             _tree = new FolderTreePanel
             {
-                UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
+                UseGpuBackdrop = UseFloatingGpuBackdrop,
                 FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
                 FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
             };
@@ -3463,7 +3472,7 @@ public sealed partial class MainWindow : Window
         {
             _info = new InfoDrawer
             {
-                UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
+                UseGpuBackdrop = UseFloatingGpuBackdrop,
                 FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
                 FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
             };
@@ -3630,7 +3639,7 @@ public sealed partial class MainWindow : Window
         _thumbnails = new ThumbnailCache(DispatcherQueue);
         _filmstrip = new FilmstripBar
         {
-            UseGpuBackdrop = _viewerMode && Viewer.IsGpuRendering,
+            UseGpuBackdrop = UseFloatingGpuBackdrop,
             FallbackOpacity = AppConfig.Browse.PanelGlassOpacity,
             FallbackBrightness = AppConfig.Browse.PanelGlassBrightness,
         };

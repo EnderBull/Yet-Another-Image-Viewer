@@ -80,7 +80,7 @@ public sealed partial class LiquidGlassButton : UserControl
             _useGpuBackdrop = value;
             UpdateFallbackBrush();
             HoverOverlay.Visibility = value ? Visibility.Collapsed : Visibility.Visible;
-            VisualChanged?.Invoke(this, EventArgs.Empty);
+            // The window synchronizes all four slots together after a mode change.
         }
     }
 
@@ -164,14 +164,15 @@ public sealed partial class LiquidGlassButton : UserControl
         }
         try
         {
-            Point restCenter = TransformToVisual(target).TransformPoint(new Point(ActualWidth * 0.5, ActualHeight * 0.5));
-            double cx = (restCenter.X + ShellTransform.TranslateX) * scaleX;
-            double cy = (restCenter.Y + ShellTransform.TranslateY) * scaleY;
+            // The magnetic translation is in screen axes. Map the moving shell as a
+            // whole into the (possibly rotated) swap chain before applying DPI.
+            Point center = GlassShell.TransformToVisual(target).TransformPoint(
+                new Point(GlassShell.ActualWidth * 0.5, GlassShell.ActualHeight * 0.5));
             double radius = ButtonSize * 0.5 * _currentScale * scaleX;
             circle = new NativeFrostedCircle
             {
-                CenterX = (float)cx,
-                CenterY = (float)cy,
+                CenterX = (float)(center.X * scaleX),
+                CenterY = (float)(center.Y * scaleY),
                 Radius = (float)radius,
                 Opacity = (float)_currentOpacity,
                 Hover = (float)_currentHover,
