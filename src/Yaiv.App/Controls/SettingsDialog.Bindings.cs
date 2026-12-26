@@ -45,6 +45,11 @@ internal static partial class SettingsDialog
             Row(ViewerBindings.MouseNames[i], combo);
         }
 
+        panel.Children.Add(new TextBlock
+        {
+            Text = "侧键设为「无操作」时，后退键返回图库，前进键重新打开刚才的图片。",
+            TextWrapping = TextWrapping.Wrap, Opacity = .8
+        });
         panel.Children.Add(hint);
         Button? armed = null;
         void Refresh()

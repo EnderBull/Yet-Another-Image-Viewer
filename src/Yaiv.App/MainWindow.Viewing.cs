@@ -121,7 +121,11 @@ public sealed partial class MainWindow
         if (DownKey(VirtualKey.Menu) || DownKey(VirtualKey.LeftWindows) || DownKey(VirtualKey.RightWindows)) return false;
         if (key == VirtualKey.Escape && _displayMode != 0)
         {
-            if (!repeat) SetDisplay(0);
+            if (!repeat)
+            {
+                if (_displayMode == 1) RequestGalleryBack();
+                else SetDisplay(0);
+            }
             return true;
         }
         var action = Viewer.Bindings.Lookup(ViewerBindings.Chord(key, DownKey(VirtualKey.Control), DownKey(VirtualKey.Shift)));

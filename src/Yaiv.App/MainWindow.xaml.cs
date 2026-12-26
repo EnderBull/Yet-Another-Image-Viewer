@@ -977,6 +977,7 @@ public sealed partial class MainWindow : Window
         }
 
         _openingBook?.Cancel();
+        _backWhenIndexed = null;
         int generation = ++_openGeneration;
         _openingPreview?.TrySetResult(null);
         bool isFile = File.Exists(path);
@@ -1121,6 +1122,11 @@ public sealed partial class MainWindow : Window
                 EnterViewerMode();
                 ShowIndex(index);
             }
+            if (_backWhenIndexed == generation)
+            {
+                _backWhenIndexed = null;
+                if (CanReturnToGallery && !AnyDialogOpen) BackToGallery();
+            }
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
         {
@@ -1171,7 +1177,7 @@ public sealed partial class MainWindow : Window
         WelcomeError.Visibility = Visibility.Visible;
     }
 
-    private void EnterViewerMode()
+    private void EnterViewerMode(int? requestedDisplay = null)
     {
         if (_viewerMode)
         {
@@ -1179,7 +1185,7 @@ public sealed partial class MainWindow : Window
         }
         _viewerMode = true;
         ViewTools.Visibility = Visibility.Visible;
-        DispatcherQueue.TryEnqueue(() => { if (_viewerMode && !_editing) SetDisplay(AppConfig.Browse.WindowDisplay); });
+        int display = requestedDisplay ?? AppConfig.Browse.WindowDisplay;
         SetDropFeedback(false);
         ApplyViewerSettings();
         ApplyWheel();
@@ -1196,7 +1202,13 @@ public sealed partial class MainWindow : Window
         InfoGlassButton.Visibility = Visibility.Visible;
         UpdateBackButton();
         UpdateFloatingBackdropMode();
-        DispatcherQueue.TryEnqueue(() => Viewer.Focus(FocusState.Programmatic));
+        if (requestedDisplay == 1) SetDisplay(1);
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (!_viewerMode || _editing || _closing) return;
+            if (requestedDisplay != 1) SetDisplay(display);
+            Viewer.Focus(FocusState.Programmatic);
+        });
     }
 
     private static string DescribeStatus(int status) => status switch
@@ -1786,6 +1798,14 @@ public sealed partial class MainWindow : Window
             {
                 e.Handled = true;
             }
+            return;
+        }
+
+        // Some mouse drivers send VK_BROWSER_BACK/FORWARD in place of X buttons.
+        if (!repeat && !ctrl && (int)e.Key is 0xA6 or 0xA7 && !IsTextInputFocused() &&
+            NavigateSideButton((int)e.Key == 0xA7))
+        {
+            e.Handled = true;
             return;
         }
 
@@ -2665,6 +2685,13 @@ public sealed partial class MainWindow : Window
 
     private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        var kind = e.GetCurrentPoint(RootGrid).Properties.PointerUpdateKind;
+        if (kind is PointerUpdateKind.XButton1Pressed or PointerUpdateKind.XButton2Pressed &&
+            NavigateSideButton(kind == PointerUpdateKind.XButton2Pressed))
+        {
+            e.Handled = true;
+            return;
+        }
         if (_tree?.IsAutoScrollLatched == true)
         {
             _tree.StopAutoScroll();
@@ -2906,6 +2933,8 @@ public sealed partial class MainWindow : Window
             bool scrollChanged = AppConfig.Browse.Wheel != updated.Browse.Wheel || AppConfig.Browse.AutoWidth != updated.Browse.AutoWidth;
             AppConfig.Cache = updated.Cache;
             AppConfig.Browse = updated.Browse;
+            if (displayChanged && _galleryReturn != null)
+                _galleryReturn = _galleryReturn with { Borderless = false };
             AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
             AppConfig.ThumbnailCache = updated.ThumbnailCache;  // Phase 6 (decision Q23)
             if (!AppConfig.TrySave(out string? error))

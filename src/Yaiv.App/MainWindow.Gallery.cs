@@ -364,6 +364,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        _galleryReturn = null;
         ThumbnailGalleryView gallery = EnsureGallery();
         if (_galleryThumbs is not null && BrowseDirectory is string dir)
         {
@@ -457,6 +458,7 @@ public sealed partial class MainWindow
     /// <summary>Hides the grid (a single picture was opened, or back to the welcome canvas).</summary>
     private void HideGalleryVisuals()
     {
+        _galleryReturn = null;
         _galleryMode = false;
         ReleaseGalleryImages();
         _gallery?.Clear();
@@ -532,18 +534,65 @@ public sealed partial class MainWindow
 
     // ================================================================== grid -> viewer
 
-    private void OpenFromGallery(GalleryEntry entry)
+    // Keep one forward destination per visit, independent of selection, sorting and RAW+JPEG grouping.
+    private sealed record GalleryReturn(string Path, bool Borderless);
+    private GalleryReturn? _galleryReturn;
+    private int? _backWhenIndexed;
+
+    private void RequestGalleryBack()
+    {
+        if (AnyDialogOpen || _deleteInProgress || _editing || _editorStarting || !_viewerMode) return;
+        if (CanReturnToGallery) BackToGallery();
+        else if (_openingPreview != null) _backWhenIndexed = _openGeneration;
+    }
+
+    private bool NavigateSideButton(bool forward)
+    {
+        if (AnyDialogOpen || _deleteInProgress || _editing || _editorStarting ||
+            AppConfig.Browse.Bindings.Mouse[forward ? 3 : 2] != ViewAction.None) return false;
+        if (!forward && _viewerMode)
+        {
+            RequestGalleryBack();
+            return true;
+        }
+        if (!forward || !_galleryMode || _galleryReturn is not { } last || _gallery is null ||
+            _galleryModel is null || _list is null) return false;
+        _ = ResumeGalleryImageAsync(last);
+        return true;
+    }
+
+    private async Task ResumeGalleryImageAsync(GalleryReturn last)
+    {
+        // The file may have been moved externally. Never hold the UI thread on a disconnected share.
+        int generation = _openGeneration;
+        bool exists = await Task.Run(() => File.Exists(last.Path));
+        if (!_galleryMode || !ReferenceEquals(last, _galleryReturn) || generation != _openGeneration ||
+            AnyDialogOpen || _deleteInProgress || _gallery is null || _galleryModel is null || _list is null) return;
+        int index = _gallery.IndexOfPath(last.Path);
+        if (!exists || index < 0 || index >= _galleryModel.Entries.Count || !_galleryModel.Entries[index].Contains(last.Path))
+        {
+            ShowHint("上次查看的图片已移走或暂时无法访问");
+            return;
+        }
+        OpenFromGallery(_galleryModel.Entries[index], last.Path);
+    }
+
+    private void OpenFromGallery(GalleryEntry entry, string? resumePath = null)
     {
         if (_list is null || _gallery is null || _editing || AnyDialogOpen)
         {
             return;
         }
-        int listIndex = _list.IndexOf(entry.PrimaryPath);
+        string path = resumePath ?? entry.PrimaryPath;
+        int listIndex = _list.IndexOf(path);
         if (listIndex < 0)
         {
             return;
         }
         GalleryTransitionOverlay transition = _transition ??= new GalleryTransitionOverlay(TransitionLayer, DispatcherQueue);
+        transition.Cancel();
+        int display = _galleryReturn?.Borderless == true ? 1 : AppConfig.Browse.WindowDisplay;
+        _galleryReturn = null;
         bool measured = _gallery.TryGetCardImageRect(entry.EntryIndex, ContentHost, out Rect from, out var bitmap);
         uint sourceWidth = 0;
         uint sourceHeight = 0;
@@ -559,14 +608,14 @@ public sealed partial class MainWindow
             _cacheListBound = true;
         }
         RefreshFilmstripSource();
-        EnterViewerMode();
-        RememberBrowseFolder(Path.GetDirectoryName(entry.PrimaryPath));
+        EnterViewerMode(display);
+        RememberBrowseFolder(Path.GetDirectoryName(path));
         UpdateBackButton();
         _shownIndex = -1;
         _transitionFrameShown = false;
         ShowIndex(listIndex);
 
-        if (!measured || bitmap is null || !sized || (_astroGridEnabled && IsAstroGridPath(entry.PrimaryPath)))
+        if (display == 1 || !measured || bitmap is null || !sized || (_astroGridEnabled && IsAstroGridPath(entry.PrimaryPath)))
         {
             GalleryHost.Visibility = Visibility.Collapsed;
             ReleaseGalleryImages();
@@ -625,7 +674,10 @@ public sealed partial class MainWindow
         {
             return;
         }
+        _transition?.Cancel();
         string? current = _currentPath;
+        bool borderless = _displayMode == 1;
+        _galleryReturn = current is null ? null : new(current, borderless);
         bool galleryExisted = _gallery is not null;
         ThumbnailGalleryView gallery = EnsureGallery();
         GalleryTransitionOverlay transition = _transition ??= new GalleryTransitionOverlay(TransitionLayer, DispatcherQueue);
@@ -633,7 +685,7 @@ public sealed partial class MainWindow
         // Capture the picture's on-screen rectangle before the viewer goes away.
         Rect from = default;
         bool haveFrom = false;
-        if (Viewer.HasImage && Viewer.SourceWidth > 0)
+        if (!borderless && Viewer.HasImage && Viewer.SourceWidth > 0)
         {
             try
             {
@@ -662,6 +714,9 @@ public sealed partial class MainWindow
         {
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
+        // Restoring the regular window changes the coordinate space. Do not expose
+        // a regular single-image frame or animate a stale borderless rectangle.
+        if (borderless) Viewer.Visibility = Visibility.Collapsed;
         ShowGalleryVisuals();
         RebuildGallery(current, resetScroll: !galleryExisted, allowReuse: true);
         int index = current is null ? -1 : gallery.IndexOfPath(current);
@@ -671,6 +726,11 @@ public sealed partial class MainWindow
         GalleryHost.UpdateLayout();
         gallery.Focus(FocusState.Programmatic);
 
+        if (borderless)
+        {
+            GalleryHost.Opacity = 1;
+            return;
+        }
         if (haveFrom && index >= 0 && gallery.TryGetCardImageRect(index, ContentHost, out Rect to, out var bitmap) &&
             bitmap is not null)
         {
