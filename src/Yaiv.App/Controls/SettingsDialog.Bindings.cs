@@ -62,10 +62,13 @@ internal static partial class SettingsDialog
             return combo;
         }
 
-        var behavior = new StackPanel { Spacing = 8 };
-        var escape = Choice(behavior, "按 Esc 时", ViewerBindings.EscapeNames, (int)bindings.Escape, 0,
+        var escapeRow = new StackPanel { Spacing = 6 };
+        var escape = Choice(escapeRow, "按 Esc 时", ViewerBindings.EscapeNames, (int)bindings.Escape, 0,
             value => bindings.Escape = (EscapeAction)value);
-        behavior.Children.Add(WrappedText("默认先退出全屏或收起普通窗口的侧栏。选择直接关闭后，普通、无边框和全屏均会关闭当前看图窗口。"));
+        var detail = WrappedText("默认先退出全屏或收起普通窗口的侧栏。直接关闭适用于普通、无边框和全屏看图。");
+        detail.Opacity = 0.75;
+        detail.FontSize = 12;
+        escapeRow.Children.Add(detail);
 
         var pointer = new StackPanel { Spacing = 8 };
         pointer.Children.Add(wheel);
@@ -110,7 +113,7 @@ internal static partial class SettingsDialog
                 Content = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center }
             };
             keys.Add((button, action, alternate));
-            ToolTipService.SetToolTip(button, (alternate ? "备用键" : "主键") + " · 点击后按新键，Delete 清空，Esc 取消");
+            ToolTipService.SetToolTip(button, (alternate ? "备用键" : "主键") + " · 可搭配 Ctrl、Shift，Delete 清空，Esc 取消");
             button.Click += (_, _) =>
             {
                 button.Focus(FocusState.Programmatic);
@@ -133,16 +136,16 @@ internal static partial class SettingsDialog
             return button;
         }
 
+        var template = CreateSectionTemplate();
         var page = new List<UIElement>
         {
-            CreateCard("单图查看", behavior),
-            new Expander { Header = "鼠标与滚轮", Content = pointer, HorizontalAlignment = HorizontalAlignment.Stretch,
-                HorizontalContentAlignment = HorizontalAlignment.Stretch },
-            WrappedText("左列为主键，右列为备用键。点击后按新键，可搭配 Ctrl、Shift。Delete 清空，Esc 取消。每行右侧可恢复该操作的两个默认键。")
+            CreateSection(template, "鼠标与滚轮", pointer),
+            WrappedText("点击主键或备用键后按新键。Delete 清空，Esc 取消，右侧按钮恢复本项。")
         };
         foreach (var (title, actions) in ViewerBindings.Groups)
         {
             var group = new StackPanel { Spacing = 8 };
+            if (actions.Contains(ViewAction.FullScreen)) group.Children.Add(escapeRow);
             foreach (var action in actions)
             {
                 string name = ViewerBindings.Names[(int)action];
@@ -161,8 +164,7 @@ internal static partial class SettingsDialog
                 group.Children.Add(row);
                 group.Children.Add(feedback);
             }
-            page.Add(new Expander { Header = title, Content = group, IsExpanded = actions.Contains(ViewAction.Previous),
-                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
+            page.Add(CreateSection(template, title, group));
         }
         Refresh();
         var reset = new Button { Content = "恢复本页默认设置" };
