@@ -86,3 +86,7 @@ Windows 11 x64，本地 main `85f623c`，正式版 1.5.0。按用户确认的[�
 - 早期测试模板缺少标题的 ExpanderToggleButton 自动化标识，遍历无障碍控件树时反复返回同一分组，测试窗口无响应。对照[微软的 ExpanderAutomationPeer 实现](https://github.com/microsoft/microsoft-ui-xaml/blob/main/controls/dev/Expander/ExpanderAutomationPeer.cpp)补齐标识后，完整遍历、六组展开收起、Esc 选值及恢复默认、快速反向、动画中切换标签通过。
 - Windows 11 x64，控件自动化采样。展开「图片导航」时「缩放与旋转」纵坐标从 662 移到 887，收起回到 662，两个方向各记录到 12 个不同位置，没有反向跳变或残余空隙。该数据是位置采样，不代表显示器帧率。用测试窗口截图检查标题和选项布局，精简默认窗口下的录制说明。
 - 精简说明后复测，默认尺寸能完整显示整页恢复按钮。最终构建展开和收起各采样到 13 个不同位置，纵坐标 643 → 868 → 643。Release x64 0 警告 0 错误，windows_phase22.ps1 通过。工作区「启动 盯帧」指向 .cache/phase22/fold/app/Yaiv.exe，旧快捷方式备份为 .cache/phase22/fold/previous.lnk。未切换系统动画设置或接管前台键鼠，动画手感待用户验收。未打包、推送或发布。
+
+## 2026-12-26 · 正式版收尾
+
+用户试用 1.5.1-test.5 未发现问题。按现有功能收尾，更新 README 默认快捷键和版本说明。正式包需完成原生、应用、窗口交互、连播及更新验签回归，通过后推送和发布，随后核对线上下载。
