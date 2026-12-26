@@ -26,7 +26,7 @@
   &nbsp;·&nbsp;
   <a href="#图库与编辑">图库与编辑</a>
   &nbsp;·&nbsp;
-  <a href="#支持格式75-个后缀">支持格式</a>
+  <a href="#支持格式80-个后缀">支持格式</a>
   &nbsp;·&nbsp;
   <a href="#常用快捷键">快捷键</a>
   &nbsp;·&nbsp;
@@ -51,7 +51,7 @@
   - 分层 TIFF 显示文件保存的最终合成图，普通多页 TIFF 显示第一张主图；
   - 天文 `FITS`（含压缩 `.fits.fz`）与 `XISF` 支持 Auto-STF 自动拉伸、常见拜耳图案去马赛克和原亮度切换。底栏的像差九宫格可按 1:1 查看原图四角、四边中点和中心，手动进出时有过渡动画，九宫格内可继续切图。
 - **直方图与亮度统计。** 信息面板显示亮度最大值、最小值、平均值和标准差。点按方向键切图后在后台计算，连播时暂停。FITS／XISF 统计拉伸前的原始亮度。
-- **资源管理器集成。** 将盯帧设为对应格式的默认应用后，资源管理器可按格式显示文件图标。盯帧补充并优化 JPEG、PNG、TIFF、WebP、AVIF、FITS、XISF、部分相机 RAW、PSD、PSB、TGA、DDS、PCX、QOI、Netpbm 和 SVGZ 的缩略图生成。
+- **资源管理器集成。** 将盯帧设为对应格式的默认应用后，资源管理器可按格式显示文件图标。盯帧补充并优化 JPEG、PNG、TIFF、WebP、AVIF、FITS、XISF、部分相机 RAW、PSD、PSB、TGA、DDS、PCX、QOI、Netpbm、SVGZ、AI、PDF、EPS、EMF 和 WMF 的缩略图生成。
 - **缩略图图库、拷卡与批量重命名**：图库优先加载可见缩略图，退出图库时释放内存中的缩略图。网格保留照片比例，支持按格式分组和合并同名 RAW＋JPG。拷卡中断后，可在当前会话查看结果并重试未完成的文件。SD 卡与 U 盘的缩略图仅缓存在内存中。
 - **轻巧二级编辑与原片安全保护**：支持裁剪（含横竖构图一键翻转）、旋转/翻转/拉直、画笔/箭头/形状/文字（描边与底色精细调节）/马赛克/模糊、亮度/对比度/饱和度调整、批量调整图像大小与全链路 HDR 保存；RAW、PSD/PSB、FITS、多页/高位深 TIFF 等专业原片严格受保护，绝不静默覆盖。
 - **多窗口 / 单窗口自由切换**：默认记住窗口大小、位置和最大化状态，可选择独立多窗口或单窗口复用，安装时注册图片后缀至右键「打开方式」与 Windows「默认应用」候选。
@@ -70,9 +70,9 @@
 
 ---
 
-## 支持格式（75 个后缀）
+## 支持格式（80 个后缀）
 
-盯帧支持 75 个图片后缀，另可打开以下压缩包和漫画文件。
+盯帧支持 80 个图片后缀，另可打开以下压缩包和漫画文件。
 
 - 漫画包支持 `.cbz`、`.cbr`、`.cb7` 和 `.cbt`。安装时可登记为「打开方式」候选。
 - 通用压缩包支持 `.zip`、`.rar`、`.7z`、`.tar`、`.tar.gz` 和 `.tgz`，不接管系统关联。按需读取图片，会使用临时磁盘空间。暂不支持分卷或嵌套包，部分加密包可能无法读取。
@@ -83,11 +83,14 @@
 | **OpenEXR 与 Radiance HDR（2 个后缀）** | `.exr` `.hdr` |
 | **JPEG 2000（4 个后缀）** | `.jp2` `.j2k` `.j2c` `.jpc` |
 | **相机 RAW（24 个后缀）** | `.dng` `.arw` `.nef` `.cr2` `.cr3` `.orf` `.rw2` `.rwl`（徕卡） `.raf` `.pef` `.srw` `.3fr` `.iiq` `.nrw` `.fff` `.gpr` `.crw` `.srf` `.sr2` `.mrw` `.x3f` `.dcr` `.kdc` `.erf` |
-| **矢量与现代编码（7 个后缀）** | `.svg` `.svgz` `.jxl` `.avif` `.heic` `.heif` `.hif` |
+| **矢量图与文档（7 个后缀）** | `.svg` `.svgz` `.ai` `.pdf` `.eps` `.emf` `.wmf` |
+| **现代编码（5 个后缀）** | `.jxl` `.avif` `.heic` `.heif` `.hif` |
 | **天文与设计原稿（10 个后缀）** | `.fit` `.fits` `.fts` `.fz`（含 `.fits.fz`） `.fit.gz` `.fits.gz` `.fts.gz` `.xisf` `.psd` `.psb` |
 | **纹理与通用图像（10 个后缀）** | `.tga` `.targa` `.dds` `.pbm` `.pgm` `.ppm` `.pnm` `.qoi` `.cur` `.pcx` |
 
-压缩 FITS 可从盯帧中打开或直接拖入，支持自动拉伸和九宫格。安装器提供 72 个图片单后缀的默认应用候选，保留普通 `.gz` 压缩包的打开方式。多面 DDS 可在底栏按缩略图选面或展开六面，也能切换纹理数组和体积切片。六面展开时每面最长 2048 像素，查看细节可单独选面。图库缩略图显示主面。Netpbm 支持 P1 至 P6，CUR 支持静态光标。相机 RAW 的预览质量和完整解码能力取决于具体机型和文件变体，GPR 已验证单块 VC-5 编码的样片。
+AI 与 PDF 支持只读浏览。AI 会优先读取 PDF 兼容画面，其次尝试旧版 PostScript 绘图，再尝试内嵌 JPEG 预览。部分私有格式或缺少有效预览的文件无法显示。新增五种格式单图文件最大 256 MiB，资源管理器缩略图最大 128 MiB。
+
+压缩 FITS 可从盯帧中打开或直接拖入，支持自动拉伸和九宫格。安装器提供 77 个图片单后缀的默认应用候选，保留普通 `.gz` 压缩包的打开方式。多面 DDS 可在底栏按缩略图选面或展开六面，也能切换纹理数组和体积切片。六面展开时每面最长 2048 像素，查看细节可单独选面。图库缩略图显示主面。Netpbm 支持 P1 至 P6，CUR 支持静态光标。相机 RAW 的预览质量和完整解码能力取决于具体机型和文件变体，GPR 已验证单块 VC-5 编码的样片。
 
 OpenEXR 显示可识别的平面 RGB、RGBA 或灰度主画面。Radiance HDR 支持 RGBE 和 XYZE。XISF 支持单文件中的灰度与 RGB 图像，兼容 zlib、LZ4／LZ4HC 和 Zstandard 压缩。编辑这四种格式时可另存为。
 
@@ -97,7 +100,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.5.1-x64.exe`。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.5.2-x64.exe`。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包包含 Windows App SDK 和**微软官方签名的 `.NET 10` x64 运行时**。安装程序会检查运行时的关键文件，已满足要求时跳过安装。
@@ -105,13 +108,11 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 可在「设置 → 关于」手动检查更新、查看最近成功检查时间、忽略某一版的自动提醒或关闭自动检查。启动约 15 秒后在后台查询 GitHub 最新正式版，成功后 24 小时内复用结果，断网后自动重试。发现新版后，可在应用内查看说明并下载，支持取消和重试。盯帧会核对文件大小、SHA-256 和更新签名，验证通过后由你确认是否启动安装向导。
 
-### [1.5.1 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.5.1)
+### [1.5.2 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.5.2)
 
-- 优化从网络共享打开 ZIP 和 CBZ 的速度，减少读取次数，按文件夹和页码自然排序。
-- 自动记住窗口大小、位置和最大化状态。无边框看图时按 Esc 可直接回到图库，再打开图片自动恢复无边框。
-- 28 项看图操作可设置主、备用快捷键，支持逐项恢复默认。可自定义鼠标双击、中键和侧键，也可让 Esc 直接关闭窗口或不执行操作。
-- 新增小图自动放大和单按 Delete 移入回收站，默认均关闭。长按不会连续删除，可用 Ctrl+Z 撤回。
-- 修复设置窗口偶尔漏掉点击的问题，让快捷键分组展开、收起时下方内容同步移动。
+- 修复部分 SVG、SVGZ 文件中的文字消失、图案遮挡和蒙版等效果显示异常。
+- 新增 AI、PDF、EPS、EMF 和 WMF 看图与缩略图支持。多页 PDF 和兼容的 AI 多画板可在底栏切换，放大时重新绘制细节。
+- AI 优先读取 PDF 兼容画面，也支持部分旧版文件。只有内嵌预览时会标明「低分辨率预览」，没有可用画面时提示不支持。无需安装 Illustrator。
 
 ---
 
@@ -150,7 +151,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 - Windows 11 (x64)
 - Visual Studio 2022 Build Tools（MSVC 19.44+、CMake、Ninja、Windows 11 SDK `10.0.26100.0`）
 - .NET 10 SDK (`10.0.200+`)
-- Rust stable（x64 MSVC，含 Cargo，完整构建使用 [resvg](https://github.com/linebender/resvg) 绘制 SVG 复杂效果，版本由 Cargo.lock 锁定）
+- Rust stable（x64 MSVC，含 Cargo，完整构建使用 [resvg](https://github.com/linebender/resvg) 绘制 SVG 复杂效果，使用 [stet](https://docs.rs/stet/0.13.0/stet/) 绘制 EPS 和旧版 AI，版本由 Cargo.lock 锁定）
 - Inno Setup 6（仅构建安装包时需要）
 
 ### 首次准备完整编解码依赖
@@ -169,7 +170,7 @@ git -C .cache/vcpkg checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
 
 ### 一键编译与打包
 ```powershell
-# 全量编译 C++20 原生引擎和 SVG 绘制组件、运行 CTest 单元测试并构建 WinUI 3 Release 应用
+# 全量编译 C++20 原生引擎和矢量绘制组件、运行 CTest 单元测试并构建 WinUI 3 Release 应用
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Configuration Release -RequireReleaseCodecs
 
 # 构建含 .NET 10 前提包的 Windows 安装器（输出至 .cache\dist\）

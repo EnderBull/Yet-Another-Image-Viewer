@@ -30,3 +30,7 @@
 
 1. 优先考虑带 PDF 兼容内容的 AI 与 PDF 共用只读预览。用独立 .NET 10 探针调用 Windows.Data.Pdf，从 Illustrator 2027 随附的 Sample Scripts 读取 8 个 AI 文件，全部得到非空单页画面。没有调用 Illustrator，没有改动关联。此结果不代表全部 AI 文件可读或色彩完全一致。未测试用户作品、多画板、旧版 PostScript AI、关闭兼容选项和仅含提示页的文件。拟区分后两种情况，优先支持直接打开、按需重绘和切换画板，保护原件。参考 [Adobe AI 保存选项](https://helpx.adobe.com/illustrator/desktop/save-and-export/export-files-to-different-formats/save-artwork-in-illustrator-ai-format.html) 和 [Windows PDF 页面绘制接口](https://learn.microsoft.com/en-us/uwp/api/windows.data.pdf.pdfpage.rendertostreamasync)。
 2. Windows 办公插图优先 EMF，兼顾 WMF。EPS 在有印刷素材需求后考虑。CDR 和 CAD 格式先不建议纳入通用看图范围。均为建议，待用户决定。
+
+## 2026-12-26 · 1.5.2 回归
+
+用户试用包含 SVG 修复与 Phase 24 新格式的版本未发现问题。使用 1.5.2 安装包暂存目录的原生库复测两张用户原图、简单 SVG、复杂效果、SVGZ、缩略图、局部三倍重绘、外部资源和取消，全部通过。矢量格式评估的后续实现和发布记录见 [Phase 24](Phase%2024%20开发记录.md)。
