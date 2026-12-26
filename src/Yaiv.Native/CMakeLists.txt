@@ -173,7 +173,37 @@ if(TARGET openjp2)
 endif()
 
 find_package(pugixml CONFIG QUIET)
+# Complex SVG effects use a bounded external renderer. A minimal developer
+# build may omit it, but distribution builds must include the locked worker.
+if(MSVC AND TARGET pugixml::pugixml)
+    find_program(YAIV_CARGO cargo)
+    if(YAIV_CARGO)
+        set(svg_src "${CMAKE_CURRENT_SOURCE_DIR}/svg-worker")
+        set(svg_build "${CMAKE_BINARY_DIR}/svg-target")
+        set(svg_bin "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Yaiv.Svg.exe")
+        set(svg_notice "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/resvg.txt")
+        add_custom_command(OUTPUT "${svg_bin}" "${svg_notice}"
+            COMMAND "${CMAKE_COMMAND}" -E env "RUSTFLAGS=-Ctarget-feature=+crt-static"
+                "${YAIV_CARGO}" build --manifest-path "${svg_src}/Cargo.toml" --release --locked
+                --target x86_64-pc-windows-msvc --target-dir "${svg_build}"
+            COMMAND powershell.exe -NoProfile -ExecutionPolicy Bypass -File "${svg_src}/notices.ps1"
+                -Cargo "${YAIV_CARGO}" -Output "${svg_notice}"
+            COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+                "${svg_build}/x86_64-pc-windows-msvc/release/yaiv-svg.exe" "${svg_bin}"
+            DEPENDS svg-worker/Cargo.toml svg-worker/Cargo.lock svg-worker/main.rs svg-worker/notices.ps1
+            VERBATIM)
+        add_custom_target(Yaiv.Svg DEPENDS "${svg_bin}" "${svg_notice}")
+    elseif(YAIV_REQUIRE_RELEASE_CODECS)
+        message(FATAL_ERROR "The release SVG renderer requires Rust (cargo, stable MSVC x64).")
+    endif()
+endif()
+
 function(yaiv_enable_svg_text target)
+    if(TARGET Yaiv.Svg)
+        target_sources(${target} PRIVATE src/svg/svg_effects.cpp)
+        add_dependencies(${target} Yaiv.Svg)
+        target_compile_definitions(${target} PRIVATE YAIV_HAVE_SVG_EFFECTS=1)
+    endif()
     if(MSVC AND TARGET pugixml::pugixml)
         target_sources(${target} PRIVATE src/svg/svg_text.cpp)
         target_link_libraries(${target} PRIVATE pugixml::pugixml dwrite)

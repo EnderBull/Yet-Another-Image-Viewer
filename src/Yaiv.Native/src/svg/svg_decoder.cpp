@@ -144,6 +144,22 @@ Intrinsic IntrinsicSize(ID2D1SvgElement* root) {
     return size;
 }
 
+DecodeResult FinishSvg(core::FrameBuffer frame, Intrinsic intrinsic, bool hasRegion, unsigned width, unsigned height) {
+    DecodeResult result;
+    result.status = DecodeStatus::Ok;
+    result.image.frame = std::move(frame);
+    result.image.sourceWidth = static_cast<std::uint32_t>(std::lround(std::max(intrinsic.width, 1.0f)));
+    result.image.sourceHeight = static_cast<std::uint32_t>(std::lround(std::max(intrinsic.height, 1.0f)));
+    result.image.frameCount = 1;
+    result.image.formatName = "SVG";
+    std::uint32_t flags = core::kImageFlagHasAlpha | core::kImageFlagVector;
+    if (!hasRegion && (width < result.image.sourceWidth || height < result.image.sourceHeight)) {
+        flags |= core::kImageFlagDownscaled;
+    }
+    result.image.flags = flags;
+    return result;
+}
+
 DecodeResult Rasterise(ID2D1Device* device, const std::vector<std::uint8_t>& bytes, const core::DecodeRequest& request,
                        bool& recreateDevice) {
     recreateDevice = false;
@@ -218,6 +234,15 @@ DecodeResult Rasterise(ID2D1Device* device, const std::vector<std::uint8_t>& byt
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
 
+#ifdef YAIV_HAVE_SVG_EFFECTS
+    if (NeedsEffects(bytes)) {
+        const float region[] = {rx / intrinsic.width, ry / intrinsic.height, rw / intrinsic.width, rh / intrinsic.height};
+        auto frame = RenderEffects(bytes, width, height, region, request.cancel);
+        if (request.cancel.IsCancelled()) return Fail(DecodeStatus::Cancelled, "cancelled");
+        if (!frame.Valid()) return Fail(DecodeStatus::Failed, "complex SVG renderer unavailable or limit exceeded");
+        return FinishSvg(std::move(frame), intrinsic, hasRegion, width, height);
+    }
+#endif
     const D2D1_PIXEL_FORMAT format{DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED};
     D2D1_BITMAP_PROPERTIES1 targetProps{};
     targetProps.pixelFormat = format;
@@ -275,19 +300,7 @@ DecodeResult Rasterise(ID2D1Device* device, const std::vector<std::uint8_t>& byt
     }
     readback->Unmap();
 
-    DecodeResult result;
-    result.status = DecodeStatus::Ok;
-    result.image.frame = std::move(frame);
-    result.image.sourceWidth = static_cast<std::uint32_t>(std::lround(std::max(intrinsic.width, 1.0f)));
-    result.image.sourceHeight = static_cast<std::uint32_t>(std::lround(std::max(intrinsic.height, 1.0f)));
-    result.image.frameCount = 1;
-    result.image.formatName = "SVG";
-    std::uint32_t flags = core::kImageFlagHasAlpha | core::kImageFlagVector;
-    if (!hasRegion && (width < result.image.sourceWidth || height < result.image.sourceHeight)) {
-        flags |= core::kImageFlagDownscaled;
-    }
-    result.image.flags = flags;
-    return result;
+    return FinishSvg(std::move(frame), intrinsic, hasRegion, width, height);
 }
 
 }  // namespace

@@ -159,9 +159,15 @@ std::optional<core::ThumbCacheKey> SourceKey(const fs::path& path, const char* u
     core::ThumbCacheKey key;
     key.path = utf8Path;
 #if defined(YAIV_HAVE_SVG_TEXT)
-    // Only age out SVG previews made before text rendering was supported.
+    // Age out only SVG previews from older renderers.
     const auto extension = core::ExtractExtension(utf8Path);
-    if (extension == "svg" || extension == "svgz") key.path += "|svg-text-v1";
+    if (extension == "svg" || extension == "svgz") {
+#if defined(YAIV_HAVE_SVG_EFFECTS)
+        key.path += "|svg-effects-v2";
+#else
+        key.path += "|svg-text-v1";
+#endif
+    }
 #endif
     key.maxEdge = edge;
 #if defined(_WIN32)

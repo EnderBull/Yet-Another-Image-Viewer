@@ -439,7 +439,7 @@ public sealed partial class MainWindow
         _dwellTimer.Stop();
         _awaitIndex = -1;
         _awaitFullIndex = -1;
-        _sequence++;
+        AdvanceViewSequence();
         _shownIndex = -1;
         ExitViewing();
         _viewerMode = false;

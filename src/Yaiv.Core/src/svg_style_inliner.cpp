@@ -71,7 +71,7 @@ bool IsSupportedSvgPresentationProperty(std::string_view propLower) noexcept {
         "fill",          "fill-opacity",   "fill-rule",         "stroke",          "stroke-width",
         "stroke-opacity","stroke-linecap", "stroke-linejoin",   "stroke-miterlimit","stroke-dasharray",
         "stroke-dashoffset", "opacity",    "display",           "visibility",      "stop-color",
-        "stop-opacity",  "clip-rule",      "color",             "overflow",
+        "stop-opacity",  "clip-path",      "clip-rule",      "color",             "overflow",
         "font-family",   "font-size",      "font-weight",       "font-style",      "text-anchor",
         "letter-spacing", "dominant-baseline", "alignment-baseline",
     };

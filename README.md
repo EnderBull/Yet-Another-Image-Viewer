@@ -150,6 +150,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 - Windows 11 (x64)
 - Visual Studio 2022 Build Tools（MSVC 19.44+、CMake、Ninja、Windows 11 SDK `10.0.26100.0`）
 - .NET 10 SDK (`10.0.200+`)
+- Rust stable（x64 MSVC，含 Cargo，完整构建使用 [resvg](https://github.com/linebender/resvg) 绘制 SVG 复杂效果，版本由 Cargo.lock 锁定）
 - Inno Setup 6（仅构建安装包时需要）
 
 ### 首次准备完整编解码依赖
@@ -168,7 +169,7 @@ git -C .cache/vcpkg checkout 0e54c56a29db185d784a3afeb864b8ca822c1866
 
 ### 一键编译与打包
 ```powershell
-# 全量编译 C++20 原生引擎、运行全部 26 组 CTest 单元测试并构建 WinUI 3 Release 应用
+# 全量编译 C++20 原生引擎和 SVG 绘制组件、运行 CTest 单元测试并构建 WinUI 3 Release 应用
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1 -Configuration Release -RequireReleaseCodecs
 
 # 构建含 .NET 10 前提包的 Windows 安装器（输出至 .cache\dist\）

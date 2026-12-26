@@ -113,7 +113,7 @@ public sealed partial class MainWindow : Window
     private bool _animationHooked;
     private long _animationLastTicks;
     private IReadOnlyList<NativeSubImage> _icoSizes = Array.Empty<NativeSubImage>();
-    private int _vectorRequestId;
+    private DecodeCancellation? _vectorRequest;
     private bool _viewerSettingsApplied;
     // Phase 3B: FITS stretch mode for this session (false = Auto-STF, decision Q9 default).
     private bool _fitsLinear;
@@ -287,6 +287,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            _vectorRequest?.Cancel();
             if (AppConfig.Browse.RememberWindow && _lastWindow is { } last)
             {
                 AppConfig.SavePlacement(last);
@@ -1267,7 +1268,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        _sequence++;
+        AdvanceViewSequence();
         CancelLuminance(clear: true);
         _loader.CancelFull();
         _awaitFullIndex = -1;
@@ -1605,7 +1606,7 @@ public sealed partial class MainWindow : Window
         _list.Select(next);
         _currentIndex = next;
         _currentPath = path;
-        _sequence++;
+        AdvanceViewSequence();
         _cache.SetCurrent(next);
         PresentCachedFrame(next, path, status, frame, playback: true);
 
@@ -1615,7 +1616,7 @@ public sealed partial class MainWindow : Window
 
     private void RequestPreview(string path, int index, (uint Width, uint Height)? box = null)
     {
-        _sequence++;
+        AdvanceViewSequence();
         CancelLuminance(clear: true);
         _loader.CancelFull();
         (uint width, uint height) = box ?? PreviewBox();
@@ -2545,6 +2546,12 @@ public sealed partial class MainWindow : Window
 
     // ---- SVG re-rasterisation ---------------------------------------------------------
 
+    private void AdvanceViewSequence()
+    {
+        _vectorRequest?.Cancel();
+        _sequence++;
+    }
+
     private async void OnVectorRasterWanted(object? sender, VectorRasterRequest request)
     {
         if (_editing)
@@ -2553,18 +2560,20 @@ public sealed partial class MainWindow : Window
         }
         string? path = _currentPath;
         int sequence = _shownSequence;
-        int id = ++_vectorRequestId;
-        if (path is null || _playing)
+        _vectorRequest?.Cancel();
+        if (path is null || _playing || _closing || sequence != _sequence)
         {
             return;
         }
+        using var cancel = new DecodeCancellation();
+        _vectorRequest = cancel;
         int status;
         NativeImage? image;
         try
         {
             (status, image) = await Task.Run(() =>
             {
-                int s = NativeImage.DecodeEx(path, 0, 0, -1, (float)request.Scale, request.Region, null, out NativeImage? i);
+                int s = NativeImage.DecodeEx(path, 0, 0, -1, (float)request.Scale, request.Region, cancel, out NativeImage? i);
                 return (s, i);
             });
         }
@@ -2572,9 +2581,13 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        finally
+        {
+            if (ReferenceEquals(_vectorRequest, cancel)) _vectorRequest = null;
+        }
         using (image)
         {
-            if (id != _vectorRequestId || sequence != _shownSequence || status != NativeStatus.Ok || image is null)
+            if (cancel.IsCancelled || _closing || sequence != _shownSequence || status != NativeStatus.Ok || image is null)
             {
                 return;  // superseded by a newer zoom / picture
             }
@@ -3168,7 +3181,7 @@ public sealed partial class MainWindow : Window
         Viewer.SetAstroGrid(false);
         SyncAstroGridPrefetch();
         // Nothing from the browsing pipeline may draw into the viewer while editing.
-        _sequence++;
+        AdvanceViewSequence();
         _awaitIndex = -1;
         _awaitFullIndex = -1;
         UnhookPump();
@@ -3266,7 +3279,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
-        _sequence++;
+        AdvanceViewSequence();
         _shownSequence = -1;
         _shownIndex = -1;
         _fullRequestedSequence = -1;
@@ -4001,7 +4014,7 @@ public sealed partial class MainWindow : Window
         _currentPath = null;
         BackButton.Visibility = Visibility.Collapsed;
         _infoRenderedSequence = -1;
-        _sequence++;
+        AdvanceViewSequence();
         ExitViewing();
         _viewerMode = false;
         ToolTipService.SetToolTip(CacheSettingsButton, "设置 (Ctrl+,)");

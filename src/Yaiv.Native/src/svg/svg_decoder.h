@@ -7,7 +7,7 @@
 // viewer re-rasterise the visible area at the current zoom, so edges stay
 // sharp at any magnification. Output: BGRA8 premultiplied, YAIV_IMAGE_VECTOR.
 // DirectWrite converts text to vector paths before Direct2D draws the document.
-// CSS and filter support remains limited.
+// Complex static effects use the separate resvg renderer in full builds.
 #pragma once
 
 #include "yaiv/core/image_decoder.h"
@@ -16,6 +16,12 @@ namespace yaiv::native::svg {
 
 #ifdef YAIV_HAVE_SVG_TEXT
 std::vector<std::uint8_t> OutlineSvgText(const std::vector<std::uint8_t>& xml, core::CancellationToken cancel);
+#endif
+
+#ifdef YAIV_HAVE_SVG_EFFECTS
+bool NeedsEffects(const std::vector<std::uint8_t>& bytes);
+core::FrameBuffer RenderEffects(const std::vector<std::uint8_t>& bytes, unsigned w, unsigned h,
+                                const float (&region)[4], core::CancellationToken cancel);
 #endif
 
 core::DecodeResult RenderSvg(const std::vector<std::uint8_t>& data, const core::DecodeRequest& request);

@@ -108,6 +108,7 @@ Source: "{#PngThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PngThumbna
 Source: "{#TiffThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#TiffThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#ExtendedThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#ExtendedThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#StageDir}\Yaiv.Gpr.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#StageDir}\Yaiv.Svg.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 Source: "{#PhotoshopThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PhotoshopThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
 #sub InstallFormatIcon
 #if FormatKey(FormatIndex) != "SVGZ"
