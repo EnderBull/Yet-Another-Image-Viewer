@@ -1,6 +1,6 @@
 # Phase 26 · 1.5.4 跨文件夹连续浏览
 
-2026-12-27 用户确认采纳 [Issue #5](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/5) 的连续浏览需求。目标 1.5.4，先交付快捷方式试用，暂不打包、推送或发布。
+2026-12-27 用户确认采纳 [Issue #5](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/5) 的连续浏览需求。目标 1.5.4，先交付快捷方式试用。用户试用后未发现问题，已授权打包并在回归通过后发布。
 
 ## 浏览规则
 
