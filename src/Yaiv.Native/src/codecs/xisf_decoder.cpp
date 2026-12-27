@@ -25,6 +25,9 @@
 #include <span>
 #include <type_traits>
 
+#ifdef YAIV_XISF_PARALLEL
+#include "codecs/xisf_inflate.h"
+#endif
 #include "codecs/astro_pixels.h"
 #include "codecs/codec_common.h"
 #include "yaiv/core/raw_preview_extractor.h"
@@ -316,7 +319,7 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
     }
     const bool streamPlanar = !embeddedPreview && attached && codec == Compression::None && order == "little" && storage == "Planar";
     std::unique_ptr<std::uint8_t[]> pixels;
-    if (!streamPlanar) {
+    if (!streamPlanar && codec == Compression::None) {
         pixels = std::make_unique_for_overwrite<std::uint8_t[]>(uncompressed);
     }
     const auto read = [&](std::size_t start, std::span<std::uint8_t> destination) {
@@ -359,6 +362,15 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
             if (status != DecodeStatus::Ok) {
                 return Fail(status, "XISF: cannot read compressed pixels");
             }
+#ifdef YAIV_XISF_PARALLEL
+            if (shellThumbnail && !haveSubblocks && codec == Compression::Zlib &&
+                TryInflateXisf({block.get(), in}, out, pixels)) {
+                consumed = in;
+                produced = out;
+                break;
+            }
+#endif
+            if (!pixels) pixels = std::make_unique_for_overwrite<std::uint8_t[]>(uncompressed);
             if (!Decompress(codec, deflate.get(), {block.get(), in}, {pixels.get() + produced, out}, haveSubblocks)) {
                 return Fail(DecodeStatus::Corrupt, "XISF: cannot decompress pixels");
             }

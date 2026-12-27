@@ -318,6 +318,11 @@ if(MSVC AND TARGET libjpeg-turbo::turbojpeg-static AND TARGET lcms2::lcms2)
             src/codecs/codec_common.cpp
             src/color/icc_transform.cpp
         )
+        if(TARGET ZLIB::ZLIB)
+            target_sources(Yaiv.AstroRawThumbnail PRIVATE src/codecs/xisf_inflate.cpp)
+            target_compile_definitions(Yaiv.AstroRawThumbnail PRIVATE YAIV_XISF_PARALLEL=1)
+            target_link_libraries(Yaiv.AstroRawThumbnail PRIVATE ZLIB::ZLIB)
+        endif()
         target_include_directories(Yaiv.AstroRawThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
         target_compile_definitions(Yaiv.AstroRawThumbnail PRIVATE YAIV_SHELL_ASTRO=1 YAIV_HAVE_CFITSIO=1
             YAIV_HAVE_XISF=1 YAIV_HAVE_TURBOJPEG=1 YAIV_HAVE_LCMS2=1)
