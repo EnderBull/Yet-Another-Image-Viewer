@@ -302,11 +302,12 @@ yaiv_status YAIV_CALL yaiv_anim_render_frame(yaiv_anim* anim, yaiv_image** outIm
     }
     try {
         if (anim->stream) {
-            auto image = anim->stream->Current();
+            std::shared_ptr<const yaiv::core::DecodedImage> nextFrame;
+            auto image = anim->stream->Current(nextFrame);
             if (!image) {
                 return YAIV_E_CANCELLED;
             }
-            *outImage = new yaiv_image{std::move(image)};
+            *outImage = new yaiv_image{std::move(image), std::move(nextFrame)};
             return YAIV_OK;
         }
         std::lock_guard lock(anim->mutex);

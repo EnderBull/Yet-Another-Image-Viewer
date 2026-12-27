@@ -212,6 +212,7 @@ yaiv_status YAIV_CALL yaiv_renderer_create_texture(yaiv_renderer* renderer, cons
         const auto& decoded = *image->image;
         auto texture = std::make_shared<Texture>();
         texture->source = image->image;
+        texture->nextFrame = image->nextFrame;
         texture->width = decoded.frame.Width();
         texture->height = decoded.frame.Height();
         texture->format = decoded.frame.Format();

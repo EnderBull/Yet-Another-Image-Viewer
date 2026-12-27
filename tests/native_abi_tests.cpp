@@ -22,6 +22,7 @@
 #include "codecs/tiff_decoder.h"
 #endif
 
+#include "animation_stream.h"
 #include "platform_decoders.h"
 #include "render/render_backend.h"
 #include "test_harness.h"
@@ -1293,6 +1294,51 @@ TEST_CASE("abi v3: ICO sub-images — probe, default, buffer size, decode a size
     yaiv_image_get_info(image, &info);
     CHECK_EQ(info.width, 16u);
     yaiv_image_release(image);
+}
+
+TEST_CASE("buffered animation retries each frame under transient memory pressure and bounds permanent failure") {
+    using yaiv::core::DecodeStatus;
+    class PressuredSource final : public yaiv::native::AnimationSource {
+    public:
+        PressuredSource() {
+            width = height = 2;
+            delays = {33, 33, 33, 33};
+        }
+        DecodeStatus Read(std::size_t index, yaiv::core::CancellationToken,
+                          yaiv::core::AnimationFrame& frame, float&, bool) override {
+            ++attempts[index];
+            if (index == 3 || (index != 0 && attempts[index] < 3)) {
+                return DecodeStatus::OutOfMemory;
+            }
+            frame.pixels = yaiv::core::FrameBuffer::Allocate(width, height, yaiv::core::PixelFormat::Bgra8Premultiplied);
+            frame.blend = yaiv::core::BlendMode::Replace;
+            return DecodeStatus::Ok;
+        }
+        unsigned attempts[4]{};
+    };
+    auto source = std::make_unique<PressuredSource>();
+    const auto* probe = source.get();
+    yaiv::native::AnimationStream stream(std::move(source));
+    REQUIRE(stream.Start({}) == DecodeStatus::Ok);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    int seen = 0;
+    DecodeStatus status = DecodeStatus::Ok;
+    while (status == DecodeStatus::Ok && std::chrono::steady_clock::now() < deadline) {
+        bool changed = false;
+        status = stream.Tick(33, changed);
+        if (changed) {
+            yaiv_anim_state state{};
+            stream.GetState(state);
+            ++seen;
+            CHECK_EQ(state.frame_index, seen);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    REQUIRE(status == DecodeStatus::OutOfMemory);
+    CHECK_EQ(seen, 2);
+    CHECK_EQ(probe->attempts[1], 3u);
+    CHECK_EQ(probe->attempts[2], 3u);
+    CHECK_EQ(probe->attempts[3], 4u);
 }
 
 TEST_CASE("abi v3: animation — open, info, tick, step, seek, render, finish") {

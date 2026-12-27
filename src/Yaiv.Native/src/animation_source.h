@@ -34,6 +34,9 @@ public:
                                     core::AnimationFrame& frame, float& peak, bool prefetch = false) = 0;
     // Called only by the decoder worker, without holding the player lock.
     virtual void ReleaseReadAhead() {}
+    // Optional dense slot per frame. Only byte-identical independent frames
+    // may share a slot. Empty keeps every frame distinct.
+    virtual std::vector<std::size_t> ReplaySlots(core::CancellationToken) const { return {}; }
     // Earliest frame needed for the requested canvas. AVIF handles references internally.
     virtual std::size_t RestartAt(std::size_t index) const noexcept { return index; }
 

@@ -111,6 +111,7 @@ public sealed partial class MainWindow : Window
     private NativeAnimation? _animation;
     private DecodeCancellation? _animationCancel;
     private bool _animationHooked;
+    private bool _waitingForFirstFrame;
     private long _animationLastTicks;
     private IReadOnlyList<NativeSubImage> _icoSizes = Array.Empty<NativeSubImage>();
     private DecodeCancellation? _vectorRequest;
@@ -2363,6 +2364,7 @@ public sealed partial class MainWindow : Window
             Viewer.BeginImage(info.CanvasWidth, info.CanvasHeight, restoreLock: true);
         }
         PresentAnimationFrame();
+        _waitingForFirstFrame = !Viewer.HasPresentedImage;
         _animationLastTicks = _clock.ElapsedTicks;
         HookAnimation();
         UpdateImageTools();
@@ -2420,6 +2422,14 @@ public sealed partial class MainWindow : Window
             return;
         }
         long now = _clock.ElapsedTicks;
+        if (_waitingForFirstFrame)
+        {
+            // A pending base image can wait for the swap chain at startup.
+            // Give frame zero its own full delay once it is actually visible.
+            _waitingForFirstFrame = !Viewer.HasPresentedImage;
+            _animationLastTicks = now;
+            return;
+        }
         double elapsedMs = (now - _animationLastTicks) * 1000.0 / Stopwatch.Frequency;
         _animationLastTicks = now;
         int status = _animation.Tick(elapsedMs, out int changed);

@@ -21,6 +21,8 @@ struct yaiv_list {
 // Shared, immutable decoded image. Every retained handle keeps its pixels alive.
 struct yaiv_image {
     std::shared_ptr<const yaiv::core::DecodedImage> image;
+    // Optional upload hint on a freshly rendered animation frame only.
+    std::shared_ptr<const yaiv::core::DecodedImage> nextFrame{};
 };
 
 namespace yaiv::native::abi {

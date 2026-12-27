@@ -2,6 +2,8 @@
 """Compare two Windows builds on supplied looping HDR APNG/AVIF samples.
 
 python tests/windows_hdr_animation.py reference.dll candidate.dll clip.apng clip.avif
+Add --replay before the DLLs on a high-memory machine with short, infinite 4K loops
+to force decode pressure, compare two complete cycles and check pause reclamation.
 Each clip must have at least three frames. No settings, display or files are changed.
 """
 import ctypes as c
@@ -68,12 +70,12 @@ class Player:
         assert self.api.yaiv_anim_get_state(self.handle, c.byref(state)) == 0
         return state
 
-    def advance(self, seeking=False):
+    def advance(self, seeking=False, elapsed=250):
         deadline = time.monotonic() + 10
         changed = I()
         while not seeking or self.api.yaiv_anim_has_pending_frame(self.handle):
             assert time.monotonic() < deadline, "frame timed out"
-            assert self.api.yaiv_anim_tick(self.handle, 0 if seeking else 250, c.byref(changed)) == 0
+            assert self.api.yaiv_anim_tick(self.handle, 0 if seeking else elapsed, c.byref(changed)) == 0
             if changed.value:
                 break
             time.sleep(0.001)
@@ -98,7 +100,7 @@ class Player:
             self.handle = P()
 
 
-def compare(old, new, path):
+def compare(old, new, path, replay=False):
     players = []
     try:
         for api in (old, new):
@@ -107,6 +109,8 @@ def compare(old, new, path):
         info = a.info()
         assert bytes(info)[:AnimationInfo.cached.offset] == bytes(b.info())[:AnimationInfo.cached.offset]
         assert info.count >= 3 and info.plays != 1
+        assert not replay or info.plays == 0
+        cached_pixels = {}
 
         def check_frame(expected):
             x, y = a.state(), b.state()
@@ -115,17 +119,41 @@ def compare(old, new, path):
             with a.image() as (i, left), b.image() as (j, right):
                 assert bytes(i) == bytes(j), (path, expected, "frame metadata")
                 assert memcmp(left, right, i.bytes) == 0, (path, expected, "pixels")
-            assert b.info().cached <= max(640 << 20, 2 * i.bytes)
+                if replay and y.playing and y.loops <= 2:
+                    assert cached_pixels.setdefault(expected, right) == right, (path, expected, "replay storage")
+            assert b.info().cached <= (8 << 30 if replay else max(640 << 20, 2 * i.bytes))
 
         # A renderer may retain an old frame even after eviction and stream destruction.
         with a.image() as (original, first), b.image() as (_, held):
             check_frame(0)
-            for step in range(1, info.count + min(4, info.count)):
+            if replay:
+                # Drive the candidate faster than real time to starve the queue.
+                # Reset both playheads before comparing consecutive presentations.
+                cached_pixels.clear()
+                for step in range(1, info.count):
+                    b.advance(elapsed=33)
+                    assert b.state().index == step
+                    if b.info().cached > 640 << 20:
+                        break
+                assert b.peak > 640 << 20, "short replay cache unavailable or insufficient memory"
+                for p in players:
+                    assert p.api.yaiv_anim_seek(p.handle, 0) == 0
+                    p.advance(seeking=True)
+                check_frame(0)
+            for step in range(1, (2 * info.count if replay else info.count) + min(4, info.count)):
                 for p in players:
                     p.advance()
                 check_frame(step % info.count)
             for p in players:
                 assert p.api.yaiv_anim_set_playing(p.handle, 0) == 0
+            if replay:
+                assert len(cached_pixels) == info.count
+                cached_pixels.clear()
+                deadline = time.monotonic() + 3
+                while b.info().cached > 640 << 20:
+                    assert time.monotonic() < deadline, "pause did not release replay cache"
+                    time.sleep(0.01)
+            for p in players:
                 for dest in (info.count - 1, 0, info.count // 2):
                     assert p.api.yaiv_anim_seek(p.handle, dest) == 0
                 p.advance(seeking=True)
@@ -150,9 +178,13 @@ def compare(old, new, path):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 4 or not __debug__:
+    args = sys.argv[1:]
+    replay = args[:1] == ["--replay"]
+    if replay:
+        args = args[1:]
+    if len(args) < 3 or not __debug__:
         sys.exit(__doc__)
-    reference, candidate = map(bind, map(Path, sys.argv[1:3]))
+    reference, candidate = map(bind, map(Path, args[:2]))
     assert reference._handle != candidate._handle, "supply distinct reference and candidate DLLs"
-    for sample in sys.argv[3:]:
-        compare(reference, candidate, Path(sample))
+    for sample in args[2:]:
+        compare(reference, candidate, Path(sample), replay)

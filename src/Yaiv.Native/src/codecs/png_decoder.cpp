@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstring>
 #include <future>
+#include <map>
 #include <new>
 #include <span>
 #include <system_error>
@@ -473,6 +474,36 @@ public:
     }
 
     std::size_t RestartAt(std::size_t index) const noexcept override { return frames_[index].restart; }
+
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+    std::vector<std::size_t> ReplaySlots(core::CancellationToken cancel) const override {
+        if (!fastPq_ || file_.Bytes().size() > 128u * 1024 * 1024) {
+            return {};
+        }
+        const auto less = [](ByteSpan a, ByteSpan b) {
+            return a.size() != b.size() ? a.size() < b.size() : std::memcmp(a.data(), b.data(), a.size()) < 0;
+        };
+        std::map<ByteSpan, std::size_t, decltype(less)> unique;
+        std::vector<std::size_t> slots;
+        for (const auto& entry : frames_) {
+            if (cancel.IsCancelled() || entry.width != width || entry.height != height ||
+                entry.control.blend != core::BlendMode::Replace ||
+                entry.control.disposal == core::DisposalMethod::RestorePrevious || entry.chunks.size() != 1) {
+                return {};
+            }
+            // IHDR and color metadata are shared. Check each chunk's CRC
+            // separately, then compare the complete zlib streams (no sequence ID).
+            const auto chunk = entry.chunks.front();
+            const auto prefix = entry.usesIdat ? 8u : 12u;
+            if (chunk.size() <= prefix + 4 || !ValidCrc(chunk)) {
+                return {};
+            }
+            const auto payload = chunk.subspan(prefix, chunk.size() - prefix - 4);
+            slots.push_back(unique.try_emplace(payload, unique.size()).first->second);
+        }
+        return slots;
+    }
+#endif
 
     DecodeStatus Read(std::size_t index, core::CancellationToken cancel,
                       core::AnimationFrame& frame, float& peak, bool prefetch = false) override {

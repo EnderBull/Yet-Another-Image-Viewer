@@ -42,6 +42,7 @@ struct Texture {
     std::uint32_t flags = 0;          // core::ImageFlags of the source
     float contentPeakNits = 0.0f;
     std::shared_ptr<BackendTexture> gpu;
+    std::shared_ptr<const core::DecodedImage> nextFrame{};  // consumed by CreateTexture
 };
 
 struct DisplayQuery {

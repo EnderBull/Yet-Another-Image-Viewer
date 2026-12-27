@@ -26,10 +26,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <cwchar>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -373,23 +375,39 @@ public:
     yaiv_status CreateTexture(Texture& texture, std::string& error) override {
         ComPtr<ID3D11Device> device;
         std::uint64_t generation = 0;
+        std::future<ComPtr<ID3D11Texture2D>> prepared;
         {
             std::lock_guard lock(deviceMutex_);
             device = device_;
             generation = generation_;
+            // Compare ownership, never just a pixel address that can be recycled.
+            if (uploadAhead_.valid() && uploadGeneration_ == generation &&
+                !uploadSource_.owner_before(texture.source) && !texture.source.owner_before(uploadSource_)) {
+                prepared = std::move(uploadAhead_);
+            } else {
+                DiscardCompletedUpload();
+            }
         }
         if (!device) {
             error = "D3D11 renderer: no device";
             return YAIV_E_DEVICE_LOST;
         }
         auto gpu = std::make_shared<D3D11Texture>();
-        const yaiv_status status = Upload(device.Get(), texture, *gpu, error);
-        if (status != YAIV_OK) {
-            return status;
+        if (prepared.valid()) {
+            gpu->upload = prepared.get();  // only wait for the exact requested frame
+        }
+        if (!gpu->upload) {
+            const yaiv_status status = Upload(device.Get(), texture.source->frame, *gpu, error);
+            if (status != YAIV_OK) {
+                return status;
+            }
         }
         gpu->generation = generation;
         gpu->textureId = gNextTextureId.fetch_add(1, std::memory_order_relaxed);
         texture.gpu = std::move(gpu);
+        if (texture.nextFrame) {
+            UploadAhead(device, generation, std::move(texture.nextFrame));
+        }
         return YAIV_OK;
     }
 
@@ -528,8 +546,11 @@ public:
             current.state.sdrWhiteNits = current.state.hdrEnabled && path
                 ? SdrWhiteNitsFor(path->targetInfo) : kDefaultSdrWhiteNits;
 
-            const bool profileChanged = mode == DisplayMode::Sdr &&
-                UpdateDisplayProfile(path ? LegacyDisplayProfile(*path) : std::filesystem::path{});
+            const bool refresh = monitorChanged || factoryChanged || mode != displayMode_ || !path;
+            if (refresh) {
+                discardProfileQuery_ = true;
+            }
+            const bool profileChanged = mode == DisplayMode::Sdr && PollDisplayProfile(path, refresh);
             current.outputChanged = monitorChanged || factoryChanged || mode != displayMode_ || profileChanged;
             lastMonitor_ = monitor;
             displayMode_ = mode;
@@ -554,6 +575,10 @@ public:
     }
 
     void Trim() override {
+        {
+            std::lock_guard lock(deviceMutex_);
+            DiscardCompletedUpload();
+        }
         ReleaseBlurPyramid();
         if (!context_) {
             return;
@@ -566,6 +591,32 @@ public:
     }
 
 private:
+    // Keep the initial profile and monitor transitions synchronous. Windows
+    // color management can block for several frame intervals on routine polls.
+    // Only the renderer thread applies a result and rebuilds the device LUT.
+    bool PollDisplayProfile(const std::optional<DISPLAYCONFIG_PATH_INFO>& path, bool refresh) {
+        if (refresh) {
+            return UpdateDisplayProfile(path ? LegacyDisplayProfile(*path) : std::filesystem::path{});
+        }
+        bool changed = false;
+        if (profileQuery_.valid()) {
+            if (profileQuery_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+                return false;
+            }
+            auto profile = profileQuery_.get();
+            if (!discardProfileQuery_) {
+                changed = UpdateDisplayProfile(std::move(profile));
+            }
+        }
+        try {
+            profileQuery_ = std::async(std::launch::async, [display = *path] { return LegacyDisplayProfile(display); });
+            discardProfileQuery_ = false;
+        } catch (const std::system_error&) {
+            return UpdateDisplayProfile(LegacyDisplayProfile(*path)) || changed;
+        }
+        return changed;
+    }
+
     bool UpdateDisplayProfile(std::filesystem::path path) {
         std::filesystem::file_time_type modified{};
         if (path.is_absolute()) {
@@ -903,8 +954,40 @@ private:
         swapChain2->SetMatrixTransform(&inverseScale);
     }
 
-    static yaiv_status Upload(ID3D11Device* device, const Texture& texture, D3D11Texture& gpu, std::string& error) {
-        const core::FrameBuffer& fb = texture.source->frame;
+    // deviceMutex_ protects the single slot. Never wait for a stale upload
+    // during navigation. The worker uses the free-threaded device only, and
+    // owns both the immutable source and device until CreateTexture2D returns.
+    void DiscardCompletedUpload() {
+        if (uploadAhead_.valid() && uploadAhead_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            uploadAhead_ = {};
+        }
+    }
+
+    void UploadAhead(ComPtr<ID3D11Device> device, std::uint64_t generation,
+                     std::shared_ptr<const core::DecodedImage> next) {
+        std::lock_guard lock(deviceMutex_);
+        if (uploadAhead_.valid() || generation != generation_) {
+            return;
+        }
+        uploadSource_ = next;
+        uploadGeneration_ = generation;
+        try {
+            uploadAhead_ = std::async(std::launch::async, [device, next = std::move(next)] {
+                D3D11Texture gpu;
+                try {
+                    std::string ignored;
+                    Upload(device.Get(), next->frame, gpu, ignored);
+                } catch (...) {
+                    return ComPtr<ID3D11Texture2D>{};
+                }
+                return std::move(gpu.upload);
+            });
+        } catch (...) {
+            // Optional work. CreateTexture falls back to the normal upload.
+        }
+    }
+
+    static yaiv_status Upload(ID3D11Device* device, const core::FrameBuffer& fb, D3D11Texture& gpu, std::string& error) {
         const DXGI_FORMAT format = TextureFormat(fb.Format());
         if (format == DXGI_FORMAT_UNKNOWN || !fb.Valid()) {
             error = "D3D11 renderer: unsupported pixel format";
@@ -945,7 +1028,7 @@ private:
         auto* gpu = static_cast<D3D11Texture*>(texture->gpu.get());
         if (gpu == nullptr || gpu->generation != generation_) {
             auto fresh = std::make_shared<D3D11Texture>();
-            if (Upload(device_.Get(), *texture, *fresh, error) != YAIV_OK) {
+            if (Upload(device_.Get(), texture->source->frame, *fresh, error) != YAIV_OK) {
                 return nullptr;
             }
             fresh->generation = generation_;
@@ -1210,6 +1293,9 @@ private:
     mutable std::mutex deviceMutex_;
     ComPtr<ID3D11Device> device_;
     std::uint64_t generation_ = 0;
+    std::future<ComPtr<ID3D11Texture2D>> uploadAhead_;
+    std::weak_ptr<const core::DecodedImage> uploadSource_;
+    std::uint64_t uploadGeneration_ = 0;
     ComPtr<ID3D11DeviceContext> context_;
     D3D_FEATURE_LEVEL featureLevel_ = D3D_FEATURE_LEVEL_10_0;
     bool warp_ = false;
@@ -1267,6 +1353,8 @@ private:
     DisplayMode displayMode_ = DisplayMode::Sdr;
     ULONGLONG nextDisplayQuery_ = 0;
     std::filesystem::path displayProfilePath_;
+    std::future<std::filesystem::path> profileQuery_;
+    bool discardProfileQuery_ = false;
     std::filesystem::file_time_type displayProfileModified_{};
     std::vector<std::uint16_t> displayLutPixels_;
     ComPtr<ID3D11ShaderResourceView> displayLutView_;

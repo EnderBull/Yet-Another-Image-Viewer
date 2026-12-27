@@ -28,6 +28,8 @@ std::atomic_uint activeStreams{0};
 std::atomic_uint64_t cachedBytes{0};
 constexpr auto kMemoryPoll = std::chrono::milliseconds(500);
 constexpr auto kMaxCache = 640 * core::kMiB;
+constexpr auto kMaxReplay = 8 * core::kGiB;
+constexpr unsigned kLateThreshold = 4;
 constexpr auto kMaxFrame = 512 * core::kMiB;
 constexpr core::AnimationTiming kTiming{1, 100, 250};
 
@@ -108,6 +110,14 @@ DecodeStatus AnimationStream::Start(core::CancellationToken cancel) {
         return cancel.IsCancelled() ? DecodeStatus::Cancelled : status;
     }
     frameBytes_ = first->frame.SizeBytes();
+    if (source_->hdr && source_->totalPlays != 1 && frameCount_ <= 240 &&
+        frameCount_ * frameBytes_ > kMaxCache) {
+        std::uint64_t duration = 0;
+        for (std::size_t i = 0; i < frameCount_; ++i) {
+            duration += player_.FrameDelay(i);
+        }
+        shortLoop_ = duration <= 8000;
+    }
     frames_.emplace(0, std::move(first));
     RecountCache();
     AdjustCapacity();
@@ -161,7 +171,23 @@ DecodeStatus AnimationStream::Tick(double elapsed, bool& changed) {
         redraw_ = false;
         changed = true;
     } else if (!redraw_) {
-        changed = player_.AdvancePrepared(elapsed, frames_.contains((player_.CurrentFrame() + 1) % frameCount_));
+        const bool prepared = frames_.contains((player_.CurrentFrame() + 1) % frameCount_);
+        changed = player_.AdvancePrepared(elapsed, prepared);
+        if (shortLoop_ && player_.Playing() && replay_.empty()) {
+            // Count a missed decode deadline once, regardless of display refresh
+            // rate. A long suspension of the UI clock is not decode pressure.
+            if (changed) {
+                if (waiting_) {
+                    lateFrames_ = std::min(kLateThreshold, lateFrames_ + 1);
+                } else if (lateFrames_) {
+                    --lateFrames_;
+                }
+                waiting_ = false;
+            } else if (!prepared && elapsed > 0 && elapsed < kTiming.maxCatchUpMs &&
+                       player_.ElapsedInFrameMs() >= player_.FrameDelay(player_.CurrentFrame())) {
+                waiting_ = true;
+            }
+        }
     }
     if (changed) {
         TrimCache();
@@ -176,6 +202,8 @@ void AnimationStream::SetPlayingLocked(bool playing) {
         player_.Play();
     } else {
         player_.Pause();
+        lateFrames_ = 0;
+        waiting_ = false;
         spare_ = {};
         RecountCache();
     }
@@ -194,6 +222,8 @@ void AnimationStream::TogglePlaying() {
 
 void AnimationStream::SeekLocked(std::size_t frame) {
     ++seekGeneration_;
+    lateFrames_ = 0;
+    waiting_ = false;
     redraw_ = false;
     if (frames_.contains(frame)) {
         player_.Seek(frame);
@@ -227,9 +257,21 @@ bool AnimationStream::Pending() const {
     return pending_.has_value() || redraw_;
 }
 
-std::shared_ptr<const core::DecodedImage> AnimationStream::Current() const {
+std::shared_ptr<const core::DecodedImage> AnimationStream::Current(
+    std::shared_ptr<const core::DecodedImage>& nextFrame) const {
     std::lock_guard lock(mutex_);
-    const auto it = frames_.find(player_.CurrentFrame());
+    const auto current = player_.CurrentFrame();
+    const auto next = (current + 1) % frameCount_;
+    const bool finalFrame = next == 0 && source_->totalPlays && player_.CompletedPlays() >= source_->totalPlays - 1;
+    if (frameBytes_ >= 32 * core::kMiB && frameBytes_ <= 80 * core::kMiB &&
+        capacity_ >= 6 && player_.Playing() && !pending_ && !finalFrame) {
+        // Acquire a strong reference under the same lock that guards spare_.
+        // Read immutable frame flags, not decoder metadata being refreshed at wrap.
+        if (const auto it = frames_.find(next); it != frames_.end() && (it->second->flags & core::kImageFlagHdr)) {
+            nextFrame = it->second;
+        }
+    }
+    const auto it = frames_.find(current);
     return it == frames_.end() ? nullptr : it->second;
 }
 
@@ -238,16 +280,30 @@ void AnimationStream::AdjustCapacity() {
     const auto available = memory ? memory->availablePhysical + cachedBytes.load(std::memory_order_relaxed)
                                   : 3 * core::kGiB;
     const auto streams = std::max(1u, activeStreams.load(std::memory_order_relaxed));
-    std::uint64_t budget = std::min(kMaxCache, available / 10 / streams);
+    std::uint64_t budget = available / 10 / streams;
 #if defined(_WIN32)
     // Physical memory can be plentiful even when a host limits process commit.
     // Reserve space for the decoder planes, upload resources and other windows.
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
     if (QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) &&
-        (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) != 0) {
-        budget = std::min<std::uint64_t>(budget, limits.ProcessMemoryLimit / 6 / streams);
+        (limits.BasicLimitInformation.LimitFlags & (JOB_OBJECT_LIMIT_PROCESS_MEMORY | JOB_OBJECT_LIMIT_JOB_MEMORY))) {
+        if (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) {
+            budget = std::min<std::uint64_t>(budget, limits.ProcessMemoryLimit / 6 / streams);
+        }
+        if (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_JOB_MEMORY) {
+            budget = std::min<std::uint64_t>(budget, limits.JobMemoryLimit / 6 / streams);
+        }
     }
 #endif
+    replayBudget_ = shortLoop_ && memory ? std::min(budget, kMaxReplay) : 0;
+#if defined(_WIN32)
+    if (replayBudget_) {
+        MEMORYSTATUSEX status{sizeof(status)};
+        replayBudget_ = GlobalMemoryStatusEx(&status)
+            ? std::min<std::uint64_t>(replayBudget_, (status.ullAvailPageFile + cacheBytes_) / 8 / streams) : 0;
+    }
+#endif
+    budget = std::min(kMaxCache, budget);
     const auto target = frameCount_ <= 120 && frameBytes_ * frameCount_ <= 128 * core::kMiB ? frameCount_ : 11u;
     capacity_ = std::min(frameCount_, static_cast<std::size_t>(std::clamp<std::uint64_t>(
                                          budget / frameBytes_, 2, std::max<std::uint64_t>(2, target))));
@@ -255,7 +311,8 @@ void AnimationStream::AdjustCapacity() {
 }
 
 void AnimationStream::RecountCache() {
-    const std::uint64_t now = frames_.size() * frameBytes_ + spare_.SizeBytes();
+    const auto resident = replay_.empty() ? frames_.size() : retained_;
+    const std::uint64_t now = resident * frameBytes_ + spare_.SizeBytes();
     if (now >= cacheBytes_) {
         cachedBytes.fetch_add(now - cacheBytes_, std::memory_order_relaxed);
     } else {
@@ -305,19 +362,82 @@ std::optional<std::size_t> AnimationStream::NextNeeded() const {
     return std::nullopt;
 }
 
+void AnimationStream::UpdateReplayCache(std::unique_lock<std::mutex>& lock, core::CancellationToken cancel) {
+    if (!replay_.empty()) {
+        if (!player_.Playing() || slotCount_ * frameBytes_ > replayBudget_) {
+            std::vector<Image> retired;
+            retired.swap(replay_);
+            retained_ = 0;
+            lateFrames_ = 0;
+            waiting_ = false;
+            RecountCache();
+            lock.unlock();
+            retired.clear();  // VirtualFree can take many milliseconds.
+            lock.lock();
+        }
+        return;
+    }
+    if (lateFrames_ < kLateThreshold || !player_.Playing() || replayBudget_ <= kMaxCache) {
+        return;
+    }
+    if (!slotCount_) {
+        lock.unlock();
+        std::vector<std::size_t> slots;
+        try {
+            slots = source_->ReplaySlots(cancel);
+        } catch (const std::bad_alloc&) {
+            lock.lock();
+            shortLoop_ = false;
+            replayBudget_ = 0;
+            return;
+        }
+        lock.lock();
+        slots_ = std::move(slots);
+        slotCount_ = slots_.empty() ? frameCount_ : *std::max_element(slots_.begin(), slots_.end()) + 1;
+    }
+    // Leave headroom for other windows starting at nearly the same time.
+    const auto bytes = slotCount_ * frameBytes_;
+    if (!player_.Playing() || lateFrames_ < kLateThreshold || pending_ || cancel.IsCancelled() ||
+        bytes + bytes / 10 > replayBudget_) {
+        return;
+    }
+    try {
+        replay_.resize(slotCount_);
+    } catch (const std::bad_alloc&) {
+        shortLoop_ = false;
+        replayBudget_ = 0;
+        return;
+    }
+    for (auto& [index, image] : frames_) {
+        auto& slot = replay_[ReplaySlot(index)];
+        if (!slot) {
+            slot = image;
+            ++retained_;
+        } else {
+            image = slot;
+        }
+    }
+    RecountCache();
+}
+
 void AnimationStream::Worker() {
     const core::CancellationToken cancel(&cancelled_);
     try {
         std::unique_lock lock(mutex_);
         auto nextMemoryPoll = std::chrono::steady_clock::now() + kMemoryPoll;
-        auto retryAllowed = std::chrono::steady_clock::now();
+        unsigned memoryRetries = 0;
         bool prefetched = false;
         while (!cancel.IsCancelled()) {
             if (std::chrono::steady_clock::now() >= nextMemoryPoll) {
                 AdjustCapacity();
                 nextMemoryPoll = std::chrono::steady_clock::now() + kMemoryPoll;
             }
-            const bool canPrefetch = !pending_ && player_.Playing() && capacity_ >= 6;
+            UpdateReplayCache(lock, cancel);
+            if (cancel.IsCancelled()) {
+                return;
+            }
+            const bool canPrefetch = !pending_ && player_.Playing() && capacity_ >= 6 &&
+                                     (replay_.empty() || retained_ < slotCount_);
             if (prefetched && !canPrefetch) {
                 lock.unlock();
                 source_->ReleaseReadAhead();
@@ -330,11 +450,17 @@ void AnimationStream::Worker() {
                 wake_.wait_until(lock, nextMemoryPoll);
                 continue;
             }
+            if (!replay_.empty() && replay_[ReplaySlot(*target)]) {
+                frames_.insert_or_assign(*target, replay_[ReplaySlot(*target)]);
+                TrimCache();
+                continue;
+            }
             const auto seekGeneration = seekGeneration_.load(std::memory_order_relaxed);
             const auto next = (*target + 1) % frameCount_;
             const bool finalFrame = next == 0 && source_->totalPlays != 0 &&
                                     player_.CompletedPlays() >= source_->totalPlays - 1;
-            const bool prefetch = canPrefetch && !frames_.contains(next) && !finalFrame;
+            const bool prefetch = canPrefetch && !frames_.contains(next) && !finalFrame &&
+                                  (replay_.empty() || !replay_[ReplaySlot(next)]);
             prefetched = prefetch;
             auto destination = std::move(spare_);
             if (destination.Valid()) {
@@ -348,23 +474,38 @@ void AnimationStream::Worker() {
                 return;
             }
             if (seekGeneration != seekGeneration_.load(std::memory_order_relaxed)) {
+                memoryRetries = 0;
                 continue;
             }
-            if (status == DecodeStatus::OutOfMemory && std::chrono::steady_clock::now() >= retryAllowed) {
+            if (status == DecodeStatus::OutOfMemory && memoryRetries < 3) {
                 // Yield speculative/history frames to the next required frame.
                 // Give a renderer still using the previous frame time to release
                 // it. Bound retries so a hard limit cannot turn into a busy loop.
                 capacity_ = 2;
+                replayBudget_ = 0;
+                lateFrames_ = 0;
                 TrimCache();
-                retryAllowed = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-                nextMemoryPoll = retryAllowed;
-                wake_.wait_for(lock, std::chrono::milliseconds(20));
+                // Keep the small window for two seconds, but allow each new
+                // frame its own bounded retries while startup resources drain.
+                nextMemoryPoll = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                const auto delay = std::chrono::milliseconds(20u << memoryRetries++);
+                UpdateReplayCache(lock, cancel);
+                wake_.wait_for(lock, delay, [&] {
+                    return cancel.IsCancelled() || !player_.Playing() ||
+                           seekGeneration != seekGeneration_.load(std::memory_order_relaxed);
+                });
                 continue;
             }
             if (status != DecodeStatus::Ok) {
                 failure_ = status;
                 player_.Pause();
+                UpdateReplayCache(lock, cancel);
                 return;
+            }
+            memoryRetries = 0;
+            if (!replay_.empty()) {
+                replay_[ReplaySlot(*target)] = image;
+                ++retained_;
             }
             frames_.insert_or_assign(*target, std::move(image));
             TrimCache();
