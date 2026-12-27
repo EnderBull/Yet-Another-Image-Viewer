@@ -67,6 +67,7 @@ public sealed partial class MainWindow
             ShowHint("上次操作涉及覆盖或特殊文件，无法安全撤回");
             return;
         }
+        CancelFolderStep();
         _restoreInProgress = true;
         using var operation = TrackFileOperation();
         try

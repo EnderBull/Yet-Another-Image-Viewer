@@ -113,7 +113,8 @@ void PrefetchEngine::SetBurstReleaseDelay(std::chrono::milliseconds delay) {
     config_.burstReleaseDelay = std::max(delay, std::chrono::milliseconds(0));
 }
 
-void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t current, PrefetchCache::Entry preview) {
+void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t current, PrefetchCache::Entry preview,
+                             int direction, PrefetchCache::Entry adjacent) {
     std::vector<PrefetchCache::Entry> released;
     {
         std::lock_guard lock(mutex_);
@@ -125,7 +126,7 @@ void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t cu
         current_ = (current >= 0 && static_cast<std::uint64_t>(current) < paths_.size()) ? current
                    : paths_.empty()                                                       ? -1
                                                                                           : 0;
-        direction_ = +1;
+        direction_ = direction < 0 ? -1 : +1;
         burst_ = false;
         burstDecodeMs_ = 0.0;
         burstGrace_ = false;
@@ -135,6 +136,10 @@ void PrefetchEngine::SetList(std::vector<std::string> utf8Paths, std::int64_t cu
         if (current_ >= 0 && preview && preview->Ok()) {
             previewBytesEma_ = static_cast<double>(preview->Bytes());
             cache_.Insert({current_, QualityTier::Preview}, std::move(preview), BudgetLocked(), ContextLocked(), &released);
+            const auto next = current_ + direction_;
+            if (adjacent && adjacent->Ok() && next >= 0 && static_cast<std::uint64_t>(next) < paths_.size()) {
+                cache_.Insert({next, QualityTier::Preview}, std::move(adjacent), BudgetLocked(), ContextLocked(), &released);
+            }
         }
     }
     released.clear();  // pages go back to the OS here, outside the lock

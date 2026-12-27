@@ -840,6 +840,10 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_list")]
     public static partial int CacheSetList(nint cache, nint list);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_enter_folder")]
+    public static partial int CacheEnterFolder(nint cache, nint list, NativeImage preview, uint width, uint height,
+                                               int direction, nint adjacent);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_set_list_with_preview")]
     public static partial int CacheSetListWithPreview(nint cache, nint list, NativeImage preview, uint width, uint height);
 

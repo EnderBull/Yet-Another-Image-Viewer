@@ -67,6 +67,14 @@ internal static partial class SettingsDialog
         wheelRadios.SelectedIndex = (int)browse.Wheel;
         var autoWidth = new CheckBox { Content = "上下滚动模式下，长图自动适应宽度", IsChecked = browse.AutoWidth };
         var remember = new CheckBox { Content = "记住上次窗口的位置、大小和最大化状态", IsChecked = browse.RememberWindow };
+        var folders = new RadioButtons { Header = "跨文件夹连续浏览" };
+        AddRadioOption(folders, "关闭（默认）");
+        AddRadioOption(folders, "连续浏览同级文件夹");
+        AddRadioOption(folders, "递归浏览文件夹（优先浏览子文件夹）");
+        folders.SelectedIndex = (int)browse.FolderBrowse;
+        var folderNote = WrappedText("开启后，在首张或末张短按左右键可切换文件夹。长按连播只在当前文件夹内进行。");
+        folderNote.FontSize = 12;
+        folderNote.Opacity = 0.75;
         var enlarge = new CheckBox { Content = "适应窗口时允许放大小图", IsChecked = browse.EnlargeSmall };
         var recycle = new CheckBox { Content = "单图查看时，按一次 Delete 直接移至回收站（Ctrl+Z 撤回）", IsChecked = browse.QuickRecycle };
         var display = new RadioButtons { Header = "默认看图模式" };
@@ -124,7 +132,7 @@ internal static partial class SettingsDialog
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
-            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, recycle, rawToggle),
+            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, recycle, rawToggle, folders, folderNote),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
             ("快捷键与鼠标", "\uE765", CreateBindingsPage(browse.Bindings, wheelRadios, autoWidth)),
             ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
@@ -157,6 +165,7 @@ internal static partial class SettingsDialog
         };
         browse.Wheel = (WheelAction)Math.Max(0, wheelRadios.SelectedIndex);
         browse.RememberWindow = remember.IsChecked == true;
+        browse.FolderBrowse = (FolderBrowseMode)Math.Max(0, folders.SelectedIndex);
         browse.EnlargeSmall = enlarge.IsChecked == true;
         browse.QuickRecycle = recycle.IsChecked == true;
         browse.AutoWidth = autoWidth.IsChecked == true;

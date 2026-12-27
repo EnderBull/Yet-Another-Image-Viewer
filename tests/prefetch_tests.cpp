@@ -308,6 +308,21 @@ TEST_CASE("prefetch engine: normal window around the current image, biased to th
     CHECK(!h.engine->SetCurrent(-1));
 }
 
+TEST_CASE("folder transition: seed both directions and discard the previous scan") {
+    Harness h(8, 400, 2);
+    for (int direction : {1, -1}) {
+        const auto first = MakeEntry(kPreviewEdge);
+        const auto next = MakeEntry(kPreviewEdge);
+        const int edge = direction > 0 ? 0 : 15;
+        h.engine->SetList(MakePaths(16), edge, first, direction, next);
+        CHECK_EQ(h.engine->Stats().direction, direction);
+        CHECK(h.engine->TryGet(edge, QualityTier::Preview).entry == first);
+        CHECK(h.engine->TryGet(edge + direction, QualityTier::Preview).entry == next);
+        REQUIRE(h.engine->WaitForIdle(5000ms));
+        CHECK(h.engine->Stats().usedBytes <= h.engine->Stats().normalBudgetBytes);
+    }
+}
+
 TEST_CASE("prefetch engine: reuse the first preview and reserve capacity for a foreground request") {
     Harness h(30, 400, 4);
     const auto first = MakeEntry(kPreviewEdge);

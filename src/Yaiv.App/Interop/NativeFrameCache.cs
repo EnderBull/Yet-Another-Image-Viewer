@@ -30,6 +30,17 @@ internal sealed class NativeFrameCache : IDisposable
         NativeMethods.CacheConfigure(Handle, in config);
     }
 
+    /// <summary>Switch folders with a ready frame and optionally its neighbour in the browsing direction.</summary>
+    public bool EnterFolder(NativeImageList list, NativeImage preview, uint width, uint height, int direction,
+                            NativeImage? adjacent)
+    {
+        // The adjacent preview is optional. Keep the owner alive across the call.
+        int status = NativeMethods.CacheEnterFolder(Handle, list.DangerousHandle, preview, width, height,
+                                                    direction, adjacent?.DangerousGetHandle() ?? 0);
+        GC.KeepAlive(adjacent);
+        return status == NativeStatus.Ok;
+    }
+
     /// <summary>Copies the folder's paths + current index; drops every cached frame (new folder).</summary>
     public void SetList(NativeImageList list) => NativeMethods.CacheSetList(Handle, list.DangerousHandle);
 

@@ -282,6 +282,8 @@ internal enum AppTheme
     Light = 2,
 }
 
+internal enum FolderBrowseMode { Off, Siblings, Recursive }
+
 /// <summary>Mouse wheel over the picture (decision Q10).</summary>
 internal enum WheelAction
 {
@@ -301,6 +303,7 @@ internal sealed class BrowseSettings
 {
     public bool RememberWindow { get; set; } = true;
     public bool EnlargeSmall { get; set; }
+    public FolderBrowseMode FolderBrowse { get; set; }
     public bool QuickRecycle { get; set; }
     public ViewerBindings Bindings { get; set; } = new();
 
@@ -376,6 +379,7 @@ internal sealed class BrowseSettings
         {
             Theme = AppTheme.System;
         }
+        if (!Enum.IsDefined(FolderBrowse)) FolderBrowse = FolderBrowseMode.Off;
         if (!Enum.IsDefined(Wheel))
         {
             Wheel = WheelAction.Zoom;

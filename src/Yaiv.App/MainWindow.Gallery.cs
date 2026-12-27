@@ -429,6 +429,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        CancelFolderStep();
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         StopAnimationPlayback();
@@ -476,6 +477,7 @@ public sealed partial class MainWindow
 
     private void InvalidateRescannedThumbnails()
     {
+        CancelFolderStep();
         _galleryThumbs?.ClearMemory();
         _thumbnails?.ClearMemory();
         _shownMetadataPath = null;

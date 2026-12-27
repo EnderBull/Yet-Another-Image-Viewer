@@ -293,6 +293,7 @@ public sealed partial class MainWindow : Window
                 AppConfig.SavePlacement(last);
             }
             _download?.Cancel();
+            CancelFolderStep(resetStart: true);
             _openingBook?.Cancel();
             ++_openGeneration;
             _openingPreview?.TrySetResult(null);
@@ -978,6 +979,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        CancelFolderStep(resetStart: true);
         _openingBook?.Cancel();
         _backWhenIndexed = null;
         int generation = ++_openGeneration;
@@ -1118,6 +1120,7 @@ public sealed partial class MainWindow : Window
                 _shownIndex = index;
                 _book?.Prefetch(list, index);
                 UpdateIndexText(index);
+                WarmFolder(1);
             }
             else if (index >= 0)
             {
@@ -1235,11 +1238,26 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        if (command is NavCommand.First or NavCommand.Last) CancelFolderStep();
         _arrowHeld = fromHeldKey;
         NavResult result = _list.Navigate(command, out int index);
         if (result == NavResult.Moved)
         {
             ShowIndex(index);
+        }
+        else if (!isRepeat && CanCrossFolder &&
+                 (command == NavCommand.Next && result == NavResult.AtEnd ||
+                  command == NavCommand.Previous && result == NavResult.AtStart))
+        {
+            int direction = command == NavCommand.Next ? 1 : -1;
+            if (fromHeldKey)
+            {
+                // Only a boundary press needs disambiguation. Repeats and
+                // playback never request a new folder, including on release.
+                WarmFolder(direction);
+                _folderTapStart = _clock.Elapsed;
+            }
+            else PlanFolderStep(direction, request: true);
         }
         else if (!isRepeat && result == NavResult.AtEnd)
         {
@@ -1258,8 +1276,10 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        int direction = index < _currentIndex ? -1 : 1;
         _currentIndex = index;
         _currentPath = path;
+        WarmFolder(direction);
         _ddsPending?.Cancel();
         StopAnimationPlayback();  // the old animation must not draw over the next picture
         if (_cache is null)
@@ -1458,7 +1478,8 @@ public sealed partial class MainWindow : Window
     {
         if (!repeat)
         {
-            // Fresh press: exactly one image, immediately (a tap never plays).
+            _folderTapStart = null;
+            // Within a folder the first press still advances immediately.
             _heldKey = key;
             CancelLuminance();
             if (_playing)
@@ -1472,6 +1493,7 @@ public sealed partial class MainWindow : Window
             _holdTimer.Start();
             return;
         }
+        _folderTapStart = null;
         if (_cache is null || _list is null)
         {
             // No prefetch cache (should not happen): Phase 1 behaviour.
@@ -1489,7 +1511,9 @@ public sealed partial class MainWindow : Window
     {
         if (key == _heldKey)
         {
+            bool cross = !_playing && _folderTapStart is { } start && _clock.Elapsed - start < HoldDelay;
             ReleaseHeldKey();
+            if (cross) PlanFolderStep(_heldDirection, request: true);
         }
         _arrowHeld = false;
         RestartDwellTimer();
@@ -1505,6 +1529,7 @@ public sealed partial class MainWindow : Window
 
     private void ReleaseHeldKey()
     {
+        _folderTapStart = null;
         bool resumeStatistics = _heldKey != VirtualKey.None || _playing;
         _heldKey = VirtualKey.None;
         _arrowHeld = false;
@@ -1525,6 +1550,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        CancelFolderStep();
         _playing = true;
         CancelLuminance(clear: true);
         _arrowHeld = true;
@@ -2839,6 +2865,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        CancelFolderStep();
         _settingsOpen = true;
         HideFilmstrip();
         UpdateGlassSuppression();
@@ -2853,6 +2880,7 @@ public sealed partial class MainWindow : Window
             }
             bool displayChanged = AppConfig.Browse.WindowDisplay != updated.Browse.WindowDisplay;
             bool scrollChanged = AppConfig.Browse.Wheel != updated.Browse.Wheel || AppConfig.Browse.AutoWidth != updated.Browse.AutoWidth;
+            if (AppConfig.Browse.FolderBrowse != updated.Browse.FolderBrowse) CancelFolderStep(resetStart: true);
             AppConfig.Cache = updated.Cache;
             AppConfig.Browse = updated.Browse;
             if (displayChanged && _galleryReturn != null)
@@ -2893,6 +2921,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
+            WarmFolder(1);
             if (_updateAfterSettings)
             {
                 _updateAfterSettings = false;
@@ -3115,6 +3144,7 @@ public sealed partial class MainWindow : Window
             ShowHint("暂时无法读取动图当前帧，请重试");
             return;
         }
+        CancelFolderStep();
         _editorStarting = true;
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
@@ -3391,6 +3421,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Re-sorts the open folder in place: same picture on screen, cached frames kept.</summary>
     private void ApplySortOrder(SortKey key, bool descending)
     {
+        CancelFolderStep();
         AppConfig.Browse.SortKey = key;
         AppConfig.Browse.SortDescending = descending;
         AppConfig.TrySave(out _);
@@ -3457,6 +3488,7 @@ public sealed partial class MainWindow : Window
         _cache?.SetCurrent(index);
         UpdateIndexText(index);
         RefreshFilmstripSource();
+        WarmFolder(1);
         RestartDwellTimer();
     }
 
@@ -3918,6 +3950,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        CancelFolderStep();
         _deleteInProgress = true;
         try
         {
@@ -4000,6 +4033,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The folder became empty: back to the welcome canvas (no disk scan).</summary>
     private void ReturnToWelcome()
     {
+        CancelFolderStep(resetStart: true);
         ++_openGeneration;
         _openingPreview?.TrySetResult(null);
         ReleaseHeldKey();

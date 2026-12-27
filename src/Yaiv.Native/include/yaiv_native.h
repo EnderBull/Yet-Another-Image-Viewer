@@ -432,6 +432,9 @@ YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv
 // Width and height are the original preview request's box, in physical pixels.
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_list_with_preview(yaiv_cache* cache, const yaiv_list* list,
                                                              const yaiv_image* preview, uint32_t width, uint32_t height);
+/* As above, with an optional preview for current + direction (one step). */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_enter_folder(yaiv_cache* cache, const yaiv_list* list, const yaiv_image* preview,
+                                               uint32_t width, uint32_t height, int32_t direction, const yaiv_image* adjacent);
 /* Reindex frames on sort/removal within a scan. A new scan invalidates
  * previous frames even when the paths are identical. */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_sync_list(yaiv_cache* cache, const yaiv_list* list);

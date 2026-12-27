@@ -102,7 +102,7 @@ yaiv_status Guard(Fn&& fn) noexcept {
 // both tiers and failures without opening each path on the UI thread. A sort
 // or deletion within the same scan can still remap the existing hot frames.
 yaiv_status BindList(yaiv_cache* cache, const yaiv_list* list, bool sync, const yaiv_image* preview,
-                     uint32_t width, uint32_t height) {
+                     uint32_t width, uint32_t height, int direction = 1, const yaiv_image* adjacent = nullptr) {
     if (!cache || !list) {
         return YAIV_E_INVALID_ARG;
     }
@@ -122,15 +122,16 @@ yaiv_status BindList(yaiv_cache* cache, const yaiv_list* list, bool sync, const 
             cache->engine->RemapList(std::move(paths), current);
             return YAIV_OK;
         }
-        std::shared_ptr<yaiv::core::CachedFrame> frame;
-        if (preview && current >= 0) {
-            frame = std::make_shared<yaiv::core::CachedFrame>();
+        auto seed = [&](const yaiv_image* image) {
+            if (!image || current < 0) return std::shared_ptr<yaiv::core::CachedFrame>{};
+            auto frame = std::make_shared<yaiv::core::CachedFrame>();
             frame->status = yaiv::core::DecodeStatus::Ok;
-            frame->image = preview->image;
+            frame->image = image->image;
             frame->boxWidth = width;
             frame->boxHeight = height;
-        }
-        cache->engine->SetList(std::move(paths), current, std::move(frame));
+            return frame;
+        };
+        cache->engine->SetList(std::move(paths), current, seed(preview), direction, seed(adjacent));
         cache->scanId = scanId;
         return YAIV_OK;
     });
@@ -209,6 +210,12 @@ yaiv_status YAIV_CALL yaiv_cache_set_list(yaiv_cache* cache, const yaiv_list* li
 yaiv_status YAIV_CALL yaiv_cache_set_list_with_preview(yaiv_cache* cache, const yaiv_list* list,
                                                       const yaiv_image* preview, uint32_t width, uint32_t height) {
     return BindList(cache, list, false, preview, width, height);
+}
+
+yaiv_status YAIV_CALL yaiv_cache_enter_folder(yaiv_cache* cache, const yaiv_list* list, const yaiv_image* preview,
+                                               uint32_t width, uint32_t height, int32_t direction, const yaiv_image* adjacent) {
+    if (direction != -1 && direction != 1) return YAIV_E_INVALID_ARG;
+    return BindList(cache, list, false, preview, width, height, direction, adjacent);
 }
 
 yaiv_status YAIV_CALL yaiv_cache_sync_list(yaiv_cache* cache, const yaiv_list* list) {
