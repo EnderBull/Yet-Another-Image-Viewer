@@ -59,7 +59,8 @@ bool ApplyFormatPolicy(core::DecodedImage& image, const core::DecodeRequest& req
 // Packs a pixel view with the right packer: half floats when `wantScRgb`.
 // Sets HasAlpha / Hdr / HighBitDepth flags and contentPeakNits (HDR only).
 core::DecodeStatus PackInto(core::DecodedImage& image, const core::PixelView& view, const core::PackOptions& options,
-                            bool wantScRgb, bool hdr);
+                            bool wantScRgb, bool hdr, core::FrameBuffer destination = {},
+                            std::endian order = std::endian::native);
 
 // EXIF orientation (1..8) equivalent to a HEIF / AVIF 'irot' rotation of
 // `quarterTurnsCcw` (0..3, anticlockwise) followed by an 'imir' mirror

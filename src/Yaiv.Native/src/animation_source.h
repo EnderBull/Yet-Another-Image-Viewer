@@ -28,8 +28,12 @@ private:
 class AnimationSource {
 public:
     virtual ~AnimationSource() = default;
+    // frame.pixels may carry a uniquely owned destination from the stream's cache.
+    // Only sequential playback may start the following frame ahead of demand.
     virtual core::DecodeStatus Read(std::size_t index, core::CancellationToken cancel,
-                                    core::AnimationFrame& frame, float& peak) = 0;
+                                    core::AnimationFrame& frame, float& peak, bool prefetch = false) = 0;
+    // Called only by the decoder worker, without holding the player lock.
+    virtual void ReleaseReadAhead() {}
     // Earliest frame needed for the requested canvas. AVIF handles references internally.
     virtual std::size_t RestartAt(std::size_t index) const noexcept { return index; }
 

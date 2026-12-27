@@ -18,6 +18,7 @@
 // fit-in-box size computation every decoder shares.
 #pragma once
 
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
@@ -85,7 +86,11 @@ struct PackResult {
 PackResult PackToBgra8(const PixelView& view, const PackOptions& options = {});
 
 // Linear scRGB RGBA16F premultiplied. Empty frame on invalid input / OOM.
-PackResult PackToScRgb(const PixelView& view, const PackOptions& options = {});
+// All pixels are overwritten. In-place conversion is supported only for U16
+// RGBA with identical start, stride and dimensions. Other input must not alias.
+// For U16 sources (notably PNG scanlines), read the given byte order directly.
+PackResult PackToScRgb(const PixelView& view, const PackOptions& options = {}, FrameBuffer destination = {},
+                       std::endian order = std::endian::native);
 
 // Decodes rows of a PixelView into linear BT.709 scRGB floats (R, G, B, A per
 // pixel, straight alpha; SDR transfers: 1.0 == SDR white, PQ: nits / 80, HLG:

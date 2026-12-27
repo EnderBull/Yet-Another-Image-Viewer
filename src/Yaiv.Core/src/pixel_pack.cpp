@@ -61,9 +61,7 @@ bool HasF16c() noexcept {
     return supported;
 }
 
-template <bool HasAlpha>
-bool PackPqBand(const PixelView& view, const PackOptions& options, FrameBuffer& frame,
-                std::uint32_t first, std::uint32_t end) noexcept {
+const auto& PqTable() noexcept {
     static const auto pq = [] {
         std::array<float, 65536> values{};
         for (std::size_t i = 0; i < values.size(); ++i) {
@@ -71,6 +69,13 @@ bool PackPqBand(const PixelView& view, const PackOptions& options, FrameBuffer& 
         }
         return values;
     }();
+    return pq;
+}
+
+template <bool HasAlpha, bool Swap = false>
+bool PackPqBand(const PixelView& view, const PackOptions& options, FrameBuffer& frame,
+                std::uint32_t first, std::uint32_t end) noexcept {
+    const auto& pq = PqTable();
     const auto& m = PrimariesToBt709(options.primaries);
     const auto red = _mm_setr_ps(m[0], m[3], m[6], 0.0f);
     const auto green = _mm_setr_ps(m[1], m[4], m[7], 0.0f);
@@ -81,7 +86,19 @@ bool PackPqBand(const PixelView& view, const PackOptions& options, FrameBuffer& 
         auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
         for (std::uint32_t x = 0; x < view.width; ++x, src += HasAlpha ? 8 : 6, dst += 4) {
             std::uint16_t samples[HasAlpha ? 4 : 3];
-            std::memcpy(samples, src, sizeof(samples));
+            if constexpr (Swap && HasAlpha) {
+                std::uint64_t pixel;
+                std::memcpy(&pixel, src, sizeof(pixel));
+                pixel = ((pixel & 0xff00ff00ff00ff00ull) >> 8) | ((pixel & 0x00ff00ff00ff00ffull) << 8);
+                std::memcpy(samples, &pixel, sizeof(samples));
+            } else {
+                std::memcpy(samples, src, sizeof(samples));
+                if constexpr (Swap) {
+                    for (auto& s : samples) {
+                        s = static_cast<std::uint16_t>((s >> 8) | (s << 8));
+                    }
+                }
+            }
             auto rgb = _mm_add_ps(_mm_add_ps(_mm_mul_ps(red, _mm_set1_ps(pq[samples[0]])),
                                            _mm_mul_ps(green, _mm_set1_ps(pq[samples[1]]))),
                                   _mm_mul_ps(blue, _mm_set1_ps(pq[samples[2]])));
@@ -477,12 +494,16 @@ PackResult PackToBgra8(const PixelView& v, const PackOptions& o) {
     return result;
 }
 
-PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
+PackResult PackToScRgb(const PixelView& v, const PackOptions& o, FrameBuffer frame, std::endian order) {
     PackResult result;
     if (!v.Valid()) {
         return result;
     }
-    FrameBuffer frame = FrameBuffer::Allocate(v.width, v.height, PixelFormat::Rgba16FloatPremultiplied);
+    const bool swap = v.type == SampleType::U16 && order != std::endian::native;
+    if (!frame.Valid() || frame.Width() != v.width || frame.Height() != v.height ||
+        frame.Format() != PixelFormat::Rgba16FloatPremultiplied) {
+        frame = FrameBuffer::Allocate(v.width, v.height, PixelFormat::Rgba16FloatPremultiplied);
+    }
     if (!frame.Valid()) {
         return result;
     }
@@ -494,8 +515,9 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
         const auto threads = pixels >= 1'000'000 ? std::clamp(ScopedDecodeThreadLimit::Cap(
                                                 std::thread::hardware_concurrency()), 1u, 6u) : 1u;
         RunRowBands(v.height, threads, [&](std::uint32_t first, std::uint32_t end) {
-            const bool bandTransparent = v.hasAlpha ? PackPqBand<true>(v, o, frame, first, end)
-                                                    : PackPqBand<false>(v, o, frame, first, end);
+            const auto pack = v.hasAlpha ? (swap ? PackPqBand<true, true> : PackPqBand<true>)
+                                         : (swap ? PackPqBand<false, true> : PackPqBand<false>);
+            const bool bandTransparent = pack(v, o, frame, first, end);
             if (bandTransparent) {
                 transparent.store(true, std::memory_order_relaxed);
             }
@@ -517,7 +539,16 @@ PackResult PackToScRgb(const PixelView& v, const PackOptions& o) {
             auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
             for (std::uint32_t x = 0; x < v.width; ++x, src += pxBytes, dst += 4) {
                 float p[4];
-                dec.ReadPixel(src, p);
+                if (swap) {
+                    std::uint8_t native[10];  // at most CMYK + alpha
+                    for (std::size_t i = 0; i < pxBytes; i += 2) {
+                        native[i] = src[i + 1];
+                        native[i + 1] = src[i];
+                    }
+                    dec.ReadPixel(native, p);
+                } else {
+                    dec.ReadPixel(src, p);
+                }
                 const float a = Clamp01(p[3]);
                 if (a < 1.0f) {
                     localTrans = true;

@@ -16,8 +16,11 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <future>
 #include <new>
 #include <span>
+#include <system_error>
+#include <thread>
 #include <vector>
 
 #include "animation_source.h"
@@ -342,24 +345,23 @@ bool Unfilter(std::uint8_t* row, const std::uint8_t* previous, std::size_t size,
     return true;
 }
 
-void SwapSamples(std::uint8_t* row, std::size_t size) noexcept {
-    std::size_t i = 0;
-#if defined(_M_X64)
-    for (; i + 16 <= size; i += 16) {
-        const auto samples = _mm_loadu_si128(reinterpret_cast<const __m128i*>(row + i));
-        const auto swapped = _mm_or_si128(_mm_slli_epi16(samples, 8), _mm_srli_epi16(samples, 8));
-        _mm_storeu_si128(reinterpret_cast<__m128i*>(row + i), swapped);
-    }
-#endif
-    for (; i < size; i += 2) {
-        std::swap(row[i], row[i + 1]);
-    }
-}
 #endif
 
 class ApngSource final : public AnimationSource {
 public:
     explicit ApngSource(std::string_view path) : file_(path) {}
+
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+    ~ApngSource() override { ReleaseReadAhead(); }
+
+    void ReleaseReadAhead() override {
+        if (pending_.valid()) {
+            pending_.wait();
+            pending_ = {};
+        }
+        nextScratch_.Reset();
+    }
+#endif
 
     DecodeStatus Open(core::CancellationToken cancel) {
         if (file_.Status() != DecodeStatus::Ok) {
@@ -473,7 +475,7 @@ public:
     std::size_t RestartAt(std::size_t index) const noexcept override { return frames_[index].restart; }
 
     DecodeStatus Read(std::size_t index, core::CancellationToken cancel,
-                      core::AnimationFrame& frame, float& peak) override {
+                      core::AnimationFrame& frame, float& peak, bool prefetch = false) override {
         if (cancel.IsCancelled()) {
             return DecodeStatus::Cancelled;
         }
@@ -481,7 +483,7 @@ public:
         DecodeResult decoded;
 #if defined(YAIV_HAVE_PNG_LIBDEFLATE)
         if (fastPq_) {
-            decoded = DecodePq(entry, cancel);
+            decoded = DecodePq(index, cancel, std::move(frame.pixels), prefetch);
         } else
 #endif
         {
@@ -536,12 +538,12 @@ private:
     }
 
 #if defined(YAIV_HAVE_PNG_LIBDEFLATE)
-    DecodeResult DecodePq(const ApngFrame& entry, core::CancellationToken cancel) {
+    DecodeStatus InflatePq(const ApngFrame& entry, core::PageAlignedBuffer& scratch) {
         compressed_.clear();
         ByteSpan source;
         for (ByteSpan chunk : entry.chunks) {
             if (!ValidCrc(chunk)) {
-                return Fail(DecodeStatus::Corrupt, "APNG: frame checksum mismatch");
+                return DecodeStatus::Corrupt;
             }
             const auto prefix = entry.usesIdat ? 8u : 12u;
             source = chunk.subspan(prefix, chunk.size() - prefix - 4);
@@ -560,36 +562,81 @@ private:
         const auto rowBytes = static_cast<std::size_t>(entry.width) * pixelBytes;
         const auto stride = rowBytes + 1;
         const auto size = stride * entry.height;
-        if (scratch_.Size() < size) {
-            scratch_ = core::PageAlignedBuffer::Allocate(size);
+        if (scratch.Size() < size) {
+            scratch = core::PageAlignedBuffer::Allocate(size);
         }
-        if (!scratch_.Valid() || !deflate_) {
-            return Fail(DecodeStatus::OutOfMemory, "APNG: could not allocate frame scratch data");
+        if (!scratch.Valid() || !deflate_) {
+            return DecodeStatus::OutOfMemory;
         }
-        auto* pixels = reinterpret_cast<std::uint8_t*>(scratch_.Data());
+        auto* pixels = reinterpret_cast<std::uint8_t*>(scratch.Data());
         if (libdeflate_zlib_decompress(deflate_.get(), source.data(), source.size(), pixels, size, nullptr) !=
             LIBDEFLATE_SUCCESS) {
-            return Fail(DecodeStatus::Corrupt, "APNG: invalid compressed frame");
+            return DecodeStatus::Corrupt;
         }
         for (std::uint32_t y = 0; y < entry.height; ++y) {
             auto* row = pixels + static_cast<std::size_t>(y) * stride;
             if (!Unfilter(row, y == 0 ? nullptr : row - stride + 1, rowBytes, pixelBytes)) {
-                return Fail(DecodeStatus::Corrupt, "APNG: invalid PNG filter");
+                return DecodeStatus::Corrupt;
+            }
+        }
+        return DecodeStatus::Ok;
+    }
+
+    DecodeResult DecodePq(std::size_t index, core::CancellationToken cancel,
+                          core::FrameBuffer destination, bool prefetch) {
+        const auto& entry = frames_[index];
+        // Only one inflate may use compressed_ and deflate_ at a time. The
+        // foreground packer reads a separate buffer and never touches either.
+        bool ready = false;
+        if (pending_.valid()) {
+            const auto status = pending_.get();
+            if (nextIndex_ == index && status != DecodeStatus::OutOfMemory) {
+                if (status != DecodeStatus::Ok) {
+                    return Fail(status, "APNG: invalid compressed frame");
+                }
+                std::swap(scratch_, nextScratch_);
+                ready = true;
+            }
+        }
+        if (!ready) {
+            nextScratch_.Reset();
+            const auto status = InflatePq(entry, scratch_);
+            if (status != DecodeStatus::Ok) {
+                return Fail(status, "APNG: cannot decompress frame");
             }
         }
         if (cancel.IsCancelled()) {
             return Fail(DecodeStatus::Cancelled, "cancelled");
         }
-        if constexpr (std::endian::native == std::endian::little) {
-            for (std::uint32_t y = 0; y < entry.height; ++y) {
-                SwapSamples(pixels + static_cast<std::size_t>(y) * stride + 1, rowBytes);
+        const auto next = (index + 1) % frames_.size();
+        if (prefetch && static_cast<std::uint64_t>(entry.width) * entry.height >= 1'000'000 &&
+            entry.width == frames_[next].width && entry.height == frames_[next].height &&
+            core::ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency()) >= 8) {
+            try {
+                nextIndex_ = next;
+                pending_ = std::async(std::launch::async, [this, next] {
+                    try {
+                        return InflatePq(frames_[next], nextScratch_);
+                    } catch (const std::bad_alloc&) {
+                        return DecodeStatus::OutOfMemory;  // Retry on demand with one buffer.
+                    }
+                });
+            } catch (const std::system_error&) {
+                // No worker available. Continue synchronously on the next read.
+            } catch (const std::bad_alloc&) {
             }
         }
+        if (!pending_.valid()) {
+            nextScratch_.Reset();
+        }
+        // Unfilter in PNG byte order. The HDR packer swaps samples as it consumes
+        // them, avoiding a second read/write pass over the entire 16-bit image.
+        const bool alpha = ihdr_[9] == 6;
         core::PixelView view;
-        view.data = pixels + 1;
+        view.data = scratch_.Data() + 1;
         view.width = entry.width;
         view.height = entry.height;
-        view.stride = stride;
+        view.stride = static_cast<std::size_t>(entry.width) * (alpha ? 8u : 6u) + 1;
         view.type = core::SampleType::U16;
         view.model = core::ColorModel::Rgb;
         view.hasAlpha = alpha;
@@ -598,7 +645,7 @@ private:
         options.primaries = primaries_;
         options.hdrPeakSamples = 65536;
         DecodeResult result;
-        result.status = PackInto(result.image, view, options, true, true);
+        result.status = PackInto(result.image, view, options, true, true, std::move(destination), std::endian::big);
         return result;
     }
 #endif
@@ -621,6 +668,9 @@ private:
         nullptr, libdeflate_free_decompressor};
     core::PageAlignedBuffer scratch_;
     PngBytes compressed_;
+    core::PageAlignedBuffer nextScratch_;
+    std::size_t nextIndex_ = 0;
+    std::future<DecodeStatus> pending_;
 #endif
 };
 

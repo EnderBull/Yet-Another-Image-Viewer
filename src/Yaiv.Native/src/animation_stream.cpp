@@ -176,10 +176,10 @@ void AnimationStream::SetPlayingLocked(bool playing) {
         player_.Play();
     } else {
         player_.Pause();
+        spare_ = {};
+        RecountCache();
     }
-    if (pending_ || playing) {
-        wake_.notify_one();
-    }
+    wake_.notify_one();
 }
 
 void AnimationStream::SetPlaying(bool playing) {
@@ -227,7 +227,7 @@ bool AnimationStream::Pending() const {
     return pending_.has_value() || redraw_;
 }
 
-AnimationStream::Image AnimationStream::Current() const {
+std::shared_ptr<const core::DecodedImage> AnimationStream::Current() const {
     std::lock_guard lock(mutex_);
     const auto it = frames_.find(player_.CurrentFrame());
     return it == frames_.end() ? nullptr : it->second;
@@ -238,7 +238,16 @@ void AnimationStream::AdjustCapacity() {
     const auto available = memory ? memory->availablePhysical + cachedBytes.load(std::memory_order_relaxed)
                                   : 3 * core::kGiB;
     const auto streams = std::max(1u, activeStreams.load(std::memory_order_relaxed));
-    const std::uint64_t budget = std::min(kMaxCache, available / 10 / streams);
+    std::uint64_t budget = std::min(kMaxCache, available / 10 / streams);
+#if defined(_WIN32)
+    // Physical memory can be plentiful even when a host limits process commit.
+    // Reserve space for the decoder planes, upload resources and other windows.
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION limits{};
+    if (QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &limits, sizeof(limits), nullptr) &&
+        (limits.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY) != 0) {
+        budget = std::min<std::uint64_t>(budget, limits.ProcessMemoryLimit / 6 / streams);
+    }
+#endif
     const auto target = frameCount_ <= 120 && frameBytes_ * frameCount_ <= 128 * core::kMiB ? frameCount_ : 11u;
     capacity_ = std::min(frameCount_, static_cast<std::size_t>(std::clamp<std::uint64_t>(
                                          budget / frameBytes_, 2, std::max<std::uint64_t>(2, target))));
@@ -246,7 +255,7 @@ void AnimationStream::AdjustCapacity() {
 }
 
 void AnimationStream::RecountCache() {
-    const std::uint64_t now = frames_.size() * frameBytes_;
+    const std::uint64_t now = frames_.size() * frameBytes_ + spare_.SizeBytes();
     if (now >= cacheBytes_) {
         cachedBytes.fetch_add(now - cacheBytes_, std::memory_order_relaxed);
     } else {
@@ -264,8 +273,20 @@ void AnimationStream::TrimCache() {
                    (item.first + frameCount_ - current) % frameCount_ >= capacity_ - 1;
         }
         const auto ahead = (item.first + frameCount_ - current) % frameCount_;
-        return ahead >= capacity_ - history && frameCount_ - ahead > history;
+        if (ahead < capacity_ - history || frameCount_ - ahead <= history) {
+            return false;
+        }
+        // Only this map can publish a new reference, under mutex_. Neither a
+        // retained renderer image nor the decoder's active canvas can be reused.
+        if (!spare_.Valid() && player_.Playing() && capacity_ >= 4 && item.second.use_count() == 1 &&
+            item.second->frame.Format() == core::PixelFormat::Rgba16FloatPremultiplied) {
+            spare_ = std::move(item.second->frame);
+        }
+        return true;
     });
+    if (frames_.size() >= capacity_ || capacity_ < 4 || pending_ || !player_.Playing()) {
+        spare_ = {};
+    }
     RecountCache();
 }
 
@@ -289,10 +310,20 @@ void AnimationStream::Worker() {
     try {
         std::unique_lock lock(mutex_);
         auto nextMemoryPoll = std::chrono::steady_clock::now() + kMemoryPoll;
+        auto retryAllowed = std::chrono::steady_clock::now();
+        bool prefetched = false;
         while (!cancel.IsCancelled()) {
             if (std::chrono::steady_clock::now() >= nextMemoryPoll) {
                 AdjustCapacity();
                 nextMemoryPoll = std::chrono::steady_clock::now() + kMemoryPoll;
+            }
+            const bool canPrefetch = !pending_ && player_.Playing() && capacity_ >= 6;
+            if (prefetched && !canPrefetch) {
+                lock.unlock();
+                source_->ReleaseReadAhead();
+                lock.lock();
+                prefetched = false;
+                continue;
             }
             const auto target = NextNeeded();
             if (!target) {
@@ -300,14 +331,34 @@ void AnimationStream::Worker() {
                 continue;
             }
             const auto seekGeneration = seekGeneration_.load(std::memory_order_relaxed);
+            const auto next = (*target + 1) % frameCount_;
+            const bool finalFrame = next == 0 && source_->totalPlays != 0 &&
+                                    player_.CompletedPlays() >= source_->totalPlays - 1;
+            const bool prefetch = canPrefetch && !frames_.contains(next) && !finalFrame;
+            prefetched = prefetch;
+            auto destination = std::move(spare_);
+            if (destination.Valid()) {
+                RecountCache();  // The worker owns it now, even if a seek supersedes this read.
+            }
             lock.unlock();
             Image image;
-            const auto status = Decode(*target, cancel, image, seekGeneration);
+            const auto status = Decode(*target, cancel, image, seekGeneration, std::move(destination), prefetch);
             lock.lock();
             if (cancel.IsCancelled()) {
                 return;
             }
             if (seekGeneration != seekGeneration_.load(std::memory_order_relaxed)) {
+                continue;
+            }
+            if (status == DecodeStatus::OutOfMemory && std::chrono::steady_clock::now() >= retryAllowed) {
+                // Yield speculative/history frames to the next required frame.
+                // Give a renderer still using the previous frame time to release
+                // it. Bound retries so a hard limit cannot turn into a busy loop.
+                capacity_ = 2;
+                TrimCache();
+                retryAllowed = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                nextMemoryPoll = retryAllowed;
+                wake_.wait_for(lock, std::chrono::milliseconds(20));
                 continue;
             }
             if (status != DecodeStatus::Ok) {
@@ -330,7 +381,7 @@ void AnimationStream::Worker() {
 }
 
 DecodeStatus AnimationStream::Decode(std::size_t target, core::CancellationToken cancel, Image& image,
-                                     std::uint64_t seekGeneration) {
+                                     std::uint64_t seekGeneration, core::FrameBuffer destination, bool prefetch) {
     if (decodedIndex_ && *decodedIndex_ == target) {
         image = canvas_;
         return DecodeStatus::Ok;
@@ -348,8 +399,11 @@ DecodeStatus AnimationStream::Decode(std::size_t target, core::CancellationToken
             return DecodeStatus::Cancelled;
         }
         core::AnimationFrame frame;
+        if (index == target) {
+            frame.pixels = std::move(destination);
+        }
         float peak = 0.0f;
-        const auto status = source_->Read(index, cancel, frame, peak);
+        const auto status = source_->Read(index, cancel, frame, peak, prefetch && index == target);
         if (status != DecodeStatus::Ok) {
             return status;
         }

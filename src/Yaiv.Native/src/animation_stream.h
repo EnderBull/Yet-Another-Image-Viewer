@@ -30,10 +30,10 @@ public:
     std::shared_ptr<const core::DecodedImage> Current() const;
 
 private:
-    using Image = std::shared_ptr<const core::DecodedImage>;
+    using Image = std::shared_ptr<core::DecodedImage>;
 
     core::DecodeStatus Decode(std::size_t target, core::CancellationToken cancel, Image& image,
-                              std::uint64_t seekGeneration);
+                              std::uint64_t seekGeneration, core::FrameBuffer destination = {}, bool prefetch = false);
     core::DecodeStatus Compose(core::AnimationFrame frame, float peak, Image& image);
     void Worker();
     void SetPlayingLocked(bool playing);
@@ -49,6 +49,7 @@ private:
     mutable std::mutex mutex_;
     std::condition_variable wake_;
     std::map<std::size_t, Image> frames_;
+    core::FrameBuffer spare_;  // at most one evicted HDR frame, included in cacheBytes_
     std::optional<std::size_t> pending_;
     bool redraw_ = false;
     core::DecodeStatus failure_ = core::DecodeStatus::Ok;

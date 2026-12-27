@@ -1,0 +1,158 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Compare two Windows builds on supplied looping HDR APNG/AVIF samples.
+
+python tests/windows_hdr_animation.py reference.dll candidate.dll clip.apng clip.avif
+Each clip must have at least three frames. No settings, display or files are changed.
+"""
+import ctypes as c
+from contextlib import contextmanager
+from pathlib import Path
+import sys
+import time
+
+
+class AnimationInfo(c.Structure):
+    _fields_ = [(s, c.c_uint32) for s in ("size", "width", "height", "count", "plays", "flags")] + [
+        ("duration", c.c_uint64), ("cached", c.c_uint64)]
+
+
+class State(c.Structure):
+    _fields_ = [(s, c.c_uint32) for s in ("size", "index", "playing", "finished", "loops", "delay")] + [
+        ("elapsed", c.c_double)]
+
+
+class ImageInfo(c.Structure):
+    _fields_ = [(s, c.c_uint32) for s in ("width", "height", "stride", "format", "source_width",
+                                        "source_height", "count", "flags", "orientation")] + [
+        ("peak", c.c_float), ("bytes", c.c_uint64)]
+
+
+P, I = c.c_void_p, c.c_int32
+memcmp = c.CDLL("msvcrt").memcmp
+memcmp.argtypes = (P, P, c.c_size_t)
+memcmp.restype = I
+
+
+def bind(path):
+    api = c.CDLL(str(path.resolve()))
+    for name, args in {
+        "anim_open_buffered": (c.c_char_p, c.POINTER(I), c.POINTER(P)),
+        "anim_get_info": (P, c.POINTER(AnimationInfo)), "anim_get_state": (P, c.POINTER(State)),
+        "anim_tick": (P, c.c_double, c.POINTER(I)), "anim_render_frame": (P, c.POINTER(P)),
+        "anim_set_playing": (P, I), "anim_step": (P, I), "anim_seek": (P, I),
+        "anim_has_pending_frame": (P,), "anim_cancel_background": (P,), "anim_destroy": (P,),
+        "image_get_info": (P, c.POINTER(ImageInfo)), "image_get_pixels": (P,), "image_release": (P,)
+    }.items():
+        getattr(api, "yaiv_" + name).argtypes = args
+    api.yaiv_image_get_pixels.restype = P
+    api.yaiv_image_release.restype = api.yaiv_anim_destroy.restype = None
+    return api
+
+
+class Player:
+    def __init__(self, api, path):
+        self.api = api
+        self.handle = P()
+        self.peak = 0
+        status = api.yaiv_anim_open_buffered(str(path.resolve()).encode(), None, c.byref(self.handle))
+        assert status == 0 and self.handle, (path, status)
+
+    def info(self):
+        info = AnimationInfo(c.sizeof(AnimationInfo))
+        assert self.api.yaiv_anim_get_info(self.handle, c.byref(info)) == 0
+        self.peak = max(self.peak, info.cached)
+        return info
+
+    def state(self):
+        state = State(c.sizeof(State))
+        assert self.api.yaiv_anim_get_state(self.handle, c.byref(state)) == 0
+        return state
+
+    def advance(self, seeking=False):
+        deadline = time.monotonic() + 10
+        changed = I()
+        while not seeking or self.api.yaiv_anim_has_pending_frame(self.handle):
+            assert time.monotonic() < deadline, "frame timed out"
+            assert self.api.yaiv_anim_tick(self.handle, 0 if seeking else 250, c.byref(changed)) == 0
+            if changed.value:
+                break
+            time.sleep(0.001)
+
+    @contextmanager
+    def image(self):
+        handle = P()
+        assert self.api.yaiv_anim_render_frame(self.handle, c.byref(handle)) == 0
+        try:
+            info = ImageInfo()
+            assert self.api.yaiv_image_get_info(handle, c.byref(info)) == 0
+            pixels = self.api.yaiv_image_get_pixels(handle)
+            assert pixels and info.format == 2 and info.flags & 2 and info.bytes == info.stride * info.height
+            yield info, pixels
+        finally:
+            self.api.yaiv_image_release(handle)
+
+    def close(self):
+        if self.handle:
+            assert self.api.yaiv_anim_cancel_background(self.handle) == 1
+            self.api.yaiv_anim_destroy(self.handle)
+            self.handle = P()
+
+
+def compare(old, new, path):
+    players = []
+    try:
+        for api in (old, new):
+            players.append(Player(api, path))
+        a, b = players
+        info = a.info()
+        assert bytes(info)[:AnimationInfo.cached.offset] == bytes(b.info())[:AnimationInfo.cached.offset]
+        assert info.count >= 3 and info.plays != 1
+
+        def check_frame(expected):
+            x, y = a.state(), b.state()
+            assert x.index == y.index == expected and x.delay == y.delay and x.loops == y.loops
+            assert x.playing == y.playing and x.finished == y.finished
+            with a.image() as (i, left), b.image() as (j, right):
+                assert bytes(i) == bytes(j), (path, expected, "frame metadata")
+                assert memcmp(left, right, i.bytes) == 0, (path, expected, "pixels")
+            assert b.info().cached <= max(640 << 20, 2 * i.bytes)
+
+        # A renderer may retain an old frame even after eviction and stream destruction.
+        with a.image() as (original, first), b.image() as (_, held):
+            check_frame(0)
+            for step in range(1, info.count + min(4, info.count)):
+                for p in players:
+                    p.advance()
+                check_frame(step % info.count)
+            for p in players:
+                assert p.api.yaiv_anim_set_playing(p.handle, 0) == 0
+                for dest in (info.count - 1, 0, info.count // 2):
+                    assert p.api.yaiv_anim_seek(p.handle, dest) == 0
+                p.advance(seeking=True)
+            check_frame(info.count // 2)
+            for delta in (-1, 1):
+                for p in players:
+                    assert p.api.yaiv_anim_step(p.handle, delta) == 0
+                    p.advance(seeking=True)
+                    assert not p.state().playing
+                check_frame(info.count // 2 + min(0, delta))
+            for p in players:
+                assert p.api.yaiv_anim_set_playing(p.handle, 1) == 0
+                p.advance()
+            check_frame((info.count // 2 + 1) % info.count)
+            b.close()
+            assert memcmp(first, held, original.bytes) == 0, "retained frame overwritten"
+        print(f"PASS {path.name} {info.count} frames + loop, seek/step, resume, retained image, "
+              f"peak cache {b.peak / 2**20:.1f} MiB", flush=True)
+    finally:
+        for p in players:
+            p.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 4 or not __debug__:
+        sys.exit(__doc__)
+    reference, candidate = map(bind, map(Path, sys.argv[1:3]))
+    assert reference._handle != candidate._handle, "supply distinct reference and candidate DLLs"
+    for sample in sys.argv[3:]:
+        compare(reference, candidate, Path(sample))

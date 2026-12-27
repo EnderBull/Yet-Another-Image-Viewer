@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <array>
+#include <new>
 #include <system_error>
 #include <thread>
 
@@ -30,6 +31,24 @@ inline bool HasAvx2() noexcept {
     return supported;
 }
 
+template <class Work>
+void RunAvifBands(unsigned threads, const Work& band) {
+    std::array<std::jthread, 5> workers;
+    unsigned worker = 1;
+    try {
+        for (; worker < threads; ++worker) {
+            workers[worker - 1] = std::jthread(band, worker);
+        }
+    } catch (const std::system_error&) {
+        // Complete any unstarted bands locally.
+    } catch (const std::bad_alloc&) {
+    }
+    band(0);
+    for (; worker < threads; ++worker) {
+        band(worker);
+    }
+}
+
 // Centered 4:2:0 samples use the same bilinear weights as the libavif
 // fallback. Convert directly to 16-bit nonlinear R'G'B' for the HDR packer.
 class Pq420Rgb {
@@ -49,19 +68,7 @@ public:
                 Row(y, reinterpret_cast<std::uint16_t*>(rgb.pixels + static_cast<std::size_t>(y) * rgb.rowBytes));
             }
         };
-        std::array<std::jthread, 5> workers;
-        unsigned worker = 1;
-        try {
-            for (; worker < threads; ++worker) {
-                workers[worker - 1] = std::jthread(band, worker);
-            }
-        } catch (const std::system_error&) {
-            // Complete any remaining bands locally if thread creation failed.
-        }
-        band(0);
-        for (; worker < threads; ++worker) {
-            band(worker);
-        }
+        RunAvifBands(threads, band);
     }
 
     void ConvertRow(std::uint32_t y, std::uint16_t* output) const noexcept {
@@ -183,14 +190,6 @@ inline bool CanConvertPq420Rgb(const avifImage& image) noexcept {
     return image.yuvFormat == AVIF_PIXEL_FORMAT_YUV420 && image.yuvPlanes[0] && image.yuvPlanes[1] &&
            image.yuvPlanes[2] && !image.alphaPlane && (image.depth == 10 || image.depth == 12) &&
            image.matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_BT2020_NCL && image.width >= 64 && HasAvx2();
-}
-
-inline bool TryPq420Rgb(const avifImage& image, avifRGBImage& rgb) {
-    if (!CanConvertPq420Rgb(image)) {
-        return false;
-    }
-    Pq420Rgb(image).Convert(rgb, static_cast<unsigned>(std::clamp(rgb.maxThreads, 1, 6)));
-    return true;
 }
 
 }  // namespace yaiv::native::codecs

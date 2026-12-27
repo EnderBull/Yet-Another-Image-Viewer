@@ -324,6 +324,64 @@ TEST_CASE("PackToScRgb: sRGB, PQ, HLG, P3 primaries and premultiplied alpha") {
     CHECK_NEAR(PxHalf(r.frame, 0, 0, 0), expected, 2e-3);
 }
 
+TEST_CASE("16-bit PNG scanlines preserve PQ colour, alpha and peak when reusing a frame") {
+    for (const bool alpha : {false, true}) {
+        constexpr std::uint32_t width = 17, height = 5;
+        const auto channels = alpha ? 4u : 3u;
+        const auto stride = width * channels * 2 + 1;  // filter byte, unaligned rows
+        Bytes native(stride * height), png(native.size());
+        for (std::uint32_t y = 0; y < height; ++y) {
+            for (std::uint32_t i = 0; i < width * channels; ++i) {
+                const auto offset = y * stride + 1 + 2 * i;
+                const auto code = static_cast<std::uint16_t>((i * 1907 + y * 4721) & 65535u);
+                std::memcpy(native.data() + offset, &code, 2);
+                png[offset] = static_cast<std::uint8_t>(code >> 8);
+                png[offset + 1] = static_cast<std::uint8_t>(code);
+            }
+        }
+        PixelView view{native.data() + 1, stride, width, height, SampleType::U16, ColorModel::Rgb, alpha};
+        for (auto samples : {0u, 65536u}) {
+            PackOptions opt{TransferFunction::Pq, ColorPrimaries::Bt2020};
+            opt.hdrPeakSamples = samples;
+            view.data = native.data() + 1;
+            auto expected = PackToScRgb(view, opt);
+            REQUIRE(expected.frame.Valid());
+            view.data = png.data() + 1;
+            auto dest = FrameBuffer::Allocate(width, height, PixelFormat::Rgba16FloatPremultiplied);
+            REQUIRE(dest.Valid());
+            auto* original = dest.Data();
+            std::memset(original, 0xcc, dest.SizeBytes());
+            auto actual = PackToScRgb(view, opt, std::move(dest), std::endian::big);
+            REQUIRE(actual.frame.Valid());
+            CHECK(actual.frame.Data() == original);
+            CHECK_EQ(actual.hasTransparency, alpha);
+            CHECK_EQ(actual.contentPeakNits, expected.contentPeakNits);
+            CHECK_EQ(std::memcmp(actual.frame.Data(), expected.frame.Data(), expected.frame.SizeBytes()), 0);
+            if (alpha) {
+                auto input = FrameBuffer::Allocate(width, height, PixelFormat::Rgba16FloatPremultiplied);
+                REQUIRE(input.Valid());
+                for (std::uint32_t y = 0; y < height; ++y) {
+                    std::memcpy(input.Row(y), native.data() + y * stride + 1, input.Stride());
+                }
+                auto alias = view;
+                alias.data = input.Data();
+                alias.stride = input.Stride();
+                auto converted = PackToScRgb(alias, opt, std::move(input));
+                REQUIRE(converted.frame.Valid());
+                CHECK(converted.frame.Data() == alias.data);
+                CHECK_EQ(converted.contentPeakNits, expected.contentPeakNits);
+                CHECK_EQ(std::memcmp(converted.frame.Data(), expected.frame.Data(), expected.frame.SizeBytes()), 0);
+            }
+            auto wrong = FrameBuffer::Allocate(height, width, PixelFormat::Bgra8Premultiplied);
+            actual = PackToScRgb(view, opt, std::move(wrong), std::endian::big);
+            REQUIRE(actual.frame.Valid());
+            REQUIRE(actual.frame.SizeBytes() == expected.frame.SizeBytes());
+            CHECK_EQ(actual.frame.Width(), width);
+            CHECK_EQ(std::memcmp(actual.frame.Data(), expected.frame.Data(), expected.frame.SizeBytes()), 0);
+        }
+    }
+}
+
 TEST_CASE("PixelView validation and LinearRowReader") {
     PixelView v;
     CHECK(!v.Valid());

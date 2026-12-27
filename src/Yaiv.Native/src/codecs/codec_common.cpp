@@ -137,8 +137,9 @@ bool ApplyFormatPolicy(core::DecodedImage& image, const core::DecodeRequest& req
 }
 
 DecodeStatus PackInto(core::DecodedImage& image, const core::PixelView& view, const core::PackOptions& options,
-                      bool wantScRgb, bool hdr) {
-    core::PackResult packed = wantScRgb ? core::PackToScRgb(view, options) : core::PackToBgra8(view, options);
+                      bool wantScRgb, bool hdr, core::FrameBuffer destination, std::endian order) {
+    core::PackResult packed = wantScRgb ? core::PackToScRgb(view, options, std::move(destination), order)
+                                      : core::PackToBgra8(view, options);
     if (!packed.frame.Valid()) {
         return view.Valid() ? DecodeStatus::OutOfMemory : DecodeStatus::Corrupt;
     }

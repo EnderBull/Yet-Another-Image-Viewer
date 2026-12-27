@@ -642,7 +642,9 @@ public sealed partial class ImageViewer : UserControl
         }
         SetBaseImage(frame);
         UpdateSource();
-        RequestRender();
+        // Playback already runs on the composition tick. A deferred draw can
+        // be replaced by the next frame before it reaches the swap chain.
+        RenderNow();
     }
 
     /// <summary>Full-resolution raster (detail layer). Uploaded off the UI thread.</summary>
