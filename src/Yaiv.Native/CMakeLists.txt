@@ -401,6 +401,12 @@ if(MSVC AND TARGET Yaiv.Gpr AND TARGET Microsoft::DirectXTex AND TARGET libjpeg-
         src/svg/svg_decoder.cpp
         src/raw/gpr.cpp
     )
+    if(TARGET OpenEXR::OpenEXR AND TARGET openjp2)
+        target_sources(Yaiv.ExtendedThumbnail PRIVATE
+            src/codecs/exr_decoder.cpp src/codecs/jpeg2000_decoder.cpp src/codecs/radiance_decoder.cpp)
+        target_compile_definitions(Yaiv.ExtendedThumbnail PRIVATE YAIV_HAVE_OPENEXR=1 YAIV_HAVE_OPENJPEG=1)
+        target_link_libraries(Yaiv.ExtendedThumbnail PRIVATE OpenEXR::OpenEXR openjp2)
+    endif()
     yaiv_enable_svg_text(Yaiv.ExtendedThumbnail)
     add_dependencies(Yaiv.ExtendedThumbnail Yaiv.Gpr)
     target_include_directories(Yaiv.ExtendedThumbnail PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

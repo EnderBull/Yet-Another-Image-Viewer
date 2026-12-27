@@ -28,6 +28,10 @@ public:
     ThumbnailInput(IStream& stream, std::uint64_t size) : stream_(stream), size_(size) {}
 
     std::uint64_t Size() const noexcept override { return size_; }
+    bool ReadSparse(std::uint64_t offset, void* destination, std::size_t length) override {
+        return offset <= size_ && length <= size_ - offset &&
+               (!length || ReadStream(offset, destination, length));
+    }
     bool Read(std::uint64_t offset, void* destination, std::size_t length) override {
         if (offset > size_ || length > size_ - offset) {
             return false;

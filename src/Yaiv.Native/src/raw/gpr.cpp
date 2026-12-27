@@ -115,7 +115,14 @@ core::DecodeResult DecodeGpr(std::vector<std::uint8_t>& file, const core::Decode
     if (preview && request.maxWidth && request.maxHeight &&
         t.width % 8 == 0 && t.height % 8 == 0 &&
         std::max(request.maxWidth, request.maxHeight) <= std::max(t.width, t.height) / 8) divisor = 8;
-    const unsigned output = preview ? (t.width / divisor) * (t.height / divisor) * 3 : t.width * t.height * 2;
+#ifdef YAIV_SHELL_EXTENDED
+    if (divisor == 8 &&
+        std::max(request.maxWidth, request.maxHeight) <= std::max(t.width, t.height) / 16) divisor = 16;
+#endif
+    // VC-5 rounds odd wavelet dimensions up at each level (e.g. 3000 -> 188).
+    const auto previewWidth = (t.width + divisor - 1) / divisor;
+    const auto previewHeight = (t.height + divisor - 1) / divisor;
+    const unsigned output = preview ? previewWidth * previewHeight * 3 : t.width * t.height * 2;
     GUID id{};
     wchar_t guid[40]{};
     if (FAILED(CoCreateGuid(&id)) || !StringFromGUID2(id, guid, 40))
@@ -135,7 +142,7 @@ core::DecodeResult DecodeGpr(std::vector<std::uint8_t>& file, const core::Decode
     if (preview) {
         core::DecodedImage image;
         image.formatName = "GPR";
-        auto status = codecs::PackInto(image, {pixels, t.width / divisor * 3, t.width / divisor, t.height / divisor}, {}, false, false);
+        auto status = codecs::PackInto(image, {pixels, previewWidth * 3, previewWidth, previewHeight}, {}, false, false);
         if (status != DecodeStatus::Ok) return codecs::Fail(status, "GPR preview");
         // The SDK RGB preview already mirrors each row. Compose this with EXIF.
         constexpr int mirror[] = {2,2,1,4,3,8,7,6,5};

@@ -34,6 +34,10 @@ public:
     // Reads exactly `n` bytes at `offset`. False when the range is outside the
     // source or on I/O error (dst content is then unspecified).
     virtual bool Read(std::uint64_t offset, void* dst, std::size_t n) = 0;
+    // For widely separated rows, a buffered source can skip read-ahead.
+    virtual bool ReadSparse(std::uint64_t offset, void* dst, std::size_t n) {
+        return Read(offset, dst, n);
+    }
     // Optional direct read-only view (memory buffer or OS memory-mapped file).
     // Empty when the source must be accessed through Read().
     virtual std::span<const std::uint8_t> MappedData() const noexcept { return {}; }

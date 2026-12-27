@@ -22,7 +22,7 @@ using core::DecodeResult;
 using core::DecodeStatus;
 
 struct Input {
-    std::ifstream file;
+    std::istream& file;
     std::uint64_t size;
     core::CancellationToken cancel;
 };
@@ -196,10 +196,15 @@ DecodeResult Render(const opj_image_t& source, unsigned colors, int alphaIndex, 
 
 DecodeResult Jpeg2000Decoder::Decode(std::string_view path, const core::DecodeRequest& request) {
     const auto filesystemPath = core::PathFromUtf8(path);
-    std::ifstream file(filesystemPath, std::ios::binary | std::ios::ate);
+    std::ifstream file(filesystemPath, std::ios::binary);
     if (!file) {
         return Fail(DecodeStatus::NotFound, "JPEG 2000: cannot open file");
     }
+    return DecodeJpeg2000Stream(file, request);
+}
+
+DecodeResult DecodeJpeg2000Stream(std::istream& file, const core::DecodeRequest& request) {
+    file.seekg(0, std::ios::end);
     const auto end = static_cast<std::streamoff>(file.tellg());
     std::array<std::uint8_t, 12> magic{};
     if (end < static_cast<std::streamoff>(magic.size()) ||
@@ -211,7 +216,7 @@ DecodeResult Jpeg2000Decoder::Decode(std::string_view path, const core::DecodeRe
     if (!boxed && !(magic[0] == 255 && magic[1] == 79 && magic[2] == 255 && magic[3] == 81)) {
         return Fail(DecodeStatus::Unsupported, "not a JPEG 2000 image");
     }
-    Input input{std::move(file), static_cast<std::uint64_t>(end), request.cancel};
+    Input input{file, static_cast<std::uint64_t>(end), request.cancel};
     const auto error = [&](const char* message) {
         return request.cancel.IsCancelled() ? Fail(DecodeStatus::Cancelled, "cancelled") : Fail(DecodeStatus::Corrupt, message);
     };
@@ -253,6 +258,12 @@ DecodeResult Jpeg2000Decoder::Decode(std::string_view path, const core::DecodeRe
             return Fail(DecodeStatus::OutOfMemory, "JPEG 2000: image too large");
         }
         reduce = allowReduction ? Reduction(codec.get(), w, h, image->numcomps, request) : 0;
+#ifdef YAIV_SHELL_EXTENDED
+        // Bound the component buffers, including a full-resolution retry.
+        const auto scale = std::uint64_t{1} << reduce;
+        if (((w + scale - 1) / scale) * ((h + scale - 1) / scale) * image->numcomps > (32ull << 20))
+            return Fail(DecodeStatus::OutOfMemory, "JPEG 2000: thumbnail too large");
+#endif
         if ((reduce && !opj_set_decoded_resolution_factor(codec.get(), reduce)) ||
             !opj_decode(codec.get(), stream.get(), image.get()) || !opj_end_decompress(codec.get(), stream.get())) {
             if (reduce && !request.cancel.IsCancelled()) {

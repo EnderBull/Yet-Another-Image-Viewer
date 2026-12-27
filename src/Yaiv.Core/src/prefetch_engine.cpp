@@ -22,6 +22,11 @@ constexpr double kBurstFrameMs = 1000.0 / 30.0;
 constexpr int kBurstLowFrames = 10;
 constexpr int kBurstComfortableFrames = 18;
 
+bool IsJpegPath(std::string_view path) {
+    const auto ext = ExtractExtension(path);
+    return ext == "jpg" || ext == "jpeg" || ext == "jpe" || ext == "jfif" || ext == "jif" || ext == "jfi";
+}
+
 void SetCancel(std::int32_t& flag) noexcept {
     std::atomic_ref<std::int32_t>(flag).store(1, std::memory_order_relaxed);
 }
@@ -206,7 +211,16 @@ bool PrefetchEngine::SetCurrent(std::int64_t index) {
             return false;
         }
         if (!burst_ && current_ >= 0 && index != current_) {
-            direction_ = index > current_ ? +1 : -1;
+            const int step = index > current_ ? +1 : -1;
+            const auto now = std::chrono::steady_clock::now();
+            if (index - current_ != step) {
+                adjacentTaps_ = 0;
+            } else {
+                adjacentTaps_ = step == direction_ && now - lastTap_ < std::chrono::milliseconds(90)
+                    ? std::min(3u, adjacentTaps_ + 1) : 1u;
+                lastTap_ = now;
+            }
+            direction_ = step;
         }
         current_ = index;
         suspended_ = false;
@@ -223,6 +237,7 @@ void PrefetchEngine::SetBurst(bool enabled, int direction) {
         if (direction != 0) {
             direction_ = direction < 0 ? -1 : +1;
         }
+        adjacentTaps_ = 0;
         if (enabled) {
             burst_ = true;
             burstGrace_ = false;
@@ -539,8 +554,8 @@ std::shared_ptr<PrefetchEngine::Job> PrefetchEngine::PickJobLocked() {
     if (it == requests_.end() && key->index != current_) {
         // A group of image jobs can already use the machine in parallel.
         // Avoid multiplying that again inside pixel conversion and codecs.
-        job->decodeThreads = burst_ ? 1u : 2u;
-    } else if (burst_) {
+        job->decodeThreads = (burst_ || RapidJpegLocked()) ? 1u : 2u;
+    } else if (burst_ || (key->tier == QualityTier::Preview && RapidJpegLocked())) {
         job->decodeThreads = 1u;
     }
     inflight_.push_back(job);
@@ -593,7 +608,8 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
     if (auto k = consider(0)) {
         return k;
     }
-    if (!burst_ && NeedsDecodeLocked(KeyLocked(current_, QualityTier::Preview))) {
+    const bool rapid = RapidJpegLocked();
+    if (!burst_ && !rapid && NeedsDecodeLocked(KeyLocked(current_, QualityTier::Preview))) {
         // Give the currently requested image full disk/CPU bandwidth until its
         // preview finishes instead of racing 11 heavy neighbours against it.
         return std::nullopt;
@@ -617,6 +633,19 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
             }
         }
         return std::nullopt;
+    }
+    if (rapid) {
+        // Never switch into playback or borrow its larger cache budget. Keep
+        // a short runway only until the next tap, without racing heavy RAWs.
+        for (int offset = 1; offset <= std::min(8, config_.normalAhead); ++offset) {
+            const auto index = current_ + offset * direction_;
+            if (!IndexValidLocked(index) || !IsJpegPath(paths_[static_cast<std::size_t>(index)])) break;
+            if (auto k = consider(offset)) return k;
+        }
+        // Only consecutive JPEG previews get extra slots, never mixed neighbours.
+        if (inflight_.size() >= 2 || NeedsDecodeLocked(KeyLocked(current_, QualityTier::Preview))) {
+            return std::nullopt;
+        }
     }
     // Normal browsing: two ahead, one behind, two ahead, one behind, ...
     std::int64_t ahead = 1;
@@ -671,9 +700,15 @@ std::optional<FrameKey> PrefetchEngine::AstroDetailLocked(std::uint64_t budget, 
     return std::nullopt;
 }
 
+bool PrefetchEngine::RapidJpegLocked() const {
+    return !burst_ && !astroGrid_ && adjacentTaps_ >= 3 && IndexValidLocked(current_) &&
+           std::chrono::steady_clock::now() - lastTap_ < std::chrono::milliseconds(110) &&
+           IsJpegPath(paths_[static_cast<std::size_t>(current_)]);
+}
+
 bool PrefetchEngine::CanPrefetchLocked() const {
     const int workers = config_.workerThreads;
-    int limit = std::min(2, std::max(1, workers - 1));
+    int limit = std::min(RapidJpegLocked() ? 6 : 2, std::max(1, workers - 1));
     if (burst_) {
         int ready = 0;
         const int target = config_.burstMaxLookahead;
@@ -763,6 +798,7 @@ void PrefetchEngine::CancelIrrelevantLocked() {
 }
 
 void PrefetchEngine::CancelAllLocked() {
+    adjacentTaps_ = 0;
     for (const std::shared_ptr<Job>& job : inflight_) {
         SetCancel(job->cancel);
     }

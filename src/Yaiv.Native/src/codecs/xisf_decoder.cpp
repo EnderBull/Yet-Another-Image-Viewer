@@ -219,7 +219,8 @@ DecodeStatus ConvertSamples(const std::uint8_t* data, bool shuffled, bool bigEnd
 }
 
 DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi::xml_node node,
-                         const core::DecodeRequest& request, bool shellThumbnail) {
+                         const core::DecodeRequest& request, bool shellThumbnail,
+                         bool embeddedPreview = false) {
     const auto fileSize = file.Size();
     std::string_view geometry = node.attribute("geometry").as_string();
     const auto w = Unsigned(Next(geometry, ':'));
@@ -234,7 +235,10 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
     if (w > kMaxPixels / h) {
         return Fail(DecodeStatus::OutOfMemory, "XISF: image too large");
     }
-    const std::string_view format = node.attribute("sampleFormat").as_string();
+    const std::string_view format = node.attribute("sampleFormat").as_string(embeddedPreview ? "UInt8" : "");
+    if (embeddedPreview && (format != "UInt8" || w * h > (4u << 20) || node.child("ColorFilterArray"))) {
+        return Fail(DecodeStatus::Unsupported, "XISF: unsupported thumbnail");
+    }
     const std::size_t sampleSize = format == "UInt8" ? 1 : format == "UInt16" ? 2 :
         (format == "UInt32" || format == "Float32") ? 4 : format == "Float64" ? 8 : 0;
     if (!sampleSize) {
@@ -291,7 +295,26 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
          (Unsigned(Next(compression, ':')) != uncompressed || (shuffled && Unsigned(compression) != sampleSize)))) {
         return Fail(DecodeStatus::Corrupt, "XISF: pixel block size does not match image geometry");
     }
-    const bool streamPlanar = attached && codec == Compression::None && order == "little" && storage == "Planar";
+    if (embeddedPreview && length > (16u << 20)) {
+        return Fail(DecodeStatus::Unsupported, "XISF: oversized thumbnail");
+    }
+    if (shellThumbnail && !embeddedPreview) {
+        // Use a display-ready thumbnail only if it covers the requested box.
+        // Reuse the bounded image-block reader, with no nesting or second STF.
+        if (const auto thumb = node.child("Thumbnail")) {
+            std::string_view shape = thumb.attribute("geometry").as_string();
+            const auto tw = Unsigned(Next(shape, ':'));
+            const auto th = Unsigned(Next(shape, ':'));
+            const auto [minW, minH] = core::FitWithin(static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
+                                                    request.maxWidth, request.maxHeight);
+            if (tw >= minW && th >= minH && tw <= w && th <= h && Unsigned(shape) == channels &&
+                std::max(tw * h, th * w) - std::min(tw * h, th * w) <= std::max(w, h)) {
+                auto preview = DecodeImage(file, headerEnd, thumb, request, true, true);
+                if (preview.status == DecodeStatus::Ok || preview.status == DecodeStatus::Cancelled) return preview;
+            }
+        }
+    }
+    const bool streamPlanar = !embeddedPreview && attached && codec == Compression::None && order == "little" && storage == "Planar";
     std::unique_ptr<std::uint8_t[]> pixels;
     if (!streamPlanar) {
         pixels = std::make_unique_for_overwrite<std::uint8_t[]>(uncompressed);
@@ -346,6 +369,29 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
             return Fail(DecodeStatus::Corrupt, "XISF: incomplete compression subblocks");
         }
     }
+    if (embeddedPreview) {
+        core::DecodedImage preview;
+        const auto width = static_cast<std::uint32_t>(w);
+        const auto height = static_cast<std::uint32_t>(h);
+        preview.frame = core::FrameBuffer::Allocate(width, height, core::PixelFormat::Bgra8Premultiplied);
+        if (!preview.frame.Valid()) return Fail(DecodeStatus::OutOfMemory, "XISF: thumbnail allocation failed");
+        const auto planar = storage == "Planar";
+        const auto stride = channels == 1 ? 0 : (planar ? w * h : 1);
+        for (std::uint32_t y = 0; y < height; ++y) {
+            if (request.cancel.IsCancelled()) return Fail(DecodeStatus::Cancelled, "cancelled");
+            auto* dst = reinterpret_cast<std::uint8_t*>(preview.frame.Row(y));
+            for (std::uint32_t x = 0; x < width; ++x, dst += 4) {
+                const auto pos = (y * w + x) * (planar ? 1 : channels);
+                dst[0] = pixels[pos + 2 * stride];
+                dst[1] = pixels[pos + stride];
+                dst[2] = pixels[pos];
+                dst[3] = 255;
+            }
+        }
+        preview.formatName = "XISF";
+        const auto status = FinishFrame(preview, 1, width, height, request);
+        return {status, std::move(preview), {}};
+    }
     core::FitsPlanes planes{static_cast<std::uint32_t>(w), static_cast<std::uint32_t>(h),
                            static_cast<std::uint32_t>(channels), {}};
     core::FitsRenderOptions options;
@@ -369,7 +415,7 @@ DecodeResult DecodeImage(core::IByteSource& file, std::uint64_t headerEnd, pugi:
                 auto row = std::make_unique_for_overwrite<T[]>(planes.width);
                 const auto rowBytes = static_cast<std::size_t>(planes.width) * sizeof(T);
                 return ReadThumbnailGrid(planes, step, options.cancel, [&](std::size_t i) {
-                    return file.Read(offset + i * sizeof(T), row.get(), rowBytes);
+                    return file.ReadSparse(offset + i * sizeof(T), row.get(), rowBytes);
                 }, [&](std::size_t, std::uint32_t x) { return ScaleSample(row[x]); });
             }
             return ReadPlanarAttachment<T>(file, offset, planes, factor, options);

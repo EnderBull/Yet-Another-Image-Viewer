@@ -80,7 +80,7 @@ def check_registry(dll):
     for key, suffix in providers:
         assert "." + classes[suffix.lower()] in keys[key]
         optimized.update(keys[key])
-    assert optimized == set(".nrw .gpr .sr2 .x3f .dcr .kdc .tga .targa .dds .pcx .qoi .pbm .pgm .ppm .pnm .svgz .ai .pdf .eps .emf .wmf".split())
+    assert optimized == set(".nrw .gpr .sr2 .x3f .dcr .kdc .tga .targa .dds .pcx .qoi .pbm .pgm .ppm .pnm .svgz .ai .pdf .eps .emf .wmf .exr .jp2 .j2k .j2c .jpc .hdr".split())
     print(len(formats), "suffixes,", len(suffixes), "associations,", len(groups), "ProgIDs,", len(providers), "new Shell classes")
 
 

@@ -24,7 +24,7 @@
 #define PhotoshopClsid(int Index) "F0B8E0D3-7202-4D80-9AFF-00A9C4C3EB" + Copy(PhotoshopTypes[Index], Pos("|", PhotoshopTypes[Index]) + 1, 2)
 #define PhotoshopIndex
 
-#dim ExtendedTypes[20] { "NRWRAW|01", "GPRRAW|02", "SR2RAW|03", "X3FRAW|04", "DCRRAW|05", "KDCRAW|06", "TGA|07", "DDS|08", "PCX|09", "QOI|0A", "PBM|0B", "PGM|0C", "PPM|0D", "PNM|0E", "SVGZ|0F", "AI|10", "PDF|11", "EPS|12", "EMF|13", "WMF|14" }
+#dim ExtendedTypes[23] { "NRWRAW|01", "GPRRAW|02", "SR2RAW|03", "X3FRAW|04", "DCRRAW|05", "KDCRAW|06", "TGA|07", "DDS|08", "PCX|09", "QOI|0A", "PBM|0B", "PGM|0C", "PPM|0D", "PNM|0E", "SVGZ|0F", "AI|10", "PDF|11", "EPS|12", "EMF|13", "WMF|14", "OpenEXR|15", "JPEG2000|16", "RadianceHDR|17" }
 #define ExtendedProgId(int Index) "Yaiv.Image." + Copy(ExtendedTypes[Index], 1, Pos("|", ExtendedTypes[Index]) - 1)
 #define ExtendedClsid(int Index) "62CD719D-78E5-4FEB-B329-AAE0BC0BE1" + Copy(ExtendedTypes[Index], Pos("|", ExtendedTypes[Index]) + 1, 2)
 #define ExtendedIndex

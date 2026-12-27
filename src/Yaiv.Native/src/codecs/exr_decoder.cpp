@@ -29,7 +29,7 @@ using IMATH_NAMESPACE::Box2i;
 
 class ExrStream final : public exr::IStream {
 public:
-    ExrStream(std::ifstream&& file, std::streamoff length) : IStream("OpenEXR"), file_(std::move(file)), length_(length) {}
+    ExrStream(std::istream& file, std::streamoff length) : IStream("OpenEXR"), file_(file), length_(length) {}
 
     bool read(char* data, int n) override {
         if (!file_.read(data, n)) {
@@ -52,7 +52,7 @@ public:
     void clear() override { file_.clear(); }
 
 private:
-    std::ifstream file_;
+    std::istream& file_;
     std::streamoff length_;
 };
 
@@ -105,6 +105,10 @@ public:
         if (!Dimensions(band, width, height)) {
             throw std::runtime_error("invalid EXR band size");
         }
+#ifdef YAIV_SHELL_EXTENDED
+        if (static_cast<std::uint64_t>(width) * height > (4u << 20))
+            throw std::runtime_error("EXR thumbnail band too large");
+#endif
         width_ = width;
         rows_.resize(static_cast<std::size_t>(width) * height * 4);
         exr::FrameBuffer frame;
@@ -233,10 +237,15 @@ DecodeResult DecodePart(exr::MultiPartInputFile& file, int index, const Channels
 }  // namespace
 
 DecodeResult ExrDecoder::Decode(std::string_view path, const core::DecodeRequest& request) {
-    std::ifstream file(core::PathFromUtf8(path), std::ios::binary | std::ios::ate);
+    std::ifstream file(core::PathFromUtf8(path), std::ios::binary);
     if (!file) {
         return Fail(DecodeStatus::NotFound, "OpenEXR: cannot open file");
     }
+    return DecodeExrStream(file, request);
+}
+
+DecodeResult DecodeExrStream(std::istream& file, const core::DecodeRequest& request) {
+    file.seekg(0, std::ios::end);
     const auto length = static_cast<std::streamoff>(file.tellg());
     std::array<unsigned char, 4> magic{};
     if (length < 8 || !file.seekg(0).read(reinterpret_cast<char*>(magic.data()), magic.size()) ||
@@ -245,7 +254,7 @@ DecodeResult ExrDecoder::Decode(std::string_view path, const core::DecodeRequest
     }
     file.seekg(0);
     try {
-        ExrStream stream(std::move(file), length);
+        ExrStream stream(file, length);
         const auto threads = core::ScopedDecodeThreadLimit::Cap(2);
         exr::MultiPartInputFile input(stream, static_cast<int>(threads > 1 ? threads : 0), false);
         Channels selected;

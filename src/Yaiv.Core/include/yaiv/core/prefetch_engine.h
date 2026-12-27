@@ -160,6 +160,7 @@ private:
     bool IsAstroLocked(std::int64_t index) const;
     std::optional<FrameKey> AstroDetailLocked(std::uint64_t budget, std::uint64_t used) const;
     bool CanPrefetchLocked() const;
+    bool RapidJpegLocked() const;
     bool RequestViableLocked(const FrameKey& key) const;
     bool NeedsDecodeLocked(const FrameKey& key) const;
     bool InflightLocked(const FrameKey& key) const;
@@ -191,6 +192,8 @@ private:
     std::uint64_t generation_ = 1;
     std::int64_t current_ = -1;
     int direction_ = +1;
+    unsigned adjacentTaps_ = 0;
+    std::chrono::steady_clock::time_point lastTap_{};
     bool burst_ = false;
     double burstDecodeMs_ = 0.0;  // recent preview decode latency while playing
     bool burstGrace_ = false;

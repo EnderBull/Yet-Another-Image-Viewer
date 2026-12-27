@@ -9,7 +9,8 @@ int DecodeVc5(void* input, size_t length, void* output, size_t size, int rggb, i
     params.mem_alloc = malloc;
     params.mem_free = free;
     params.pixel_format = rggb ? VC5_DECODER_PIXEL_FORMAT_RGGB_14 : VC5_DECODER_PIXEL_FORMAT_GBRG_12;
-    params.rgb_resolution = divisor == 8 ? GPR_RGB_RESOLUTION_EIGHTH :
+    params.rgb_resolution = divisor == 16 ? GPR_RGB_RESOLUTION_SIXTEENTH :
+                            divisor == 8 ? GPR_RGB_RESOLUTION_EIGHTH :
                             preview ? GPR_RGB_RESOLUTION_QUARTER : GPR_RGB_RESOLUTION_NONE;
     gpr_buffer encoded = {input, length};
     gpr_buffer raw = {0};

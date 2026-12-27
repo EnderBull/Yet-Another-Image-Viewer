@@ -339,6 +339,21 @@ TEST_CASE("prefetch engine: reuse the first preview and reserve capacity for a f
     CHECK(h.engine->TryGet(20, QualityTier::Full).state == LookupState::Ready);
 }
 
+TEST_CASE("prefetch engine: rapid JPEG taps overlap adjacent previews without crossing into RAW") {
+    Harness h(32, 1000, 8);
+    auto paths = MakePaths(16);
+    for (int i = 0; i <= 6; ++i) paths[i].replace(paths[i].size() - 3, 3, "JpG");
+    h.decoder.block = true;
+    h.engine->SetList(paths, 0);
+    for (int i = 1; i <= 3; ++i) REQUIRE(h.engine->SetCurrent(i));
+    const bool overlapped = Eventually([&] { return h.decoder.CallsFor(6) > 0; });
+    CHECK(h.decoder.CallsFor(7) == 0);
+    h.decoder.block = false;
+    CHECK(overlapped);
+    REQUIRE(h.engine->SetCurrent(2));
+    CHECK(Eventually([&] { return h.engine->TryGet(2, QualityTier::Preview).state == LookupState::Ready; }));
+}
+
 TEST_CASE("prefetch engine: burst reads ahead in order inside the burst budget, playback never skips") {
     // normal = 8 frames, system = 400 frames -> Auto burst = 200 frames.
     Harness h(8, 400, 6);

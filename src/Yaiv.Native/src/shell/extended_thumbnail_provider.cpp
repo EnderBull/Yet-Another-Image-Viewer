@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "shell/stream_thumbnail_provider.h"
 
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <memory>
+#include <istream>
+#include "codecs/codec_common.h"
+#include "codecs/phase11_decoders.h"
 #include "codecs/extended_decoder.h"
 #include "codecs/gzip_reader.h"
 #include "raw/gpr.h"
@@ -16,6 +20,62 @@ namespace {
 using core::DecodeStatus;
 constexpr auto kBufferLimit = 128ull << 20;
 constexpr auto kSvgLimit = 16ull << 20;
+
+#if defined(YAIV_HAVE_OPENEXR) && defined(YAIV_HAVE_OPENJPEG)
+// Provide the same seekable interface as the viewer's file decoders. Read
+// directly from the Shell stream, even when no local path is available.
+class PreviewBuffer final : public std::streambuf {
+public:
+    explicit PreviewBuffer(core::IByteSource& source) : source_(source) {
+        setg(buffer_.data(), buffer_.data(), buffer_.data());
+    }
+
+private:
+    int_type underflow() override {
+        if (gptr() != egptr()) return traits_type::to_int_type(*gptr());
+        auto count = static_cast<std::size_t>(std::min<std::uint64_t>(buffer_.size(), source_.Size() - end_));
+        if (!count || !source_.Read(end_, buffer_.data(), count)) return traits_type::eof();
+        end_ += count;
+        setg(buffer_.data(), buffer_.data(), buffer_.data() + count);
+        return traits_type::to_int_type(*gptr());
+    }
+
+    pos_type seekoff(off_type delta, std::ios_base::seekdir from, std::ios_base::openmode) override {
+        const auto size = static_cast<off_type>(source_.Size());
+        const auto base = from == std::ios_base::cur ? end_ - (egptr() - gptr()) :
+                          from == std::ios_base::end ? size : 0;
+        if (delta < -base || delta > size - base) return pos_type(-1);
+        const auto pos = base + delta;
+        if (pos >= end_ - (egptr() - eback()) && pos <= end_) {
+            setg(eback(), egptr() - (end_ - pos), egptr());
+        } else {
+            end_ = pos;
+            setg(buffer_.data(), buffer_.data(), buffer_.data());
+        }
+        return pos_type(pos);
+    }
+
+    pos_type seekpos(pos_type pos, std::ios_base::openmode mode) override {
+        return seekoff(static_cast<off_type>(pos), std::ios_base::beg, mode);
+    }
+
+    core::IByteSource& source_;
+    off_type end_ = 0;
+    std::array<char, 64 * 1024> buffer_;
+};
+
+core::DecodeResult DecodeScene(core::IByteSource& source, const core::DecodeRequest& request, std::string_view ext) {
+    core::ScopedDecodeThreadLimit limit(1);
+    PreviewBuffer buffer(source);
+    std::istream stream(&buffer);
+    auto result = ext == "hdr" ? codecs::DecodeRadianceStream(stream, request) :
+                  ext == "exr" ? codecs::DecodeExrStream(stream, request) :
+                                 codecs::DecodeJpeg2000Stream(stream, request);
+    if (result.status == DecodeStatus::Ok && !codecs::ApplyFormatPolicy(result.image, request))
+        return codecs::Fail(DecodeStatus::OutOfMemory, "thumbnail conversion failed");
+    return result;
+}
+#endif
 
 bool PreferWindowsDds(core::IByteSource& input, unsigned edge) {
     // Windows handles ordinary DXT5 quickly. Never route a cube or volume
@@ -91,6 +151,11 @@ constexpr ThumbnailFormat kFormats[] = {
     {ClassId(0x12), Decode, kBufferLimit, false, true, "eps"},
     {ClassId(0x13), Decode, kBufferLimit, false, true, "emf"},
     {ClassId(0x14), Decode, kBufferLimit, false, true, "wmf"},
+#endif
+#if defined(YAIV_HAVE_OPENEXR) && defined(YAIV_HAVE_OPENJPEG)
+    {ClassId(0x15), DecodeScene, 1ull << 30, false, true, "exr"},
+    {ClassId(0x16), DecodeScene, 1ull << 30, false, true, "jp2"},
+    {ClassId(0x17), DecodeScene, 1ull << 30, false, false, "hdr"},
 #endif
 };
 }  // namespace

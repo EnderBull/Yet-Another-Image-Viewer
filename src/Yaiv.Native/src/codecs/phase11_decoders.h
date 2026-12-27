@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <iosfwd>
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::core { class IByteSource; }
 
 namespace yaiv::native::codecs {
+
+core::DecodeResult DecodeRadianceStream(std::istream& file, const core::DecodeRequest& request);
 
 class RadianceDecoder final : public core::IImageDecoder {
 public:
@@ -15,6 +18,8 @@ public:
     core::DecodeResult Decode(std::string_view path, const core::DecodeRequest& request) override;
 };
 
+core::DecodeResult DecodeExrStream(std::istream& file, const core::DecodeRequest& request);
+
 class ExrDecoder final : public core::IImageDecoder {
 public:
     std::string_view Name() const noexcept override { return "OpenEXR"; }
@@ -22,6 +27,8 @@ public:
     int Priority() const noexcept override { return 20; }
     core::DecodeResult Decode(std::string_view path, const core::DecodeRequest& request) override;
 };
+
+core::DecodeResult DecodeJpeg2000Stream(std::istream& file, const core::DecodeRequest& request);
 
 class Jpeg2000Decoder final : public core::IImageDecoder {
 public:

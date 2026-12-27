@@ -127,6 +127,10 @@ DecodeResult RadianceDecoder::Decode(std::string_view path, const core::DecodeRe
     if (!file) {
         return Fail(DecodeStatus::NotFound, "Radiance HDR: cannot open file");
     }
+    return DecodeRadianceStream(file, request);
+}
+
+DecodeResult DecodeRadianceStream(std::istream& file, const core::DecodeRequest& request) {
     std::string line;
     if (!ReadLine(file, line) || (line != "#?RADIANCE" && line != "#?RGBE")) {
         return Fail(DecodeStatus::Unsupported, "not a Radiance picture");
@@ -185,6 +189,10 @@ DecodeResult RadianceDecoder::Decode(std::string_view path, const core::DecodeRe
         major[1] == minor[1] || !lines || !length || static_cast<std::uint64_t>(lines) * length > (1u << 27)) {
         return Fail(DecodeStatus::Corrupt, "Radiance HDR: unsupported resolution");
     }
+#ifdef YAIV_SHELL_EXTENDED
+    if (length > (1u << 20) || lines > (1u << 20))
+        return Fail(DecodeStatus::OutOfMemory, "Radiance HDR: thumbnail too large");
+#endif
     const bool vertical = major[1] == 'Y';
     const auto w = vertical ? length : lines;
     const auto h = vertical ? lines : length;

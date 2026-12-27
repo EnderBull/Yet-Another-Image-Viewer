@@ -135,7 +135,15 @@ private:
 
 inline std::uint32_t SceneBinStep(std::uint32_t width, std::uint32_t height, const core::DecodeRequest& request) {
     const auto [w, h] = core::FitWithin(width, height, request.maxWidth, request.maxHeight);
-    return std::max(1u, std::min(width / w, height / h));
+    auto step = std::max(1u, std::min(width / w, height / h));
+#ifdef YAIV_SHELL_EXTENDED
+    // A very thin panorama may round one target axis to 1. Avoid keeping
+    // hundreds of millions of floating-point bins for a small Shell icon.
+    while (std::uint64_t{(width - 1) / step + 1} * ((height - 1) / step + 1) > (4u << 20)) {
+        ++step;
+    }
+#endif
+    return step;
 }
 
 }  // namespace yaiv::native::codecs
