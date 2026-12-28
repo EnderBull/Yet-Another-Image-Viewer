@@ -101,13 +101,19 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.6.0-x64.exe`。也可以下载同名 ZIP，解压后运行其中的安装程序。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.6.1-x64.exe`。也可以下载同名 ZIP，解压后运行其中的安装程序。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包包含 Windows App SDK 和**微软官方签名的 `.NET 10` x64 运行时**。安装程序会检查运行时的关键文件，已满足要求时跳过安装。
 - 安装时可选择单用户或所有用户，并注册图片文件关联候选。已有 .NET 10 x64 运行时的电脑可以免管理员进行单用户安装；首次安装运行时需要管理员授权。
 
 可在「设置 → 关于」手动检查更新、查看最近成功检查时间、忽略某一版的自动提醒或关闭自动检查。启动约 15 秒后在后台查询 GitHub 最新正式版，成功后 24 小时内复用结果，断网后自动重试。发现新版后，可在应用内查看说明并下载，支持取消和重试。盯帧会核对文件大小、SHA-256 和更新签名，验证通过后由你确认是否启动安装向导。
+
+### [1.6.1 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.6.1)
+
+- 优化 4K HDR APNG 和 AVIF 动图播放，减少开播、循环衔接以及多个窗口同时播放时的卡顿。保持原始画质和播放顺序。
+- 让解码、颜色转换和显卡上传并行工作。对符合条件的 AVIF 短动图，保留原始亮度和色度数据，减少完整画面的重复缓存。
+- 根据可用内存自动调整动图缓存。内存充足时可临时多备几帧，暂停播放或内存紧张时释放扩展缓存。
 
 ### [1.6.0 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.6.0)
 
