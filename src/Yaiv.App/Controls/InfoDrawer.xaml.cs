@@ -303,6 +303,9 @@ public sealed partial class InfoDrawer : UserControl
         }
     }
 
+    internal void LimitWidth(double available) => PanelRoot.Width = Math.Min(320, available);
+    internal void FinishClosing() => _morph?.FinishClosing();
+
     internal void SetCloseTip(string text) => ToolTipService.SetToolTip(CloseButton, text);
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);

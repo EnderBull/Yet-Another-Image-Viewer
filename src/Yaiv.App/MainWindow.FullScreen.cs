@@ -3,6 +3,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Yaiv.App.Imaging;
 using Yaiv.App.Settings;
 
@@ -10,7 +11,7 @@ namespace Yaiv.App;
 
 public sealed partial class MainWindow
 {
-    private DispatcherQueueTimer? _edgeTimer;
+    private DispatcherQueueTimer? _edgeTimer, _barHideTimer;
     private bool _photoInfoQueued;
 
     private void RefreshTreePictures()
@@ -27,24 +28,78 @@ public sealed partial class MainWindow
             path => _book?.Label(path) ?? System.IO.Path.GetFileName(path));
     }
 
+    private const double CaptionMinimum = 138, TreeWidth = 260, InfoWidth = 320;
+    private bool _lastDrawerRight, _updatingBounds, _stackedDrawer;
+    private bool DualDrawerRoom => RootGrid.ActualWidth >= TreeWidth + InfoWidth + CaptionMinimum;
     private double BarWidth => RootGrid.ActualWidth - AppTitleBar.Margin.Left - AppTitleBar.Margin.Right;
-    private bool OverDrawer(double x) => x < AppTitleBar.Margin.Left || x >= RootGrid.ActualWidth - AppTitleBar.Margin.Right;
+    private double CanvasWidth => RootGrid.ActualWidth - StatusBar.Margin.Left - StatusBar.Margin.Right;
+    private bool OverDrawer(double x) => x < StatusBar.Margin.Left || x >= RootGrid.ActualWidth - StatusBar.Margin.Right;
+    private bool CanShowStatus => CanvasWidth >= CaptionMinimum && RootGrid.ActualHeight >= 90;
+    private bool CanShowDock => _displayMode == 0 || (CanvasWidth >= 200 && RootGrid.ActualHeight >= 260);
+    private double DockZone => _displayMode == 0 ? FilmstripSenseHeight + FilmstripHost.Margin.Bottom :
+        Math.Min(FilmstripSenseHeight + FilmstripHost.Margin.Bottom, RootGrid.ActualHeight * 0.48);
+    private bool HasViewerPopup => RootGrid.XamlRoot is { } root &&
+        VisualTreeHelper.GetOpenPopupsForXamlRoot(root).Any(p => p.IsLightDismissEnabled);
 
-    // Reserve the whole drawer until its closing animation has actually finished.
+    private void PrepareDrawer(bool right)
+    {
+        _lastDrawerRight = right;
+        if (_displayMode == 0 || DualDrawerRoom) return;
+        if (right)
+        {
+            SetTreeOpen(false);
+            _tree?.FinishClosing();
+        }
+        else
+        {
+            SetInfoOpen(false);
+            _info?.FinishClosing();
+        }
+    }
+
     private void UpdateOverlayBounds()
     {
-        if (_closing) return;
-        double left = _displayMode != 0 && (_treeOpen || _tree?.IsVisuallyActive == true)
-            ? Math.Max(260, TreeHost.ActualWidth) : 0;
-        double right = _displayMode != 0 && (_infoOpen || _info?.IsVisuallyActive == true)
-            ? Math.Max(320, InfoHost.ActualWidth) : 0;
-        var margin = new Thickness(left, 0, right, 0);
-        if (!AppTitleBar.Margin.Equals(margin))
-            AppTitleBar.Margin = StatusBar.Margin = margin;
-        UpdateFrameTitle();
-        if (_displayMode != 0 && BarWidth < FrameButtons.ActualWidth)
-            AppTitleBar.Visibility = Visibility.Collapsed;
-        RefreshPhotoInfo();
+        if (_closing || _updatingBounds) return;
+        _updatingBounds = true;
+        try
+        {
+            double width = RootGrid.ActualWidth;
+            bool floating = _displayMode != 0;
+            if (floating && width > 0 && !DualDrawerRoom &&
+                _tree?.IsVisuallyActive == true && _info?.IsVisuallyActive == true)
+                PrepareDrawer(_infoOpen && (!_treeOpen || _lastDrawerRight));
+
+            // Keep the closing drawer's space until its last visible frame.
+            double available = floating && width > 0 ? width : double.PositiveInfinity;
+            _tree?.LimitWidth(available);
+            _info?.LimitWidth(available);
+            double left = _tree?.IsVisuallyActive == true ? Math.Min(available, TreeWidth) : 0;
+            double right = _info?.IsVisuallyActive == true ? Math.Min(available, InfoWidth) : 0;
+            var margin = floating ? new Thickness(left, 0, right, 0) : new Thickness(0);
+            if (!StatusBar.Margin.Equals(margin)) StatusBar.Margin = margin;
+            // Very narrow pictures need a separate caption row above the drawer.
+            _stackedDrawer = floating && left + right > 0 && CanvasWidth < CaptionMinimum;
+            var inset = _stackedDrawer ? new Thickness(0, AppTitleBar.Height, 0, 0) : new Thickness(0);
+            if (!TreeHost.Margin.Equals(inset)) TreeHost.Margin = InfoHost.Margin = inset;
+            if (_stackedDrawer) margin = new Thickness(0);
+            if (!AppTitleBar.Margin.Equals(margin)) AppTitleBar.Margin = margin;
+            if (floating && !CanShowStatus) StatusBar.Visibility = Visibility.Collapsed;
+            UpdateFrameTitle();
+            UpdateFilmstripMargins();
+            RefreshPhotoInfo();
+        }
+        finally { _updatingBounds = false; }
+    }
+
+    private void HideFloatingBars()
+    {
+        _edgeTimer?.Stop();
+        if (_displayMode == 0 || _closing) return;
+        _barHideTimer?.Stop();
+        AppTitleBar.Visibility = StatusBar.Visibility = Visibility.Collapsed;
+        _pointerInFilmstripZone = false;
+        HideFilmstrip();
+        UpdateGlassSuppression();
     }
 
     private bool CanOpenFromEdge => !_closing && _displayMode == 2 && _viewerMode && !_editing &&
@@ -62,25 +117,48 @@ public sealed partial class MainWindow
         bool idleMouse = e.Pointer.PointerDeviceType == PointerDeviceType.Mouse && !buttons.IsLeftButtonPressed &&
             !buttons.IsRightButtonPressed && !buttons.IsMiddleButtonPressed && !buttons.IsXButton1Pressed &&
             !buttons.IsXButton2Pressed;
+        if (idleMouse) _barPressed = false; // release outside an uncaptured button
         UpdateOverlayAt(point.Position, idleMouse);
     }
 
     private void UpdateOverlayAt(Windows.Foundation.Point p, bool idleMouse)
     {
-        if (_treeOpen && p.X >= AppTitleBar.Margin.Left) _tree?.PointerLeftPanel();
-        bool free = !OverDrawer(p.X);
-        var title = free && p.Y <= 36 && BarWidth >= (_displayMode == 1 ? 138 : 92)
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (AppTitleBar.Visibility != title)
+        if (!idleMouse || _barPressed || _menuOpen)
         {
-            AppTitleBar.Visibility = title;
-            RefreshPhotoInfo();
+            _barHideTimer?.Stop();
+            _edgeTimer?.Stop();
+            return;
         }
-        StatusBar.Visibility = free && p.Y >= RootGrid.ActualHeight - 43
-            ? Visibility.Visible : Visibility.Collapsed;
-        if (_displayMode == 2 && _viewerMode && !_editing) UpdateFilmstripProximity(p);
+        if (_treeOpen && p.X >= StatusBar.Margin.Left) _tree?.PointerLeftPanel();
+        bool free = !OverDrawer(p.X);
+        bool top = (free || _stackedDrawer) && p.Y <= (_stackedDrawer ? AppTitleBar.Height - 1 : 36);
+        bool bottom = free && CanShowStatus && p.Y >= RootGrid.ActualHeight - 43;
+        var title = top ? Visibility.Visible : Visibility.Collapsed;
+        var status = bottom ? Visibility.Visible : Visibility.Collapsed;
+        if (top || bottom) _barHideTimer?.Stop();
+        if (!top && !bottom && (AppTitleBar.Visibility == Visibility.Visible || StatusBar.Visibility == Visibility.Visible))
+        {
+            // Briefly tolerate a pointer straying off a button. Keep Dock tracking independent.
+            _barHideTimer ??= CreateTimer(TimeSpan.FromMilliseconds(120), () =>
+            {
+                if (_displayMode == 0 || _closing || _barPressed || _menuOpen || HasViewerPopup) return;
+                AppTitleBar.Visibility = StatusBar.Visibility = Visibility.Collapsed;
+                UpdateGlassSuppression();
+            });
+            if (!_barHideTimer.IsRunning) _barHideTimer.Start();
+        }
+        else if (AppTitleBar.Visibility != title || StatusBar.Visibility != status)
+        {
+            if (HasViewerPopup) return;
+            AppTitleBar.Visibility = title;
+            StatusBar.Visibility = status;
+            UpdateGlassSuppression();
+        }
+        if (_viewerMode && !_editing) UpdateFilmstripProximity(p);
 
-        if (!idleMouse || !CanOpenFromEdge || p.X < 0 || p.X > 4 || p.Y < 56 || p.Y >= RootGrid.ActualHeight - 48)
+        if (!CanOpenFromEdge || !free || p.X < 0 || p.X > 4 || p.Y < 64 ||
+            p.Y >= RootGrid.ActualHeight - (CanShowDock ? DockZone : 48) ||
+            Math.Abs(p.Y - RootGrid.ActualHeight / 2) <= PrevGlassButton.MagneticRadius)
         {
             _edgeTimer?.Stop();
             return;
@@ -113,7 +191,7 @@ public sealed partial class MainWindow
         if (_closing) return;
         if (_displayMode != 2 || !_viewerMode || !Viewer.HasImage || _editing ||
             !AppConfig.Browse.FullScreenInfo || AppTitleBar.Visibility == Visibility.Visible ||
-            AppTitleBar.Margin.Left > 0 || AnyDialogOpen)
+            _treeOpen || _tree?.IsVisuallyActive == true || TreeGlassButton.IsRevealed || AnyDialogOpen)
         {
             PhotoOverlay.Visibility = Visibility.Collapsed;
             return;
@@ -137,13 +215,6 @@ public sealed partial class MainWindow
         PhotoDetails.Text = string.Join("  ·  ", details);
         PhotoDetails.Visibility = details.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         PhotoOverlay.MaxWidth = Math.Max(0, Math.Min(520, BarWidth - 140));
-        PositionPhotoInfo();
         PhotoOverlay.Visibility = Visibility.Visible;
-    }
-
-    private void PositionPhotoInfo()
-    {
-        double left = TreeGlassButton.IsRevealed ? 68 : 16;
-        if (PhotoOverlay.Margin.Left != left) PhotoOverlay.Margin = new Thickness(left, 12, 16, 0);
     }
 }

@@ -284,7 +284,8 @@ public sealed partial class MainWindow : Window
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
-                _edgeTimer?.Stop();
+                _barPressed = false;
+                HideFloatingBars();
                 ReleaseHeldKey();  // a key-up may never arrive while another window has focus
                 _tree?.StopAutoScroll();
             }
@@ -1870,7 +1871,17 @@ public sealed partial class MainWindow : Window
         }
 
         // Leave navigation, Escape and text editing to the active dialog/control.
-        if (_viewerMode && (AnyDialogOpen || IsTextInputFocused())) return;
+        if (_viewerMode && (AnyDialogOpen || _menuOpen)) return;
+        if (_viewerMode && IsTextInputFocused())
+        {
+            if (ZoomSlider.FocusState == FocusState.Unfocused) return;
+            // Let the slider keep its editing keys, but not the window shortcuts.
+            if (e.Key is VirtualKey.Left or VirtualKey.Right or VirtualKey.Up or VirtualKey.Down or
+                VirtualKey.Home or VirtualKey.End or VirtualKey.PageUp or VirtualKey.PageDown) return;
+            if (e.Key != VirtualKey.Escape && Viewer.Bindings.Lookup(ViewerBindings.Chord(e.Key, ctrl,
+                DownKey(VirtualKey.Shift))) is not (ViewAction.Gallery or ViewAction.FullScreen or
+                ViewAction.Borderless or ViewAction.Close)) return;
+        }
         if (_viewerMode && HandleViewKey(e.Key, repeat))
         {
             e.Handled = true;
@@ -2186,6 +2197,24 @@ public sealed partial class MainWindow : Window
         if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showFormat = false;
         if (CalcLeftWidth() + indexW + CalcRightWidth() > avail) showFitActual = false;
 
+        // Keep the original tools and their flyouts live, even in a very narrow window.
+        bool overflow = hasTools && CalcLeftWidth() + indexW + CalcRightWidth() > avail;
+        bool showLock = !overflow && avail >= 146;
+        bool showZoom = avail >= (overflow ? 146 : 100);
+        ViewLockButton.Visibility = showLock ? Visibility.Visible : Visibility.Collapsed;
+        ZoomText.Visibility = showZoom ? Visibility.Visible : Visibility.Collapsed;
+        MoreImageTools.Visibility = overflow ? Visibility.Visible : Visibility.Collapsed;
+        if (overflow && RightControlsPanel.Children.Contains(ImageToolsPanel))
+        {
+            RightControlsPanel.Children.Remove(ImageToolsPanel);
+            OverflowImageTools.Children.Add(ImageToolsPanel);
+        }
+        else if (!overflow && OverflowImageTools.Children.Count > 0)
+        {
+            MoreImageTools.Flyout.Hide();
+            OverflowImageTools.Children.Remove(ImageToolsPanel);
+            RightControlsPanel.Children.Insert(1, ImageToolsPanel);
+        }
         AnimFrameText.Visibility = showAnimCounter ? Visibility.Visible : Visibility.Collapsed;
         ColorProfilePanel.Visibility = showProfile ? Visibility.Visible : Visibility.Collapsed;
         FileSizePanel.Visibility = showSize ? Visibility.Visible : Visibility.Collapsed;
@@ -2204,7 +2233,7 @@ public sealed partial class MainWindow : Window
         LeftMetaPanel.Visibility = hasLeftMeta ? Visibility.Visible : Visibility.Collapsed;
 
         double leftW = CalcLeftWidth();
-        double rightW = CalcRightWidth();
+        double rightW = overflow ? 34 + (showZoom ? 48 : 0) : CalcRightWidth();
         double halfAvail = (avail - indexW) * 0.5;
 
         // When both sides fit inside their halves, keep IndexText strictly centred in the window;
@@ -2666,10 +2695,20 @@ public sealed partial class MainWindow : Window
     private void OnRootPointerPressed(object sender, PointerRoutedEventArgs e)
     {
         var kind = e.GetCurrentPoint(RootGrid).Properties.PointerUpdateKind;
-        if (kind is PointerUpdateKind.XButton1Pressed or PointerUpdateKind.XButton2Pressed &&
-            NavigateSideButton(kind == PointerUpdateKind.XButton2Pressed))
+        if (kind is PointerUpdateKind.XButton1Pressed or PointerUpdateKind.XButton2Pressed)
         {
-            e.Handled = true;
+            bool forward = kind == PointerUpdateKind.XButton2Pressed;
+            if (NavigateSideButton(forward)) e.Handled = true;
+            else if (!e.Handled && _viewerMode && !_menuOpen)
+            {
+                // The canvas handles its own bindings (including zoom at the pointer).
+                var action = Viewer.Bindings.Mouse[forward ? 3 : 2];
+                if (action != ViewAction.None)
+                {
+                    RunViewAction(action);
+                    e.Handled = true;
+                }
+            }
             return;
         }
         if (_tree?.IsAutoScrollLatched == true)
@@ -2707,8 +2746,8 @@ public sealed partial class MainWindow : Window
             return;  // Phase 5: no floating controls / filmstrip while editing
         }
         Point p = e.GetCurrentPoint(ContentHost).Position;
-        // In full screen RootGrid tracks both the content and its sibling status bar.
-        if (_displayMode != 2) UpdateFilmstripProximity(p);
+        // RootGrid covers both the picture and the floating bars in alternate modes.
+        if (_displayMode == 0) UpdateFilmstripProximity(p);
         // Cancel top-corner magnetic capture near the title bar boundary so heading up to
         // click "返回" / "编辑" / "设置" never pulls the floating tree button under the cursor.
         bool allowTopMagnet = p.Y >= 12.0;
@@ -2724,7 +2763,7 @@ public sealed partial class MainWindow : Window
     private void OnContentPointerExited(object sender, PointerRoutedEventArgs e)
     {
         Point zero = new(0, 0);
-        if (_displayMode != 2) LeaveFilmstripZone();
+        if (_displayMode == 0) LeaveFilmstripZone();
         if (_viewerMode)
         {
             TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
@@ -3119,10 +3158,16 @@ public sealed partial class MainWindow : Window
             : double.PositiveInfinity;
         const double TopButtonsBottom = 12.0 + 42.0 + 8.0;
         double middleButtonsBottom = height * 0.5 + 24.0 + 10.0;
-        TreeGlassButton.Suppressed = modal || _treeOpen || (_tree?.IsVisuallyActive == true) || TopButtonsBottom > stripTop;
-        InfoGlassButton.Suppressed = modal || _infoOpen || (_info?.IsVisuallyActive == true) || TopButtonsBottom > stripTop;
-        PrevGlassButton.Suppressed = modal || _treeOpen || middleButtonsBottom > stripTop;
-        NextGlassButton.Suppressed = modal || _infoOpen || middleButtonsBottom > stripTop;
+        bool floating = _displayMode != 0;
+        bool title = floating && AppTitleBar.Visibility == Visibility.Visible;
+        bool bottom = floating && StatusBar.Visibility == Visibility.Visible;
+        bool shortPicture = floating && height < 200;
+        bool hideTop = title || (shortPicture && bottom);
+        bool hideMiddle = shortPicture || (floating && CanvasWidth < 210);
+        TreeGlassButton.Suppressed = hideTop || modal || _treeOpen || (_tree?.IsVisuallyActive == true) || TopButtonsBottom > stripTop;
+        InfoGlassButton.Suppressed = hideTop || modal || _infoOpen || (_info?.IsVisuallyActive == true) || TopButtonsBottom > stripTop;
+        PrevGlassButton.Suppressed = hideMiddle || modal || _treeOpen || _tree?.IsVisuallyActive == true || middleButtonsBottom > stripTop;
+        NextGlassButton.Suppressed = hideMiddle || modal || _infoOpen || _info?.IsVisuallyActive == true || middleButtonsBottom > stripTop;
         SyncFrostedCircles(renderImmediately: false);
         SyncFrostedPanels(renderImmediately: false);
     }
@@ -3417,6 +3462,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        if (open) PrepareDrawer(right: false);
         if (open && _tree is null)
         {
             _tree = new FolderTreePanel
@@ -3456,7 +3502,6 @@ public sealed partial class MainWindow : Window
         {
             Viewer.Focus(FocusState.Programmatic);
         }
-        UpdateFilmstripMargins();
         UpdateGlassSuppression();
     }
 
@@ -3542,6 +3587,7 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        if (open) PrepareDrawer(right: true);
         if (open && _info is null)
         {
             _info = new InfoDrawer
@@ -3585,7 +3631,6 @@ public sealed partial class MainWindow : Window
                 Viewer.Focus(FocusState.Programmatic);
             }
         }
-        UpdateFilmstripMargins();
         UpdateGlassSuppression();
     }
 
@@ -3756,13 +3801,13 @@ public sealed partial class MainWindow : Window
 
     private void UpdateFilmstripMargins()
     {
-        double left = _treeOpen ? 260.0 + 12.0 : 12.0;
-        double right = _infoOpen ? 320.0 + 12.0 : 12.0;
-        // Reserve the status bar even when it is hidden so the dock never
-        // moves away from the pointer as the bar appears.
-        double bottom = 10 + (_displayMode == 2 ? StatusBar.Height : 0);
-        FilmstripHost.Margin = new Thickness(left, 0, right, bottom);
-        if (_filmstrip != null) _filmstrip.RevealDistance = _displayMode == 2 ? 6 : 18;
+        bool floating = _displayMode != 0;
+        double left = floating ? StatusBar.Margin.Left : (_treeOpen ? TreeWidth : 0);
+        double right = floating ? StatusBar.Margin.Right : (_infoOpen ? InfoWidth : 0);
+        var margin = new Thickness(left + 12, 0, right + 12, 10 + (floating ? StatusBar.Height : 0));
+        if (!FilmstripHost.Margin.Equals(margin)) FilmstripHost.Margin = margin;
+        if (_filmstrip != null) _filmstrip.RevealDistance = floating ? 6 : 18;
+        if (!CanShowDock && _filmstrip?.IsShown == true) HideFilmstrip();
     }
 
     private bool FilmstripAllowed => _viewerMode && _list is not null && _list.Count >= 1 && !_settingsOpen &&
@@ -3771,7 +3816,7 @@ public sealed partial class MainWindow : Window
     private void UpdateFilmstripProximity(Point p)
     {
         double height = ContentHost.ActualHeight;
-        _pointerInFilmstripZone = height > 0 && p.Y >= height - FilmstripSenseHeight - FilmstripHost.Margin.Bottom &&
+        _pointerInFilmstripZone = CanShowDock && height > 0 && p.Y >= height - DockZone &&
                                   (_displayMode == 0 || !OverDrawer(p.X));
         if (_pointerInFilmstripZone && FilmstripAllowed)
         {
@@ -3806,6 +3851,11 @@ public sealed partial class MainWindow : Window
     {
         if (_filmstrip is null || !_filmstrip.IsShown)
         {
+            return;
+        }
+        if ((_barPressed || _menuOpen || HasViewerPopup) && FilmstripAllowed)
+        {
+            RestartFilmstripHideTimer();
             return;
         }
         if ((_filmstrip.IsPointerInside || _pointerInFilmstripZone) && FilmstripAllowed)
@@ -3843,7 +3893,11 @@ public sealed partial class MainWindow : Window
     /// <summary>Toasts sit above the filmstrip card while it is up (they are drawn on top of it anyway).</summary>
     private void UpdateToastOffsets()
     {
-        double bottom = _filmstrip?.IsShown == true ? FilmstripHost.Margin.Bottom + FilmstripBar.CardHeight + 12.0 : 20.0;
+        var browse = AppConfig.Browse;
+        double extra = browse.DockMagnify ? FilmstripBar.ItemSize * (browse.DockScale - 1) + FilmstripBar.LiftPx : 0;
+        double bottom = _filmstrip?.IsShown == true
+            ? FilmstripHost.Margin.Bottom + FilmstripBar.CardHeight + extra + 12
+            : _displayMode != 0 && CanShowStatus ? StatusBar.Height + 10 : 20;
         UndoToast.Margin = new Thickness(0, 0, 0, bottom);
         bool undoVisible = UndoToast.IsHitTestVisible;
         HintToast.Margin = new Thickness(0, 0, 0, undoVisible ? bottom + 52.0 : bottom);

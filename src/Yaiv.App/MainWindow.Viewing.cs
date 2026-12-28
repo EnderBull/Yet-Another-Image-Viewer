@@ -4,6 +4,7 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Animation;
@@ -46,7 +47,7 @@ public sealed partial class MainWindow
     private string ViewTip(string text, ViewAction action)
     {
         string keys = Viewer.Bindings.Label(action);
-        if (action == ViewAction.Gallery && Viewer.Bindings.Escape == EscapeAction.Back && _displayMode != 2)
+        if (action == ViewAction.Gallery && Viewer.Bindings.Escape == EscapeAction.Back)
             keys = keys.Length == 0 ? "Esc" : keys + " / Esc";
         return keys.Length == 0 ? text : $"{text} ({keys})";
     }
@@ -54,6 +55,9 @@ public sealed partial class MainWindow
     private void UpdateViewTips()
     {
         SetViewTip(BackButton, "返回缩略图", ViewAction.Gallery);
+        SetViewTip(CompactBack, "返回缩略图", ViewAction.Gallery);
+        SetViewTip(CompactTurn, "顺时针旋转", ViewAction.RotateRight);
+        SetViewTip(CompactFull, "切换全屏", ViewAction.FullScreen);
         SetViewTip(EditButton, "编辑", ViewAction.Edit);
         SetViewTip(TurnButton, "顺时针旋转", ViewAction.RotateRight);
         SetViewTip(FullButton, "切换全屏", ViewAction.FullScreen);
@@ -149,16 +153,66 @@ public sealed partial class MainWindow
         animation.Begin();
     }
 
-    private void AddViewCommands(MenuFlyout menu)
+    private bool _menuOpen, _barPressed;
+
+    private void TrackViewerMenu(MenuFlyout menu)
     {
-        void Add(string text, string key, Action action)
+        menu.Opened += (_, _) => { _menuOpen = true; _edgeTimer?.Stop(); };
+        menu.Closed += (_, _) => _menuOpen = false;
+    }
+
+    private void AddViewCommands(MenuFlyout menu, bool compact = false)
+    {
+        TrackViewerMenu(menu);
+        void Add(string text, ViewAction action)
         {
-            var item = new MenuFlyoutItem { Text = text, KeyboardAcceleratorTextOverride = key };
-            item.Click += (_,_) => action();
+            var item = new MenuFlyoutItem { Text = text, KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(action) };
+            item.Click += (_,_) => RunViewAction(action);
             menu.Items.Add(item);
         }
-        Add("适应宽度", Viewer.Bindings.Label(ViewAction.Width), () => Viewer.FitWidth());
-        Add(_displayMode == 2 ? "退出全屏" : "全屏", Viewer.Bindings.Label(ViewAction.FullScreen), () => ToggleDisplay(2));
+        Add("返回缩略图", ViewAction.Gallery);
+        if (compact)
+        {
+            Add("编辑", ViewAction.Edit);
+            Add("顺时针旋转", ViewAction.RotateRight);
+            Add("适应窗口", ViewAction.Fit);
+            Add("原大 1:1", ViewAction.Actual);
+            Add("锁定缩放和位置", ViewAction.LockView);
+        }
+        Add("适应宽度", ViewAction.Width);
+        Add(_displayMode == 2 ? "退出全屏" : "全屏", ViewAction.FullScreen);
+        Add(_displayMode == 1 ? "退出无边框" : "无边框", ViewAction.Borderless);
+        Add(_treeOpen ? "关闭目录" : "显示目录", ViewAction.Tree);
+        Add(_infoOpen ? "关闭详细信息" : "显示详细信息", ViewAction.Info);
+        if (compact)
+        {
+            Add("设置", ViewAction.Settings);
+            if (ReleaseLink.Visibility == Visibility.Visible)
+            {
+                var update = new MenuFlyoutItem { Text = "查看更新" };
+                update.Click += ReleaseClick;
+                menu.Items.Add(update);
+            }
+            if (FrameMinimize.Visibility == Visibility.Collapsed)
+            {
+                var minimize = new MenuFlyoutItem { Text = "最小化" };
+                minimize.Click += FrameMinimizeClick;
+                menu.Items.Add(minimize);
+            }
+            if (_displayMode == 1 && FrameMaximize.Visibility == Visibility.Collapsed)
+            {
+                var maximize = new MenuFlyoutItem { Text = _frameRestore == null ? "最大化" : "还原" };
+                maximize.Click += FrameMaximizeClick;
+                menu.Items.Add(maximize);
+            }
+        }
+    }
+
+    private void ShowCompactMenu(object sender, RoutedEventArgs e)
+    {
+        var menu = new MenuFlyout();
+        AddViewCommands(menu, compact: true);
+        menu.ShowAt(CompactMore);
     }
 
     private bool HandleViewKey(VirtualKey key, bool repeat)
@@ -241,10 +295,50 @@ public sealed partial class MainWindow
         LayoutTurn(0, false);
     }
 
-    private void ToggleDisplay(int mode) => SetDisplay(_displayMode == mode ? 0 : mode);
+    // F11 is a temporary excursion from a borderless picture. Explicit mode
+    // changes, a gallery return and editor entry end that round trip.
+    private sealed record BorderlessReturn(FrameRestore Frame, FrameRestore? Maximized,
+        string? Path, int Turns, bool FitWidth);
+    private BorderlessReturn? _beforeFullscreen;
+
+    private void ToggleDisplay(int mode)
+    {
+        if (mode == 2 && _displayMode == 1)
+        {
+            var saved = new BorderlessReturn(new(VisibleFrame(), Viewer.ZoomScale,
+                Viewer.Mode == Interop.ZoomMode.Fit), _frameRestore, _currentPath, Viewer.Turns, Viewer.FittingWidth);
+            SetDisplay(2);
+            _beforeFullscreen = saved;
+            return;
+        }
+        if (_displayMode == 2 && _beforeFullscreen is { } prior && mode is 1 or 2)
+        {
+            SetDisplay(1);
+            if (!Viewer.HasImage || GetWindowWorkArea() is not { } work) return;
+            SetMaximizedFrame(prior.Maximized);
+            if (prior.Maximized != null) FitBorderless();
+            else
+            {
+                if (prior.Path == _currentPath && prior.Turns == Viewer.Turns)
+                {
+                    if (prior.FitWidth) Viewer.FitWidth(false);
+                    else Viewer.SetFrameScale(prior.Frame.Scale, prior.Frame.Fit);
+                }
+                SizeFrame(work, prior.Frame.Bounds);
+            }
+            return;
+        }
+        SetDisplay(_displayMode == mode ? 0 : mode);
+    }
+
     private void SetDisplay(int mode)
     {
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
+        _beforeFullscreen = null;
+        _barHideTimer?.Stop();
+        _barPressed = false;
+        _pointerInFilmstripZone = false;
+        HideFilmstrip();
         if (_displayMode != 0)
         {
             if (_displayMode == 1)
@@ -287,7 +381,7 @@ public sealed partial class MainWindow
                 FitBorderless();
             }
         }
-        FullscreenIcon.Glyph = _displayMode == 2 ? "\uE73F" : "\uE740";
+        CompactFullIcon.Glyph = FullscreenIcon.Glyph = _displayMode == 2 ? "\uE73F" : "\uE740";
         SetViewTip(BackButton, "返回缩略图", ViewAction.Gallery);
         FullscreenLabel.Text = _displayMode == 2 ? "退出全屏" : "全屏";
         bool plain = _displayMode == 0;
@@ -315,10 +409,15 @@ public sealed partial class MainWindow
 
     private void UpdateFrameTitle()
     {
-        if (!_viewerMode || _editing || _closing) return;
-        bool compact = _displayMode != 0 && BarWidth < 470;
-        var visibility = compact ? Visibility.Collapsed : Visibility.Visible;
-        if (TitleLeftButtons.Visibility != visibility) TitleLeftButtons.Visibility = visibility;
+        if (_editing || _closing) return;
+        double width = BarWidth;
+        bool compact = _displayMode != 0 && width < (ReleaseLink.Visibility == Visibility.Visible ? 660 : 490);
+        TitleLeftButtons.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+        CompactTools.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
+        FrameMinimize.Visibility = !compact || width >= 174 ? Visibility.Visible : Visibility.Collapsed;
+        FrameMaximize.Visibility = _displayMode == 1 && width >= 300 ? Visibility.Visible : Visibility.Collapsed;
+        CompactTurn.Visibility = CompactFull.Visibility = width >= 240 ? Visibility.Visible : Visibility.Collapsed;
+        TitleText.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void FrameMinimizeClick(object sender, RoutedEventArgs e)
@@ -480,7 +579,8 @@ public sealed partial class MainWindow
         {
             for (DependencyObject? node = origin; node != null; node = VisualTreeHelper.GetParent(node))
             {
-                if (ReferenceEquals(node, FrameButtons) || ReferenceEquals(node, TreeHost) ||
+                if (node is ButtonBase or Slider or DropDownButton || ReferenceEquals(node, FilmstripHost) ||
+                    ReferenceEquals(node, FrameButtons) || ReferenceEquals(node, TreeHost) ||
                     ReferenceEquals(node, InfoHost)) return;
                 if (ReferenceEquals(node, RootGrid)) break;
             }
@@ -490,7 +590,7 @@ public sealed partial class MainWindow
         var p = point.Position;
         int horizontal = p.X < 6 ? -1 : p.X >= RootGrid.ActualWidth - 6 ? 1 : 0;
         int vertical = p.Y < 6 ? -1 : p.Y >= RootGrid.ActualHeight - 6 ? 1 : 0;
-        // Only the canvas can start a move. Edges are available over both bars.
+        // Only the canvas can start a move. Bare toolbar edges can resize.
         if (horizontal == 0 && vertical == 0 &&
             (!ReferenceEquals(sender, Viewer) || (Viewer.Pannable && !DownKey(VirtualKey.Menu)))) return;
         Viewer.ReleasePan();
@@ -546,18 +646,29 @@ public sealed partial class MainWindow
         RootGrid.SizeChanged += (_, _) => { if (_displayMode != 0) UpdateOverlayBounds(); };
         foreach (var text in new[] { TitleText, IndexText, ResolutionText, ZoomText, FileSizeText })
             text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => QueuePhotoInfo());
-        RootGrid.PointerExited += (_, _) =>
+        RootGrid.PointerExited += (_, e) =>
         {
+            var p = e.GetCurrentPoint(RootGrid).Position;
+            if (p.X >= 0 && p.Y >= 0 && p.X < RootGrid.ActualWidth && p.Y < RootGrid.ActualHeight) return;
             _edgeTimer?.Stop();
-            if (_displayMode == 2) LeaveFilmstripZone();
+            if (!_barPressed && !_menuOpen && _frameDrag == null && !HasViewerPopup) HideFloatingBars();
             if (_treeOpen) _tree?.PointerLeftPanel();
         };
         RootGrid.AddHandler(UIElement.PointerPressedEvent,
-            new PointerEventHandler((_, _) => _edgeTimer?.Stop()), true);
+            new PointerEventHandler((_, _) => { _edgeTimer?.Stop(); _barHideTimer?.Stop(); }), true);
+        foreach (FrameworkElement bar in new FrameworkElement[] { AppTitleBar, StatusBar, FilmstripHost })
+            bar.AddHandler(UIElement.PointerPressedEvent,
+                new PointerEventHandler((_, e) => _barPressed = e.GetCurrentPoint(bar).Properties.IsLeftButtonPressed), true);
+        RootGrid.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, _) => _barPressed = false), true);
+        RootGrid.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler((_, _) => _barPressed = false), true);
+        ReleaseLink.RegisterPropertyChangedCallback(UIElement.VisibilityProperty, (_, _) => UpdateFrameTitle());
         _titleBackground = AppTitleBar.Background;
+        bool treeButtonVisible = false;
         TreeGlassButton.VisualChanged += (_, _) =>
         {
-            if (_displayMode == 2 && PhotoOverlay.Visibility == Visibility.Visible) PositionPhotoInfo();
+            if (treeButtonVisible == TreeGlassButton.IsRevealed) return;
+            treeButtonVisible = TreeGlassButton.IsRevealed;
+            QueuePhotoInfo();
         };
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
         Viewer.RenderTransform = _angle;
@@ -571,7 +682,16 @@ public sealed partial class MainWindow
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(BeginFrameDrag), true);
         RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) =>
         {
+            _barPressed = false;
             if (_frameDrag?.PointerId == e.Pointer.PointerId) EndFrameDrag();
+            if (_displayMode != 0 && !AnyDialogOpen && !HasViewerPopup)
+            {
+                if (ZoomSlider.FocusState == FocusState.Pointer) Viewer.Focus(FocusState.Programmatic);
+                var point = e.GetCurrentPoint(RootGrid).Position;
+                if (point.X < 0 || point.X >= RootGrid.ActualWidth || point.Y < 0 || point.Y >= RootGrid.ActualHeight)
+                    HideFloatingBars();
+                else UpdateOverlayPointer(e);
+            }
         }), true);
         RootGrid.PointerCaptureLost += (_, e) =>
         {

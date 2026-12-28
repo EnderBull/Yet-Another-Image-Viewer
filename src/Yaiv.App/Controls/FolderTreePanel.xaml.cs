@@ -708,6 +708,9 @@ public sealed partial class FolderTreePanel : UserControl
 
     // ------------------------------------------------------------------ events
 
+    internal void LimitWidth(double available) => PanelRoot.Width = Math.Min(260, available);
+    internal void FinishClosing() => _morph?.FinishClosing();
+
     internal void SetCloseTip(string text) => ToolTipService.SetToolTip(CloseButton, text);
 
     private void CloseButton_Click(object sender, RoutedEventArgs e) => CloseRequested?.Invoke(this, EventArgs.Empty);

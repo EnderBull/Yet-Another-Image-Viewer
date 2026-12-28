@@ -20,7 +20,7 @@
             </Grid.RowDefinitions>
 
             <Grid Padding="16,10,8,6">
-                <TextBlock VerticalAlignment="Center"
+                <TextBlock VerticalAlignment="Center" Margin="0,0,30,0" TextTrimming="CharacterEllipsis"
                            Style="{StaticResource BodyStrongTextBlockStyle}"
                            Text="详细信息" />
                 <Button x:Name="CloseButton"

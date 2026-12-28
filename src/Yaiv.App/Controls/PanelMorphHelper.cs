@@ -158,6 +158,16 @@ internal sealed class PanelMorphController
             (byte)Math.Round(Math.Clamp(bl, 0.0, 1.0) * 255.0));
     }
 
+    // When two drawers cannot coexist, don't animate one through the other.
+    public void FinishClosing()
+    {
+        if (_targetOpen || !_loopHooked) return;
+        UnhookLoop();
+        _rawT = _easedT = 0;
+        ApplyGeometry();
+        _onVisualChanged();
+    }
+
     public void SetOpen(bool open)
     {
         if (_targetOpen == open && !_loopHooked)

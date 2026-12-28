@@ -33,10 +33,30 @@ public static class ViewTrial {
     [DllImport("user32.dll")] static extern int MapVirtualKey(int key, int mode);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    static extern IntPtr FindWindowEx(IntPtr h, IntPtr c, string name, string title);
+    [StructLayout(LayoutKind.Sequential)]
+    struct Rect { public int left, top, right, bottom; }
+    [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr h, IntPtr region);
+    [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int x, int y, int r, int b);
+    [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr region, out Rect rect);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr handle);
+    // The backing HWND can be the entire work area. Check the actual cropped image too.
+    public static string VisibleRegion(IntPtr h) {
+        IntPtr region = CreateRectRgn(0,0,0,0);
+        try {
+            if (GetWindowRgn(h,region) == 0) return "unclipped";
+            if (GetRgnBox(region,out Rect r) == 0) throw new Exception("Invalid window region");
+            return $"{r.left},{r.top},{r.right-r.left},{r.bottom-r.top}";
+        } finally { DeleteObject(region); }
+    }
     public static void Key(IntPtr root, int pid, int key) {
         var info = new Gui {size=Marshal.SizeOf<Gui>()};
         uint thread = GetWindowThreadProcessId(root, out int owner);
-        if (owner != pid || thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.focus == IntPtr.Zero ||
+        if (owner != pid || thread == 0 || !GetGUIThreadInfo(thread, ref info)) throw new Exception("Wrong viewer");
+        if (info.focus == IntPtr.Zero)
+            info.focus = FindWindowEx(root, IntPtr.Zero, "Microsoft.UI.Content.DesktopChildSiteBridge", null);
+        if (info.focus == IntPtr.Zero ||
             GetWindowThreadProcessId(info.focus, out int target) == 0 || target != pid)
             throw new Exception("No viewer input window");
         IntPtr h = info.focus;
@@ -60,7 +80,11 @@ function Send-TrialKey([int]$key, [int]$delay = 380) {
     if ($trial.HasExited) { throw 'unexpected exit' }
 }
 function Assert-Title([string]$expected) {
-    if (!$root.Current.Name.StartsWith($expected)) { throw "Expected $expected, got $($root.Current.Name)" }
+    for ($i = 0; $i -lt 25; $i++) {
+        if ($root.Current.Name.StartsWith($expected)) { return }
+        Start-Sleep -Milliseconds 40
+    }
+    throw "Line $($MyInvocation.ScriptLineNumber) expected $expected, got $($root.Current.Name)"
 }
 function Assert-GalleryRestored {
     Assert-Title (Split-Path $trialDir -Leaf)
@@ -87,11 +111,15 @@ try {
     if (Read-Resolution) { throw 'overlay did not hide' }
     Send-TrialKey 72
     Send-TrialKey 84
-    $scroll = (Find-Control '当前目录图片').Current.BoundingRectangle
-    $first = Find-Control 'a.ppm'
-    if (!$first -or !$scroll -or [math]::Abs($scroll.Top - $first.Current.BoundingRectangle.Top) -gt 2) {
-        throw 'first thumbnail is not top aligned'
+    # The drawer is animated and its thumbnail list is populated asynchronously.
+    for ($i = 0; $i -lt 10; $i++) {
+        $first = Find-Control 'a.ppm'
+        $scroll = (Find-Control '当前目录图片').Current.BoundingRectangle
+        if ($first -and $scroll -and !$scroll.IsEmpty -and
+            [math]::Abs($scroll.Top - $first.Current.BoundingRectangle.Top) -le 2) { break }
+        Start-Sleep -Milliseconds 60
     }
+    if ($i -eq 10) { throw "first thumbnail is not top aligned ($scroll / $($first.Current.BoundingRectangle))" }
     $first.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 400
     Assert-Title 'a.ppm'
@@ -143,8 +171,19 @@ try {
     Assert-GalleryRestored
     Send-TrialKey 13
     Assert-Title 'b.ppm'
+    $frameBounds = $root.Current.BoundingRectangle
+    $frameRegion = [ViewTrial]::VisibleRegion($trial.MainWindowHandle)
+    if ($frameRegion -eq 'unclipped') { throw 'borderless image region missing after reopen' }
     Send-TrialKey 122
     if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'F11 from borderless did not enter fullscreen' }
+    Send-TrialKey 122
+    Assert-Title 'b.ppm'
+    if (!$root.Current.BoundingRectangle.Equals($frameBounds) -or
+        [ViewTrial]::VisibleRegion($trial.MainWindowHandle) -ne $frameRegion) {
+        throw 'F11 did not restore borderless bounds'
+    }
+    Send-TrialKey 122
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'F11 did not re-enter fullscreen' }
     Send-TrialKey 27
     Assert-GalleryRestored
     $null = [ViewTrial]::ShowWindow($trial.MainWindowHandle, 3)
