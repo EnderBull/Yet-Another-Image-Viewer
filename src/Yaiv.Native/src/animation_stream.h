@@ -67,6 +67,9 @@ private:
     unsigned lateFrames_ = 0;
     bool waiting_ = false;
     bool shortLoop_ = false;
+    std::uint64_t planeBudget_ = 0;
+    std::uint64_t planeBytes_ = 0;
+    bool planeLoop_ = false;
     std::int32_t cancelled_ = 0;
     std::atomic_uint64_t seekGeneration_{0};
 

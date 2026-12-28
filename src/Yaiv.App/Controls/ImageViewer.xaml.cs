@@ -117,6 +117,7 @@ public sealed partial class ImageViewer : UserControl
     private double _detailScale;         // detail texels per image pixel
     private bool _detailVisible;
     private NativeImage? _pendingBase;   // waiting for the renderer to come up
+    private NativeAnimation? _pendingAnimation;  // borrowed on the UI thread until the first upload
     private NativeImage? _pendingFull;
     private NativeImage? _baseSource;    // shared pixels of the base layer (re-shown by the software fallback)
     private NativeDisplayInfo _display;
@@ -626,7 +627,7 @@ public sealed partial class ImageViewer : UserControl
     }
 
     /// <summary>Next composited animation frame (replaces the base layer, keeps the view).</summary>
-    internal void SetAnimationFrame(NativeImage frame)
+    internal void SetAnimationFrame(NativeImage frame, NativeAnimation animation)
     {
         if (!_hasImage)
         {
@@ -640,7 +641,7 @@ public sealed partial class ImageViewer : UserControl
         {
             ClearDetailLayer();  // a static full-resolution frame must not cover the animation
         }
-        SetBaseImage(frame);
+        SetBaseImage(frame, animation);
         UpdateSource();
         // Playback already runs on the composition tick. A deferred draw can
         // be replaced by the next frame before it reaches the swap chain.
@@ -768,6 +769,7 @@ public sealed partial class ImageViewer : UserControl
         _vectorTimer?.Stop();
         _pendingBase?.Dispose();
         _pendingBase = null;
+        _pendingAnimation = null;
         _pendingFull?.Dispose();
         _pendingFull = null;
         _baseSource?.Dispose();
@@ -809,7 +811,7 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
-    private void SetBaseImage(NativeImage image)
+    private void SetBaseImage(NativeImage image, NativeAnimation? animation = null)
     {
         if (_useFallback)
         {
@@ -826,6 +828,7 @@ public sealed partial class ImageViewer : UserControl
         {
             _pendingBase?.Dispose();
             _pendingBase = image.Retain();
+            _pendingAnimation = image.IsHdr && _pendingBase is not null ? animation : null;
             if (_pendingBase is null)
             {
                 ShowError("无法显示图片", "内存不足，请关闭其他图片窗口后重新打开此图片");
@@ -1341,11 +1344,20 @@ public sealed partial class ImageViewer : UserControl
         if (_pendingBase is NativeImage pendingBase)
         {
             _pendingBase = null;
+            NativeAnimation? animation = _pendingAnimation;
+            _pendingAnimation = null;
             using (pendingBase)
             {
                 if (_hasImage)
                 {
-                    SetBaseImage(pendingBase);
+                    // The next frame may have become available during renderer
+                    // initialization. Refresh the upload hint without ticking.
+                    using NativeImage? refreshed = animation is { IsClosed: false } ? animation.RenderFrame() : null;
+                    unsafe
+                    {
+                        SetBaseImage(refreshed is not null && refreshed.Pixels == pendingBase.Pixels
+                            ? refreshed : pendingBase);
+                    }
                 }
             }
         }
@@ -1374,6 +1386,7 @@ public sealed partial class ImageViewer : UserControl
         RenderPanel.Visibility = Visibility.Collapsed;
         PictureCanvas.Visibility = _hasImage ? Visibility.Visible : Visibility.Collapsed;
         using NativeImage? pending = _pendingBase;
+        _pendingAnimation = null;
         using NativeImage? previous = _baseSource;
         NativeImage? current = borrowedFrame ?? pending ?? previous;
         _pendingBase = null;

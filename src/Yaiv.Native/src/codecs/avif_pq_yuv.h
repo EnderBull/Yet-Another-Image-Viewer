@@ -75,6 +75,11 @@ public:
         Row(y, output);
     }
 
+    static void LinearRow(const void* source, std::uint32_t y, std::uint16_t* output,
+                          const float* pq, const core::Matrix3& matrix) noexcept {
+        static_cast<const Pq420Rgb*>(source)->Row<true>(y, output, pq, &matrix);
+    }
+
 private:
     static constexpr float kRed = .2627f;
     static constexpr float kBlue = .0593f;
@@ -117,7 +122,9 @@ private:
         return _mm_packus_epi32(_mm256_castsi256_si128(code), _mm256_extracti128_si256(code, 1));
     }
 
-    void Row(std::uint32_t y, std::uint16_t* out) const noexcept {
+    template <bool Linear = false>
+    void Row(std::uint32_t y, std::uint16_t* out, const float* pq = nullptr,
+             const core::Matrix3* matrix = nullptr) const noexcept {
         const auto chromaRows = (image_.height + 1) / 2;
         const auto chromaCols = (image_.width + 1) / 2;
         const auto cy = y / 2;
@@ -145,22 +152,47 @@ private:
             out[x * 4 + 1] = toCode(l - (2.0f * (kRedInGreen * cr + kBlueInGreen * cb)) / kGreen);
             out[x * 4 + 2] = toCode(l + kBlueScale * cb);
             out[x * 4 + 3] = 65535;
+            if constexpr (Linear) {
+                const auto& m = *matrix;
+                auto* p = out + x * 4;
+                const auto mix = [&](unsigned i) {
+                    return (m[i] * pq[p[0]] + m[i + 1] * pq[p[1]]) + m[i + 2] * pq[p[2]];
+                };
+                const auto rgb = _mm_setr_ps(mix(0), mix(3), mix(6), 1.0f);
+                _mm_storel_epi64(reinterpret_cast<__m128i*>(p), _mm_cvtps_ph(rgb, 0));
+            }
         };
 
         scalar(0);
         scalar(1);
-        const auto alpha = _mm_set1_epi16(-1);
+        const auto alpha = _mm_set1_epi16(Linear ? 0x3c00 : -1);
         std::uint32_t x = 2;
         for (; x / 2 + 6 < chromaCols; x += 8) {
             const auto k = x / 2 - 1;
             const auto l = Load(luma + x, yBias_, yRange_);
             const auto cb = Chroma(u + k, uNext + k);
             const auto cr = Chroma(v + k, vNext + k);
-            const auto red = ToU16(_mm256_add_ps(l, _mm256_mul_ps(cr, _mm256_set1_ps(kRedScale))));
-            const auto blue = ToU16(_mm256_add_ps(l, _mm256_mul_ps(cb, _mm256_set1_ps(kBlueScale))));
+            auto red = ToU16(_mm256_add_ps(l, _mm256_mul_ps(cr, _mm256_set1_ps(kRedScale))));
+            auto blue = ToU16(_mm256_add_ps(l, _mm256_mul_ps(cb, _mm256_set1_ps(kBlueScale))));
             const auto inGreen = _mm256_add_ps(_mm256_mul_ps(cr, _mm256_set1_ps(kRedInGreen)),
                                               _mm256_mul_ps(cb, _mm256_set1_ps(kBlueInGreen)));
-            const auto green = ToU16(_mm256_sub_ps(l, _mm256_div_ps(_mm256_add_ps(inGreen, inGreen), _mm256_set1_ps(kGreen))));
+            auto green = ToU16(_mm256_sub_ps(l, _mm256_div_ps(_mm256_add_ps(inGreen, inGreen), _mm256_set1_ps(kGreen))));
+            if constexpr (Linear) {
+                // Keep the original U16 rounding between YUV and PQ. The
+                // transfer, primary matrix and half conversion remain ordered.
+                const auto r = _mm256_i32gather_ps(pq, _mm256_cvtepu16_epi32(red), 4);
+                const auto g = _mm256_i32gather_ps(pq, _mm256_cvtepu16_epi32(green), 4);
+                const auto b = _mm256_i32gather_ps(pq, _mm256_cvtepu16_epi32(blue), 4);
+                const auto& m = *matrix;
+                const auto mix = [&](unsigned i) {
+                    auto v = _mm256_add_ps(_mm256_mul_ps(r, _mm256_set1_ps(m[i])),
+                                           _mm256_mul_ps(g, _mm256_set1_ps(m[i + 1])));
+                    return _mm256_cvtps_ph(_mm256_add_ps(v, _mm256_mul_ps(b, _mm256_set1_ps(m[i + 2]))), 0);
+                };
+                red = mix(0);
+                green = mix(3);
+                blue = mix(6);
+            }
             const auto rg0 = _mm_unpacklo_epi16(red, green);
             const auto rg1 = _mm_unpackhi_epi16(red, green);
             const auto ba0 = _mm_unpacklo_epi16(blue, alpha);

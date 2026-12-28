@@ -34,6 +34,12 @@ public:
                                     core::AnimationFrame& frame, float& peak, bool prefetch = false) = 0;
     // Called only by the decoder worker, without holding the player lock.
     virtual void ReleaseReadAhead() {}
+    // Optional lossless decoder-side loop cache. The stream owns the budget,
+    // the decoder worker alone creates, fills and releases the backing planes.
+    virtual std::uint64_t LoopPlaneBudget() const noexcept { return 0; }
+    virtual void SetLoopPlanes(bool) {}
+    virtual std::uint64_t LoopPlaneBytes() const noexcept { return 0; }
+    virtual bool ReadAheadPlane() { return false; }
     // Optional dense slot per frame. Only byte-identical independent frames
     // may share a slot. Empty keeps every frame distinct.
     virtual std::vector<std::size_t> ReplaySlots(core::CancellationToken) const { return {}; }

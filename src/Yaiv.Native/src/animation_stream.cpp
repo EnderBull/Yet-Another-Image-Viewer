@@ -117,6 +117,9 @@ DecodeStatus AnimationStream::Start(core::CancellationToken cancel) {
             duration += player_.FrameDelay(i);
         }
         shortLoop_ = duration <= 8000;
+        if (shortLoop_) {
+            planeBudget_ = source_->LoopPlaneBudget();
+        }
     }
     frames_.emplace(0, std::move(first));
     RecountCache();
@@ -173,7 +176,7 @@ DecodeStatus AnimationStream::Tick(double elapsed, bool& changed) {
     } else if (!redraw_) {
         const bool prepared = frames_.contains((player_.CurrentFrame() + 1) % frameCount_);
         changed = player_.AdvancePrepared(elapsed, prepared);
-        if (shortLoop_ && player_.Playing() && replay_.empty()) {
+        if (shortLoop_ && !planeBudget_ && player_.Playing() && replay_.empty()) {
             // Count a missed decode deadline once, regardless of display refresh
             // rate. A long suspension of the UI clock is not decode pressure.
             if (changed) {
@@ -312,7 +315,7 @@ void AnimationStream::AdjustCapacity() {
 
 void AnimationStream::RecountCache() {
     const auto resident = replay_.empty() ? frames_.size() : retained_;
-    const std::uint64_t now = resident * frameBytes_ + spare_.SizeBytes();
+    const std::uint64_t now = resident * frameBytes_ + spare_.SizeBytes() + planeBytes_;
     if (now >= cacheBytes_) {
         cachedBytes.fetch_add(now - cacheBytes_, std::memory_order_relaxed);
     } else {
@@ -363,6 +366,27 @@ std::optional<std::size_t> AnimationStream::NextNeeded() const {
 }
 
 void AnimationStream::UpdateReplayCache(std::unique_lock<std::mutex>& lock, core::CancellationToken cancel) {
+    if (planeBudget_) {
+        // The compact copy can regenerate display frames without another
+        // AV1 decode. Keep a short upload queue rather than two deep caches.
+        constexpr std::size_t kDisplayFrames = 6;
+        const auto bytes = planeBudget_ + kDisplayFrames * frameBytes_;
+        const bool enable = player_.Playing() && !pending_ && capacity_ >= kDisplayFrames &&
+                            bytes + (planeLoop_ ? 0 : bytes / 10) <= replayBudget_;
+        if (enable && capacity_ > kDisplayFrames) {
+            capacity_ = kDisplayFrames;
+            TrimCache();
+        }
+        if (planeLoop_ != enable) {
+            lock.unlock();
+            source_->SetLoopPlanes(enable);
+            lock.lock();
+            planeLoop_ = enable;
+            planeBytes_ = source_->LoopPlaneBytes();
+            RecountCache();
+        }
+        return;
+    }
     if (!replay_.empty()) {
         if (!player_.Playing() || slotCount_ * frameBytes_ > replayBudget_) {
             std::vector<Image> retired;
@@ -447,6 +471,16 @@ void AnimationStream::Worker() {
             }
             const auto target = NextNeeded();
             if (!target) {
+                if (planeLoop_ && canPrefetch) {
+                    lock.unlock();
+                    const bool advanced = source_->ReadAheadPlane();
+                    lock.lock();
+                    planeBytes_ = source_->LoopPlaneBytes();
+                    RecountCache();
+                    if (advanced || NextNeeded() || !player_.Playing() || cancel.IsCancelled()) {
+                        continue;
+                    }
+                }
                 wake_.wait_until(lock, nextMemoryPoll);
                 continue;
             }
@@ -470,6 +504,10 @@ void AnimationStream::Worker() {
             Image image;
             const auto status = Decode(*target, cancel, image, seekGeneration, std::move(destination), prefetch);
             lock.lock();
+            if (planeLoop_) {
+                planeBytes_ = source_->LoopPlaneBytes();
+                RecountCache();
+            }
             if (cancel.IsCancelled()) {
                 return;
             }

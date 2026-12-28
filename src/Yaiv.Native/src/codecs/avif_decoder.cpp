@@ -182,6 +182,8 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
     if (request.cancel.IsCancelled()) {
         return Fail(DecodeStatus::Cancelled, "cancelled");
     }
+    core::DecodedImage image;
+    image.formatName = "AVIF";
 #if defined(_M_X64)
     if (inPlace) {
         avifImage copy = *img;
@@ -191,16 +193,22 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
             // No further reads from img, including ICC or transform metadata.
             ahead->StartNext();
         }
-        Pq420Rgb(copy).Convert(rgb, static_cast<unsigned>(std::clamp(rgb.maxThreads, 1, 6)));
+        const Pq420Rgb reader(copy);
+        if (core::PackOpaquePqFrame(destination, cr.fallback, &reader, Pq420Rgb::LinearRow, image.contentPeakNits)) {
+            image.frame = std::move(destination);
+            image.flags = core::kImageFlagHdr;
+        } else {
+            reader.Convert(rgb, static_cast<unsigned>(std::clamp(rgb.maxThreads, 1, 6)));
+        }
     }
 #endif
-    core::DecodedImage image;
-    image.formatName = "AVIF";
-    const DecodeStatus s = cr.hdr && destination.Valid()
-        ? PackInto(image, cr.view, cr.fallback, true, true, std::move(destination))
-        : color::ConvertToImage(image, cr);
-    if (s != DecodeStatus::Ok) {
-        return Fail(s, "AVIF colour conversion failed");
+    if (!image.frame.Valid()) {
+        const DecodeStatus s = cr.hdr && destination.Valid()
+            ? PackInto(image, cr.view, cr.fallback, true, true, std::move(destination))
+            : color::ConvertToImage(image, cr);
+        if (s != DecodeStatus::Ok) {
+            return Fail(s, "AVIF colour conversion failed");
+        }
     }
     if (depth > 8) {
         image.flags |= core::kImageFlagHighBitDepth;
@@ -223,6 +231,56 @@ public:
     void ReleaseReadAhead() override {
         sequence_.planes.Reset();
     }
+
+#if defined(_M_X64)
+    std::uint64_t LoopPlaneBudget() const noexcept override {
+        const auto& image = *sequence_.decoder->image;
+        if (!CanConvertPq420Rgb(image) || image.transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084 ||
+            image.width != width || image.height != height || image.gainMap ||
+            (image.transformFlags & ~AVIF_TRANSFORM_PASP) != 0 || width * std::uint64_t(height) < 1'000'000) {
+            return 0;
+        }
+        return PlaneSize() * delays.size();
+    }
+
+    void SetLoopPlanes(bool enabled) override {
+        if (!enabled) {
+            saved_.clear();
+            savedBytes_ = 0;
+            return;
+        }
+        try {
+            saved_.resize(delays.size());
+        } catch (const std::bad_alloc&) {
+            return;
+        }
+        nextPlane_ = 0;
+        if (!sequence_.pending.valid() && sequence_.decoder->imageIndex == 0) {
+            SavePlane(0);
+        }
+    }
+
+    std::uint64_t LoopPlaneBytes() const noexcept override { return savedBytes_; }
+
+    bool ReadAheadPlane() override {
+        if (nextPlane_ >= saved_.size() || saved_[nextPlane_].pixels.Valid()) {
+            return false;
+        }
+        const auto index = static_cast<std::uint32_t>(nextPlane_);
+        // A speculative read must not conceal a corrupt sample or stop
+        // playback before the affected frame is actually requested.
+        if (sequence_.Read(index) != AVIF_RESULT_OK) {
+            saved_[index].failed = true;
+            nextPlane_ = saved_.size();
+            return false;
+        }
+        if (!SavePlane(index, true)) {
+            nextPlane_ = saved_.size();
+            return false;
+        }
+        return true;
+    }
+#endif
 
     DecodeStatus Open(core::CancellationToken cancel) {
         if (cancel.IsCancelled()) {
@@ -278,13 +336,32 @@ public:
         if (cancel.IsCancelled()) {
             return DecodeStatus::Cancelled;
         }
-        if (sequence_.Read(static_cast<std::uint32_t>(index)) != AVIF_RESULT_OK) {
+        const avifImage* img = nullptr;
+        bool readAhead = prefetch;
+#if defined(_M_X64)
+        if (!saved_.empty() && saved_[index].failed) {
             return DecodeStatus::Corrupt;
+        }
+        if (!saved_.empty() && saved_[index].pixels.Valid()) {
+            img = &saved_[index].image;
+            readAhead = false;
+        }
+#endif
+        if (!img) {
+            if (sequence_.Read(static_cast<std::uint32_t>(index)) != AVIF_RESULT_OK) {
+                return DecodeStatus::Corrupt;
+            }
+            img = sequence_.decoder->image;
+#if defined(_M_X64)
+            if (!saved_.empty() && SavePlane(index, prefetch)) {
+                img = &saved_[index].image;
+                readAhead = false;
+            }
+#endif
         }
         if (cancel.IsCancelled()) {
             return DecodeStatus::Cancelled;
         }
-        const auto* img = sequence_.decoder->image;
         if (!prefetch) {
             sequence_.planes.Reset();
         }
@@ -299,7 +376,7 @@ public:
         request.allowHdrPromotion = hdr;
         request.hdrPeakSamples = 65536;
         DecodeResult decoded = DecodeFrame(img, request, pixels_, std::move(frame.pixels),
-                                           prefetch ? &sequence_ : nullptr);
+                                           readAhead ? &sequence_ : nullptr);
         if (decoded.status != DecodeStatus::Ok) {
             return decoded.status;
         }
@@ -314,6 +391,54 @@ public:
     }
 
 private:
+#if defined(_M_X64)
+    struct SavedPlane {
+        core::PageAlignedBuffer pixels;
+        avifImage image{};
+        bool failed = false;
+    };
+
+    std::uint64_t PlaneSize() const noexcept {
+        return 2ull * (std::uint64_t(width) * height + 2ull * ((width + 1) / 2) * ((height + 1) / 2));
+    }
+
+    bool SavePlane(std::size_t index, bool prefetch = false) {
+        if (!LoopPlaneBudget()) {
+            return false;
+        }
+        const auto& src = *sequence_.decoder->image;
+        auto& slot = saved_[index];
+        // Build a non-owning view over our own planes. Never keep decoder
+        // pointers to ancillary data after starting the following AV1 read.
+        auto& view = slot.image;
+        view.width = width;
+        view.height = height;
+        view.depth = src.depth;
+        view.yuvFormat = src.yuvFormat;
+        view.yuvRange = src.yuvRange;
+        view.colorPrimaries = src.colorPrimaries;
+        view.transferCharacteristics = src.transferCharacteristics;
+        view.matrixCoefficients = src.matrixCoefficients;
+        for (unsigned c = 0; c < 3; ++c) {
+            view.yuvPlanes[c] = src.yuvPlanes[c];
+            view.yuvRowBytes[c] = src.yuvRowBytes[c];
+        }
+        if (!sequence_.Snapshot420(view)) {
+            return false;
+        }
+        slot.pixels = std::move(sequence_.planes);
+        savedBytes_ += slot.pixels.Size();
+        nextPlane_ = index + 1;
+        if (prefetch && nextPlane_ < saved_.size() && !saved_[nextPlane_].pixels.Valid()) {
+            sequence_.StartNext();
+        }
+        return true;
+    }
+
+    std::vector<SavedPlane> saved_;
+    std::uint64_t savedBytes_ = 0;
+    std::size_t nextPlane_ = 0;
+#endif
     AnimationFile file_;
     AvifSequence sequence_;
     AvifPixels pixels_;

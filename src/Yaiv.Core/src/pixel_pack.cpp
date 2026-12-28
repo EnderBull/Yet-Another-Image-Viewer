@@ -682,6 +682,57 @@ FrameBuffer ResampleArea(const FrameBuffer& source, std::uint32_t width, std::ui
 }
 
 #if defined(_M_X64)
+static const auto& OpaquePeakBins() noexcept {
+    static const auto table = [] {
+        std::array<std::uint16_t, 32768> bins{};
+        for (std::size_t i = 0; i < bins.size(); ++i) {
+            bins[i] = HdrPeakHistogram::Bin(HalfToFloat(static_cast<std::uint16_t>(i)));
+        }
+        return bins;
+    }();
+    return table;
+}
+
+bool PackOpaquePqFrame(FrameBuffer& frame, const PackOptions& options, const void* source,
+                       LinearPqRowWriter write, float& peak) {
+    if (!source || !write || !HasF16c() || !frame.Valid() || frame.Format() != PixelFormat::Rgba16FloatPremultiplied ||
+        !options.hdrPeakSamples || options.transfer != TransferFunction::Pq) {
+        return false;
+    }
+    const auto width = frame.Width();
+    const auto height = frame.Height();
+    const auto pixels = static_cast<std::uint64_t>(width) * height;
+    const auto step = ((pixels + options.hdrPeakSamples - 1) / options.hdrPeakSamples) | 1u;
+    const auto* pq = PqTable().data();
+    const auto& m = PrimariesToBt709(options.primaries);
+    const auto& bins = OpaquePeakBins();
+    const unsigned workers = pixels >= 1'000'000 ? std::min(height, ScopedDecodeThreadLimit::Cap(6)) : 1;
+    std::array<HdrPeakHistogram, 6> histograms{};
+    RunRowBands(workers, workers, [&](unsigned begin, unsigned end) {
+        const auto first = height * begin / workers;
+        const auto stop = height * end / workers;
+        auto& histogram = histograms[begin];
+        // Match MeasureContentPeakNits' global sampling grid, including across
+        // band boundaries. Read each finished row while it is still in cache.
+        auto index = (static_cast<std::uint64_t>(first) * width + step - 1) / step * step;
+        for (auto y = first; y < stop; ++y) {
+            auto* row = reinterpret_cast<std::uint16_t*>(frame.Row(y));
+            write(source, y, row, pq, m);
+            const auto base = static_cast<std::uint64_t>(y) * width;
+            for (; index < base + width; index += step) {
+                const auto* p = row + 4 * (index - base);
+                const auto positive = [](std::uint16_t v) { return (v & 0x8000) ? 0u : v; };
+                histogram.Add(bins[std::max({positive(p[0]), positive(p[1]), positive(p[2])})]);
+            }
+        }
+    });
+    for (unsigned i = 1; i < workers; ++i) {
+        histograms[0].Merge(histograms[i]);
+    }
+    peak = histograms[0].PeakNits();
+    return true;
+}
+
 PackResult PackOpaquePqThumbnail(std::uint32_t sourceWidth, std::uint32_t sourceHeight,
                                 std::uint32_t width, std::uint32_t height, ColorPrimaries primaries,
                                 const void* source, OpaquePqRowReader readRow) {
@@ -699,13 +750,7 @@ PackResult PackOpaquePqThumbnail(std::uint32_t sourceWidth, std::uint32_t source
     BuildTaps(sourceWidth, width, xTaps, xWeights);
     BuildTaps(sourceHeight, height, yTaps, yWeights);
     const auto* halves = HalfTable();
-    static const auto peakBin = [] {
-        std::array<std::uint16_t, 32768> bins{};
-        for (std::size_t i = 0; i < bins.size(); ++i) {
-            bins[i] = HdrPeakHistogram::Bin(HalfToFloat(static_cast<std::uint16_t>(i)));
-        }
-        return bins;
-    }();
+    const auto& peakBin = OpaquePeakBins();
 
     struct Scratch {
         std::vector<std::uint16_t> encoded;

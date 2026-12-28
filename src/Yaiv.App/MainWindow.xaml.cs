@@ -2379,7 +2379,7 @@ public sealed partial class MainWindow : Window
         using NativeImage? frame = _animation.RenderFrame();
         if (frame is not null)
         {
-            Viewer.SetAnimationFrame(frame);
+            Viewer.SetAnimationFrame(frame, _animation);
         }
         UpdateAnimationStatus();
     }

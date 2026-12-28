@@ -138,6 +138,13 @@ using OpaquePqRowReader = void (*)(const void* source, std::uint32_t y, std::uin
 PackResult PackOpaquePqThumbnail(std::uint32_t sourceWidth, std::uint32_t sourceHeight,
                                 std::uint32_t width, std::uint32_t height, ColorPrimaries primaries,
                                 const void* source, OpaquePqRowReader readRow);
+
+// An opaque PQ decoder can write linear RGBA16F directly using the same
+// 16-bit PQ table and primary matrix as PackToScRgb.
+using LinearPqRowWriter = void (*)(const void* source, std::uint32_t y, std::uint16_t* rgba,
+                                   const float* pq, const Matrix3& matrix) noexcept;
+bool PackOpaquePqFrame(FrameBuffer& frame, const PackOptions& options, const void* source,
+                       LinearPqRowWriter write, float& peak);
 #endif
 
 // Downscales `frame` in place to fit the box when it is larger. Returns false

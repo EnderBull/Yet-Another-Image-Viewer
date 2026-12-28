@@ -4,6 +4,7 @@
 python tests/windows_hdr_animation.py reference.dll candidate.dll clip.apng clip.avif
 Add --replay before the DLLs on a high-memory machine with short, infinite 4K loops
 to force decode pressure, compare two complete cycles and check pause reclamation.
+Append --planes to --replay to require compact caching for the supplied PQ 4:2:0 AVIFs.
 Each clip must have at least three frames. No settings, display or files are changed.
 """
 import ctypes as c
@@ -100,7 +101,7 @@ class Player:
             self.handle = P()
 
 
-def compare(old, new, path, replay=False):
+def compare(old, new, path, replay=False, planes=False):
     players = []
     try:
         for api in (old, new):
@@ -111,6 +112,11 @@ def compare(old, new, path, replay=False):
         assert info.count >= 3 and info.plays != 1
         assert not replay or info.plays == 0
         cached_pixels = {}
+        # Opaque 4:2:0 AVIF stores the original 16-bit planes and regenerates
+        # the display pixels. Only the rolling window needs full RGBA16F.
+        avif = path.suffix.lower() == ".avif"
+        compact = avif and planes
+        plane_bytes = 2 * (info.width * info.height + 2 * ((info.width + 1) // 2) * ((info.height + 1) // 2))
 
         def check_frame(expected):
             x, y = a.state(), b.state()
@@ -120,8 +126,12 @@ def compare(old, new, path, replay=False):
                 assert bytes(i) == bytes(j), (path, expected, "frame metadata")
                 assert memcmp(left, right, i.bytes) == 0, (path, expected, "pixels")
                 if replay and y.playing and y.loops <= 2:
-                    assert cached_pixels.setdefault(expected, right) == right, (path, expected, "replay storage")
-            assert b.info().cached <= (8 << 30 if replay else max(640 << 20, 2 * i.bytes))
+                    cached_pixels.setdefault(expected, set()).add(right)
+            rolling = max(640 << 20, 2 * i.bytes)
+            limit = (8 << 30 if replay else rolling)
+            if compact or (avif and not replay):
+                limit = min(8 << 30, rolling + info.count * plane_bytes)
+            assert b.info().cached <= limit
 
         # A renderer may retain an old frame even after eviction and stream destruction.
         with a.image() as (original, first), b.image() as (_, held):
@@ -148,6 +158,10 @@ def compare(old, new, path, replay=False):
                 assert p.api.yaiv_anim_set_playing(p.handle, 0) == 0
             if replay:
                 assert len(cached_pixels) == info.count
+                if compact or (avif and any(len(v) > 1 for v in cached_pixels.values())):
+                    assert info.count * plane_bytes <= b.peak <= info.count * plane_bytes + 6 * original.bytes
+                else:
+                    assert all(len(v) == 1 for v in cached_pixels.values()), (path, "replay storage")
                 cached_pixels.clear()
                 deadline = time.monotonic() + 3
                 while b.info().cached > 640 << 20:
@@ -182,9 +196,12 @@ if __name__ == "__main__":
     replay = args[:1] == ["--replay"]
     if replay:
         args = args[1:]
+    planes = replay and args[:1] == ["--planes"]
+    if planes:
+        args = args[1:]
     if len(args) < 3 or not __debug__:
         sys.exit(__doc__)
     reference, candidate = map(bind, map(Path, args[:2]))
     assert reference._handle != candidate._handle, "supply distinct reference and candidate DLLs"
     for sample in args[2:]:
-        compare(reference, candidate, Path(sample), replay)
+        compare(reference, candidate, Path(sample), replay, planes)
