@@ -108,7 +108,10 @@ internal sealed class GalleryTransitionOverlay
         _onCompleted = onCompleted;
         _holdAtEnd = holdAtEnd;
         IsRunning = true;
-        _clock.Restart();
+        // Presenter changes may consume the first few frame intervals.
+        // A live viewer must get a frame at its exact starting position.
+        if (_image.Source == null) _clock.Reset();
+        else _clock.Restart();
         if (!_hooked)
         {
             _hooked = true;
@@ -141,8 +144,10 @@ internal sealed class GalleryTransitionOverlay
 
     private void OnRendering(object? sender, object e)
     {
+        if (!_clock.IsRunning) _clock.Start();
         double t = Math.Clamp(_clock.Elapsed.TotalSeconds / _durationSec, 0.0, 1.0);
-        double eased = _quintic ? 1.0 - Math.Pow(1.0 - t, 5) : 1.0 - Math.Pow(1.0 - t, 3);
+        double eased = _image.Source == null ? t * t * (3 - 2 * t) :
+            _quintic ? 1.0 - Math.Pow(1.0 - t, 5) : 1.0 - Math.Pow(1.0 - t, 3);
         Apply(eased);
         _onProgress?.Invoke(eased);
         if (t >= 1.0)

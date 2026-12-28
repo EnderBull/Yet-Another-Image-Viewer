@@ -325,6 +325,7 @@ public sealed partial class MainWindow : Window
             _infoImage = null;
             _thumbnails?.Dispose();
             _transition?.Cancel();
+            UnpinGallery();
             _galleryThumbs?.Dispose();
             _transfers?.Dispose();  // cancels running copies (their partial files are removed)
             _loader.Dispose();

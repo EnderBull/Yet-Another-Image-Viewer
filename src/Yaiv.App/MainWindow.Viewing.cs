@@ -246,6 +246,7 @@ public sealed partial class MainWindow
     private void SetDisplay(int mode)
     {
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
+        CancelPendingPresenter();
         if (_revealingViewer) _transition?.Cancel();
         if (_displayMode != 0)
         {
@@ -272,20 +273,38 @@ public sealed partial class MainWindow
             // Restore() raises Changed synchronously. Keep this internal resize out of
             // the persisted placement when the user closes the alternate view directly.
             var prior = _lastWindow;
-            if (_maximized) presenter.Restore();
-            var pos = AppWindow.Position;
-            _normalBounds = new RectInt32(pos.X, pos.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+            // Keep a maximized gallery in place. Restoring it here would
+            // move the selected thumbnail before the animation starts.
+            if (_maximized && mode == 2 && _galleryOrigin != null)
+                _normalBounds = null;
+            else
+            {
+                if (_maximized) presenter.Restore();
+                var pos = AppWindow.Position;
+                _normalBounds = new RectInt32(pos.X, pos.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+            }
             SetTitleBar(null);
-            ExtendsContentIntoTitleBar = false;
+            if (mode == 1 || _galleryOrigin == null) ExtendsContentIntoTitleBar = false;
             _displayMode = mode;
             if (prior != null) _lastWindow = prior with { Maximized = _maximized };
-            if (mode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+            if (mode == 2)
+            {
+                if (_galleryOrigin == null) AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+                else
+                {
+                    // Commit the new window bounds and the matching gallery
+                    // offset in the same rendering pass.
+                    _presenterPending = true;
+                    PositionPinnedGallery();
+                    CompositionTarget.Rendered += EnterFullScreenAfterLayout;
+                }
+            }
             else
             {
                 UpdateMinimumWindowSize();
                 presenter.SetBorderAndTitleBar(false, false);
                 WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), true);
-                Viewer.FrameReference = new SizeInt32(_normalBounds.Value.Width, _normalBounds.Value.Height);
+                Viewer.FrameReference = new SizeInt32(_normalBounds!.Value.Width, _normalBounds.Value.Height);
                 FitBorderless();
             }
         }
@@ -559,7 +578,7 @@ public sealed partial class MainWindow
             if (_displayMode == 2 && PhotoOverlay.Visibility == Visibility.Visible) PositionPhotoInfo();
         };
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
-        Viewer.RenderTransform = new TransformGroup { Children = { _angle, _entryScale } };
+        Viewer.RenderTransform = new TransformGroup { Children = { _angle, _entryTransform } };
         ContentHost.SizeChanged += (_,_) => { if (!_editing && Viewer.Turns % 2 != 0) SizeTurn(); };
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {

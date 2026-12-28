@@ -70,6 +70,7 @@ try {
     }
     Start-Sleep -Milliseconds 620
     $root = [AutomationElement]::FromHandle($trial.MainWindowHandle)
+    $fullBounds = $root.Current.BoundingRectangle
     Assert-Title 'b.ppm'
     if ((Read-Resolution) -ne '180 × 120') { throw 'resolution missing' }
     Send-TrialKey 72
@@ -89,18 +90,24 @@ try {
     if ((Read-Resolution) -ne '120 × 180') { throw 'rotation did not update the overlay' }
     Send-TrialKey 8
     Assert-Title (Split-Path $trialDir -Leaf)
+    $galleryBounds = $root.Current.BoundingRectangle
     Send-TrialKey 35
     Send-TrialKey 13
     Assert-Title 'c.jpg'
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'bad image lost fullscreen' }
     if (Read-Resolution) { throw 'stale overlay on error' }
     Send-TrialKey 8
     Send-TrialKey 36
     Send-TrialKey 13 110
     Send-TrialKey 8
     Assert-Title (Split-Path $trialDir -Leaf)
-    Send-TrialKey 13
+    if (!$root.Current.BoundingRectangle.Equals($galleryBounds)) { throw 'gallery window moved after interrupt' }
+    Send-TrialKey 13 650
     Assert-Title 'a.ppm'
-    'PASS fullscreen overlay, short list, selection, rotation, bad image and interrupted gallery transition'
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'fullscreen not restored' }
+    Send-TrialKey 8
+    if (!$root.Current.BoundingRectangle.Equals($galleryBounds)) { throw 'gallery window moved after reveal' }
+    'PASS fullscreen overlay, short list, selection, rotation, bad image, interrupted transition and window placement'
 } finally {
     if (!$trial.HasExited) {
         $null = $trial.CloseMainWindow()
