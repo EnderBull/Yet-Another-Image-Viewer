@@ -91,7 +91,7 @@ public sealed partial class FilmstripBar : UserControl
         IsHitTestVisible = false;
         Opacity = 0;
         RenderTransform = _revealTransform;
-        _revealTransform.Y = 18.0;
+        _revealTransform.Y = RevealDistance;
 
         RootPanel.PointerMoved += OnPointerMoved;
         RootPanel.PointerEntered += OnPointerMoved;
@@ -205,6 +205,19 @@ public sealed partial class FilmstripBar : UserControl
 
     /// <summary>True while the pointer is over the card, an item or the magnified hull.</summary>
     internal bool IsPointerInside => _pointerInside;
+
+    // A short slide keeps the full-screen card clear of the status bar even
+    // during the first and last frames of the reveal.
+    internal double RevealDistance
+    {
+        get => _revealDistance;
+        set
+        {
+            _revealDistance = value;
+            _revealTransform.Y = (1.0 - _reveal) * value;
+        }
+    }
+    private double _revealDistance = 18;
 
     internal bool MagnifyEnabled { get; set; } = true;
 
@@ -443,7 +456,7 @@ public sealed partial class FilmstripBar : UserControl
         }
         // Smooth nonlinear opacity & vertical lift (zero XAML transition hitch).
         Opacity = _reveal;
-        _revealTransform.Y = (1.0 - _reveal) * 18.0;
+        _revealTransform.Y = (1.0 - _reveal) * RevealDistance;
         if (_reveal <= 0.002 && !_shown)
         {
             _thumbnails?.SetWanted([]);

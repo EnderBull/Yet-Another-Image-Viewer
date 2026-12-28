@@ -2707,12 +2707,8 @@ public sealed partial class MainWindow : Window
             return;  // Phase 5: no floating controls / filmstrip while editing
         }
         Point p = e.GetCurrentPoint(ContentHost).Position;
-        if (_displayMode != 0 && OverDrawer(p.X))
-        {
-            _pointerInFilmstripZone = false;
-            if (_filmstrip?.IsShown == true && !_filmstrip.IsPointerInside) RestartFilmstripHideTimer();
-        }
-        else UpdateFilmstripProximity(p);
+        // In full screen RootGrid tracks both the content and its sibling status bar.
+        if (_displayMode != 2) UpdateFilmstripProximity(p);
         // Cancel top-corner magnetic capture near the title bar boundary so heading up to
         // click "返回" / "编辑" / "设置" never pulls the floating tree button under the cursor.
         bool allowTopMagnet = p.Y >= 12.0;
@@ -2728,11 +2724,7 @@ public sealed partial class MainWindow : Window
     private void OnContentPointerExited(object sender, PointerRoutedEventArgs e)
     {
         Point zero = new(0, 0);
-        _pointerInFilmstripZone = false;
-        if (_filmstrip?.IsShown == true && !_filmstrip.IsPointerInside)
-        {
-            RestartFilmstripHideTimer();
-        }
+        if (_displayMode != 2) LeaveFilmstripZone();
         if (_viewerMode)
         {
             TreeGlassButton.UpdateProximity(zero, ContentHost, pointerInsideHost: false);
@@ -3123,7 +3115,7 @@ public sealed partial class MainWindow : Window
         bool modal = _settingsOpen || _deleteDialogOpen || _editing;
         double height = ContentHost.ActualHeight;
         double stripTop = _filmstrip?.IsShown == true
-            ? height - 10.0 - FilmstripBar.TotalHeight
+            ? height - FilmstripHost.Margin.Bottom - FilmstripBar.TotalHeight
             : double.PositiveInfinity;
         const double TopButtonsBottom = 12.0 + 42.0 + 8.0;
         double middleButtonsBottom = height * 0.5 + 24.0 + 10.0;
@@ -3766,7 +3758,11 @@ public sealed partial class MainWindow : Window
     {
         double left = _treeOpen ? 260.0 + 12.0 : 12.0;
         double right = _infoOpen ? 320.0 + 12.0 : 12.0;
-        FilmstripHost.Margin = new Thickness(left, 0, right, 10);
+        // Reserve the status bar even when it is hidden so the dock never
+        // moves away from the pointer as the bar appears.
+        double bottom = 10 + (_displayMode == 2 ? StatusBar.Height : 0);
+        FilmstripHost.Margin = new Thickness(left, 0, right, bottom);
+        if (_filmstrip != null) _filmstrip.RevealDistance = _displayMode == 2 ? 6 : 18;
     }
 
     private bool FilmstripAllowed => _viewerMode && _list is not null && _list.Count >= 1 && !_settingsOpen &&
@@ -3775,7 +3771,8 @@ public sealed partial class MainWindow : Window
     private void UpdateFilmstripProximity(Point p)
     {
         double height = ContentHost.ActualHeight;
-        _pointerInFilmstripZone = height > 0 && p.Y >= height - FilmstripSenseHeight - 10.0;
+        _pointerInFilmstripZone = height > 0 && p.Y >= height - FilmstripSenseHeight - FilmstripHost.Margin.Bottom &&
+                                  (_displayMode == 0 || !OverDrawer(p.X));
         if (_pointerInFilmstripZone && FilmstripAllowed)
         {
             _filmstripHideTimer.Stop();
@@ -3789,6 +3786,12 @@ public sealed partial class MainWindow : Window
         {
             _filmstripHideTimer.Stop();
         }
+    }
+
+    private void LeaveFilmstripZone()
+    {
+        _pointerInFilmstripZone = false;
+        if (_filmstrip?.IsShown == true && !_filmstrip.IsPointerInside) RestartFilmstripHideTimer();
     }
 
     private void RestartFilmstripHideTimer()
@@ -3840,7 +3843,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Toasts sit above the filmstrip card while it is up (they are drawn on top of it anyway).</summary>
     private void UpdateToastOffsets()
     {
-        double bottom = _filmstrip?.IsShown == true ? 10.0 + FilmstripBar.CardHeight + 12.0 : 20.0;
+        double bottom = _filmstrip?.IsShown == true ? FilmstripHost.Margin.Bottom + FilmstripBar.CardHeight + 12.0 : 20.0;
         UndoToast.Margin = new Thickness(0, 0, 0, bottom);
         bool undoVisible = UndoToast.IsHitTestVisible;
         HintToast.Margin = new Thickness(0, 0, 0, undoVisible ? bottom + 52.0 : bottom);

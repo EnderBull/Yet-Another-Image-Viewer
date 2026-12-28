@@ -78,6 +78,7 @@ public sealed partial class MainWindow
         }
         StatusBar.Visibility = free && p.Y >= RootGrid.ActualHeight - 43
             ? Visibility.Visible : Visibility.Collapsed;
+        if (_displayMode == 2 && _viewerMode && !_editing) UpdateFilmstripProximity(p);
 
         if (!idleMouse || !CanOpenFromEdge || p.X < 0 || p.X > 4 || p.Y < 56 || p.Y >= RootGrid.ActualHeight - 48)
         {

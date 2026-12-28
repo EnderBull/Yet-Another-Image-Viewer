@@ -300,6 +300,8 @@ public sealed partial class MainWindow
         AppTitleBar.Background = plain ? _titleBackground : StatusBar.Background;
         AppTitleBar.Visibility = StatusBar.Visibility = plain ? Visibility.Visible : Visibility.Collapsed;
         _edgeTimer?.Stop();
+        UpdateFilmstripMargins();
+        UpdateToastOffsets();
         RefreshTreePictures();
         UpdateOverlayBounds();
         UpdateTitleBarInsets();
@@ -547,6 +549,7 @@ public sealed partial class MainWindow
         RootGrid.PointerExited += (_, _) =>
         {
             _edgeTimer?.Stop();
+            if (_displayMode == 2) LeaveFilmstripZone();
             if (_treeOpen) _tree?.PointerLeftPanel();
         };
         RootGrid.AddHandler(UIElement.PointerPressedEvent,
