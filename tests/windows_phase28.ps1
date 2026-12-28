@@ -31,6 +31,8 @@ public static class ViewTrial {
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, int key, int flags);
     [DllImport("user32.dll")] static extern int MapVirtualKey(int key, int mode);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
     public static void Key(IntPtr root, int pid, int key) {
         var info = new Gui {size=Marshal.SizeOf<Gui>()};
         uint thread = GetWindowThreadProcessId(root, out int owner);
@@ -59,6 +61,14 @@ function Send-TrialKey([int]$key, [int]$delay = 380) {
 }
 function Assert-Title([string]$expected) {
     if (!$root.Current.Name.StartsWith($expected)) { throw "Expected $expected, got $($root.Current.Name)" }
+}
+function Assert-GalleryRestored {
+    Assert-Title (Split-Path $trialDir -Leaf)
+    for ($i = 0; $i -lt 20; $i++) {
+        if ($root.Current.BoundingRectangle.Equals($galleryBounds)) { return }
+        Start-Sleep -Milliseconds 30
+    }
+    throw "Gallery bounds changed from $galleryBounds to $($root.Current.BoundingRectangle)"
 }
 $trial = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -ArgumentList ('"' + $trialDir + '/b.ppm"') -WindowStyle Hidden -PassThru
 try {
@@ -100,14 +110,34 @@ try {
     Send-TrialKey 36
     Send-TrialKey 13 110
     Send-TrialKey 8
-    Assert-Title (Split-Path $trialDir -Leaf)
-    if (!$root.Current.BoundingRectangle.Equals($galleryBounds)) { throw 'gallery window moved after interrupt' }
+    Assert-GalleryRestored
     Send-TrialKey 13 650
     Assert-Title 'a.ppm'
     if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'fullscreen not restored' }
     Send-TrialKey 8
-    if (!$root.Current.BoundingRectangle.Equals($galleryBounds)) { throw 'gallery window moved after reveal' }
-    'PASS fullscreen overlay, short list, selection, rotation, bad image, interrupted transition and window placement'
+    Assert-GalleryRestored
+    Send-TrialKey 13 650
+    Send-TrialKey 39
+    Assert-Title 'b.ppm'
+    Send-TrialKey 8
+    Assert-GalleryRestored
+    Send-TrialKey 13 650
+    Assert-Title 'b.ppm'
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'lost fullscreen after changing photo' }
+    Send-TrialKey 8
+    Assert-GalleryRestored
+    $null = [ViewTrial]::ShowWindow($trial.MainWindowHandle, 3)
+    Start-Sleep -Milliseconds 450
+    $maxBounds = $root.Current.BoundingRectangle
+    Send-TrialKey 13 650
+    Assert-Title 'b.ppm'
+    Send-TrialKey 8 650
+    if (![ViewTrial]::IsZoomed($trial.MainWindowHandle) -or !$root.Current.BoundingRectangle.Equals($maxBounds)) {
+        throw 'maximized gallery lost its placement'
+    }
+    $null = [ViewTrial]::ShowWindow($trial.MainWindowHandle, 9)
+    Assert-GalleryRestored
+    'PASS fullscreen overlay, short list, selection, rotation, bad image, interrupted transition, changed photo, maximized and normal placement'
 } finally {
     if (!$trial.HasExited) {
         $null = $trial.CloseMainWindow()

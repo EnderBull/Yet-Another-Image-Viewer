@@ -52,6 +52,7 @@ public sealed partial class MainWindow
 
     private void UpdateOverlayPointer(PointerRoutedEventArgs e)
     {
+        if (_returningToGrid) return;
         if (AnyDialogOpen || _closing)
         {
             _edgeTimer?.Stop();

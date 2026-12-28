@@ -28,6 +28,7 @@ internal sealed class GalleryTransitionOverlay
     private Rect _from;
     private Rect _to;
     private double _durationSec;
+    private double _viewerElapsed;
     private bool _quintic;
     private Action<double>? _onProgress;
     private Action? _onCompleted;
@@ -110,7 +111,11 @@ internal sealed class GalleryTransitionOverlay
         IsRunning = true;
         // Presenter changes may consume the first few frame intervals.
         // A live viewer must get a frame at its exact starting position.
-        if (_image.Source == null) _clock.Reset();
+        if (_image.Source == null)
+        {
+            _viewerElapsed = 0;
+            _clock.Reset();
+        }
         else _clock.Restart();
         if (!_hooked)
         {
@@ -145,7 +150,17 @@ internal sealed class GalleryTransitionOverlay
     private void OnRendering(object? sender, object e)
     {
         if (!_clock.IsRunning) _clock.Start();
-        double t = Math.Clamp(_clock.Elapsed.TotalSeconds / _durationSec, 0.0, 1.0);
+        double elapsed = _clock.Elapsed.TotalSeconds;
+        if (_image.Source == null)
+        {
+            // A slow window change or decode should not skip half the zoom.
+            // Allow up to two 60 Hz intervals per tick. The watchdog still
+            // bounds the duration if rendering stops altogether.
+            _viewerElapsed += Math.Min(elapsed, 1.0 / 30);
+            _clock.Restart();
+            elapsed = _viewerElapsed;
+        }
+        double t = Math.Clamp(elapsed / _durationSec, 0.0, 1.0);
         double eased = _image.Source == null ? t * t * (3 - 2 * t) :
             _quintic ? 1.0 - Math.Pow(1.0 - t, 5) : 1.0 - Math.Pow(1.0 - t, 3);
         Apply(eased);

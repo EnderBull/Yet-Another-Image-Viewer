@@ -324,6 +324,7 @@ public sealed partial class MainWindow : Window
             _infoImage?.Dispose();
             _infoImage = null;
             _thumbnails?.Dispose();
+            FinishGalleryReturn();
             _transition?.Cancel();
             UnpinGallery();
             _galleryThumbs?.Dispose();
@@ -1843,6 +1844,7 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        FinishGalleryReturn();
         if (_confirmingClose || _closing)
         {
             return;

@@ -398,6 +398,14 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
         try
         {
+            if (bitmap != null && _cards.TryGetValue(index, out var card) &&
+                card.Picture is { ActualWidth: > 0, ActualHeight: > 0 } image && image.Source == bitmap)
+            {
+                // Use the laid-out image. Fractional display scales can round
+                // its origin and size differently from the logical tile.
+                rect = image.TransformToVisual(relativeTo).TransformBounds(new Rect(0, 0, image.ActualWidth, image.ActualHeight));
+                return rect.Width > 0 && rect.Height > 0;
+            }
             GeneralTransform t = ItemsCanvas.TransformToVisual(relativeTo);
             rect = t.TransformBounds(picture);
             return rect.Width > 0 && rect.Height > 0;
@@ -1835,6 +1843,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
 
         public Grid Root { get; }
+        public Image Picture => _picture;
 
         public void ApplySize(double tile, double pad, double nameHeight)
         {

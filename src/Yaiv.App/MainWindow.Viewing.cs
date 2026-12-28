@@ -258,7 +258,15 @@ public sealed partial class MainWindow
                 SetMaximizedFrame(null);
                 WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), false);
             }
-            if (_displayMode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+            // A return animation can already have restored the presenter
+            // while holding the photo in full-screen coordinates.
+            if (_displayMode == 2 && AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen)
+                AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+            if (_fullScreenGallery is { } gallery)
+            {
+                _fullScreenGallery = null;
+                WindowChrome.RestorePlacement(WindowNative.GetWindowHandle(this), gallery.Placement);
+            }
             _displayMode = 0;
             if (AppWindow.Presenter is OverlappedPresenter old) old.SetBorderAndTitleBar(true, true);
             ExtendsContentIntoTitleBar = true;
