@@ -66,6 +66,42 @@ public sealed partial class MainWindow
     private bool _cacheListBound;
     private bool _galleryDialogOpen;
     private bool _transitionFrameShown;
+    private bool _waitingWithGallery;
+    private readonly ScaleTransform _entryScale = new();
+    private bool _revealingViewer;
+
+    private void CompleteGalleryHandoff()
+    {
+        _transitionFrameShown = true;
+        _transition?.Release();
+        if (!_waitingWithGallery) return;
+        _waitingWithGallery = false;
+        if (_displayMode != 2 || !Viewer.HasImage || _closing)
+        {
+            FinishViewerReveal();
+            return;
+        }
+        // Animate the real image about the live viewport centre. No thumbnail
+        // coordinates or pre-resize window dimensions enter this transform.
+        _revealingViewer = true;
+        _transition!.RevealViewer(TimeSpan.FromMilliseconds(250), progress =>
+        {
+            _entryScale.ScaleX = _entryScale.ScaleY = .90 + .10 * progress;
+            Viewer.Opacity = Math.Min(1, progress * 1.4);
+            GalleryHost.Opacity = 1 - progress;
+        }, FinishViewerReveal);
+    }
+
+    private void FinishViewerReveal()
+    {
+        _revealingViewer = false;
+        _entryScale.ScaleX = _entryScale.ScaleY = 1;
+        Viewer.Opacity = 1;
+        GalleryHost.Opacity = 1;
+        GalleryHost.IsHitTestVisible = true;
+        GalleryHost.Visibility = Visibility.Collapsed;
+        ReleaseGalleryImages(_currentPath);
+    }
     private double _treeWidthAtDragStart;
     private double _pendingTreeWidth = -1;
     private bool _treeDragHooked;
@@ -383,6 +419,10 @@ public sealed partial class MainWindow
     /// <summary>Leaves the viewer (if shown) and makes the grid + docked tree visible.</summary>
     private void ShowGalleryVisuals()
     {
+        if (_revealingViewer) _transition?.Cancel();
+        _waitingWithGallery = false;
+        Viewer.Opacity = 1;
+        GalleryHost.IsHitTestVisible = true;
         bool wasWelcome = IsWelcomeMode;
         bool previousTreeCollapsed = DockedTreeCollapsed;
         LeaveViewerForGallery();
@@ -446,8 +486,8 @@ public sealed partial class MainWindow
         _viewerMode = false;
         ToolTipService.SetToolTip(CacheSettingsButton, "设置 (Ctrl+,)");
         ResetDds(null);
-        Viewer.Clear();
         Viewer.Visibility = Visibility.Collapsed;
+        Viewer.Clear();
         StatusBar.Visibility = Visibility.Collapsed;
         EditButton.Visibility = Visibility.Collapsed;
         PrevGlassButton.Visibility = Visibility.Collapsed;
@@ -460,6 +500,10 @@ public sealed partial class MainWindow
     /// <summary>Hides the grid (a single picture was opened, or back to the welcome canvas).</summary>
     private void HideGalleryVisuals()
     {
+        if (_revealingViewer) _transition?.Cancel();
+        _waitingWithGallery = false;
+        Viewer.Opacity = 1;
+        GalleryHost.IsHitTestVisible = true;
         _galleryReturn = null;
         _galleryMode = false;
         ReleaseGalleryImages();
@@ -469,10 +513,10 @@ public sealed partial class MainWindow
         GalleryHost.Visibility = Visibility.Collapsed;
     }
 
-    private void ReleaseGalleryImages()
+    private void ReleaseGalleryImages(string? keepPath = null)
     {
         _gallery?.SuspendImages();
-        _galleryThumbs?.ClearMemory();
+        _galleryThumbs?.ClearMemory(keepPath);
     }
 
     private void InvalidateRescannedThumbnails()
@@ -596,12 +640,14 @@ public sealed partial class MainWindow
         transition.Cancel();
         int display = _galleryReturn?.Borderless == true ? 1 : AppConfig.Browse.WindowDisplay;
         _galleryReturn = null;
-        bool measured = _gallery.TryGetCardImageRect(entry.EntryIndex, ContentHost, out Rect from, out var bitmap);
+        Rect from = default;
+        Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap? bitmap = null;
+        bool measured = display == 0 && _gallery.TryGetCardImageRect(entry.EntryIndex, ContentHost, out from, out bitmap);
         uint sourceWidth = 0;
         uint sourceHeight = 0;
-        bool sized = _galleryThumbs?.TryGetSourceSize(entry.ThumbnailPath, out sourceWidth, out sourceHeight) == true;
+        bool sized = measured && _galleryThumbs?.TryGetSourceSize(entry.ThumbnailPath, out sourceWidth, out sourceHeight) == true;
 
-        // Switch to the viewer underneath the flying photo.
+        // Prepare the viewer underneath the gallery.
         _galleryMode = false;
         _galleryThumbs?.CancelAll();
         _list.Select(listIndex);
@@ -616,9 +662,20 @@ public sealed partial class MainWindow
         UpdateBackButton();
         _shownIndex = -1;
         _transitionFrameShown = false;
+        if (display == 2)
+        {
+            // The presenter's final size arrives asynchronously. Never zoom
+            // from a card measured in the old window into the new monitor.
+            // Keep the gallery until the actual viewer has drawn its frame.
+            _waitingWithGallery = true;
+            Viewer.Opacity = 0;
+            GalleryHost.IsHitTestVisible = false;
+            ShowIndex(listIndex);
+            return;
+        }
         ShowIndex(listIndex);
 
-        if (display == 1 || !measured || bitmap is null || !sized || (_astroGridEnabled && IsAstroGridPath(entry.PrimaryPath)))
+        if (!measured || bitmap is null || !sized || (_astroGridEnabled && IsAstroGridPath(entry.PrimaryPath)))
         {
             GalleryHost.Visibility = Visibility.Collapsed;
             ReleaseGalleryImages();
@@ -680,6 +737,7 @@ public sealed partial class MainWindow
         _transition?.Cancel();
         string? current = _currentPath;
         bool borderless = _displayMode == 1;
+        bool fullScreen = _displayMode == 2;
         _galleryReturn = current is null ? null : new(current, borderless);
         bool galleryExisted = _gallery is not null;
         ThumbnailGalleryView gallery = EnsureGallery();
@@ -723,43 +781,27 @@ public sealed partial class MainWindow
         ShowGalleryVisuals();
         RebuildGallery(current, resetScroll: !galleryExisted, allowReuse: true);
         int index = current is null ? -1 : gallery.IndexOfPath(current);
-        GalleryHost.Opacity = 0.0;
-        GalleryHost.UpdateLayout();
+        RootGrid.UpdateLayout();
         gallery.FocusEntry(index, select: true, center: true);
         GalleryHost.UpdateLayout();
         gallery.Focus(FocusState.Programmatic);
 
-        if (borderless)
-        {
-            GalleryHost.Opacity = 1;
-            return;
-        }
+        if (borderless) return;
+        // The old viewer has been cleared. Never fade the only remaining
+        // surface up from zero when there is no card to cover the gap.
         if (haveFrom && index >= 0 && gallery.TryGetCardImageRect(index, ContentHost, out Rect to, out var bitmap) &&
             bitmap is not null)
         {
+            if (fullScreen)
+            {
+                double scale = Math.Min(ContentHost.ActualWidth / from.Width, ContentHost.ActualHeight / from.Height);
+                from = new Rect((ContentHost.ActualWidth - from.Width * scale) / 2,
+                    (ContentHost.ActualHeight - from.Height * scale) / 2, from.Width * scale, from.Height * scale);
+            }
             transition.Play(bitmap, from, to, ReturnTransition, quintic: false,
-                onProgress: p => GalleryHost.Opacity = p,
+                onProgress: fullScreen ? null : p => GalleryHost.Opacity = p,
                 onCompleted: () => GalleryHost.Opacity = 1.0);
         }
-        else
-        {
-            FadeInGallery();  // no measurable target: plain cross-fade, never a stuck overlay
-        }
-    }
-
-    private void FadeInGallery()
-    {
-        var clock = Stopwatch.StartNew();
-        void Tick(object? sender, object e)
-        {
-            double t = Math.Clamp(clock.Elapsed.TotalSeconds / 0.2, 0, 1);
-            GalleryHost.Opacity = 1 - Math.Pow(1 - t, 3);
-            if (t >= 1)
-            {
-                CompositionTarget.Rendering -= Tick;
-            }
-        }
-        CompositionTarget.Rendering += Tick;
     }
 
     // ================================================================== context menu & actions

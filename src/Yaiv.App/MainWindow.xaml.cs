@@ -253,7 +253,12 @@ public sealed partial class MainWindow : Window
         Viewer.WindowHandle = WindowNative.GetWindowHandle(this);
         Viewer.DisplayChanged += (_, _) => UpdateImageTools();
         Viewer.VectorRasterWanted += OnVectorRasterWanted;
-        Viewer.RendererStateChanged += (_, _) => UpdateFloatingBackdropMode();
+        Viewer.FirstFramePresented += CompleteGalleryHandoff;
+        Viewer.RendererStateChanged += (_, _) =>
+        {
+            UpdateFloatingBackdropMode();
+            if (Viewer.HasPresentedImage) CompleteGalleryHandoff();
+        };
         Viewer.DisplayIssue += (_, message) => ShowHint(message);
         StatusBar.SizeChanged += (_, _) => UpdateStatusBarLayout();
 
@@ -279,6 +284,7 @@ public sealed partial class MainWindow : Window
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
+                _edgeTimer?.Stop();
                 ReleaseHeldKey();  // a key-up may never arrive while another window has focus
                 _tree?.StopAutoScroll();
             }
@@ -288,6 +294,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            _edgeTimer?.Stop();
             _vectorRequest?.Cancel();
             if (AppConfig.Browse.RememberWindow && _lastWindow is { } last)
             {
@@ -646,7 +653,7 @@ public sealed partial class MainWindow : Window
         }
         AppWindowTitleBar titleBar = AppWindow.TitleBar;
         double leftInset = titleBar.LeftInset / scale;
-        double rightInset = _displayMode == 1 ? 138 : titleBar.RightInset / scale;
+        double rightInset = _displayMode switch { 1 => 138, 2 => 92, _ => titleBar.RightInset / scale };
         TitleLeftButtons.Margin = new Thickness(leftInset + 6.0, 0, 0, 0);
         TitleDragArea.Margin = new Thickness(0, 0, rightInset, 0);
         double leftOccupied = TitleLeftButtons.Visibility == Visibility.Visible
@@ -676,6 +683,7 @@ public sealed partial class MainWindow : Window
         if (index >= 0)
         {
             _filmstrip?.SetCurrent(index, animate: true);
+            _tree?.SelectPicture(index);
         }
     }
 
@@ -1036,6 +1044,7 @@ public sealed partial class MainWindow : Window
                 EnterViewerMode();
                 _list?.Dispose();
                 _list = null;
+                RefreshFilmstripSource();
                 _emptyGalleryDirectory = null;
                 _currentIndex = -1;
                 _shownIndex = -1;
@@ -1049,13 +1058,16 @@ public sealed partial class MainWindow : Window
             var list = new NativeImageList();
             if (isFile && _book != null) list.SetSort(Interop.SortKey.NaturalName, false);
             else list.SetSort(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
-            GalleryBuildOptions? galleryOptions = isFile ? null : GalleryBuildOptions.Capture(AppConfig.Gallery);
+            bool fullFolder = !isFile && fromTree && _viewerMode && _displayMode == 2;
+            int selection = _currentIndex;
+            GalleryBuildOptions? galleryOptions = isFile || fullFolder ? null : GalleryBuildOptions.Capture(AppConfig.Gallery);
             var openingBook = _book;
             var (status, galleryModel) = await Task.Run(() =>
                 openingBook != null && isFile && !openingBook.CompleteIndex()
                     ? (NativeStatus.IoError, null)
                     : OpenGalleryModel(list, path, galleryOptions));
-            if (generation != _openGeneration)
+            if (generation != _openGeneration || (fullFolder &&
+                (!_viewerMode || _displayMode != 2 || _editing || selection != _currentIndex)))
             {
                 list.Dispose();  // a newer open superseded this one
                 return;
@@ -1098,6 +1110,19 @@ public sealed partial class MainWindow : Window
             _list = list;
             InvalidateRescannedThumbnails();
             _emptyGalleryDirectory = openEmptyGallery ? path : null;
+            if (fullFolder)
+            {
+                list.Select(0);
+                EnsureCache()?.SetList(list);
+                _cacheListBound = true;
+                _currentIndex = 0;
+                RefreshFilmstripSource();
+                RememberBrowseFolder(path);
+                UpdateBackButton();
+                ShowIndex(0);
+                if (_treeOpen) _ = _tree!.RevealAsync(path);
+                return;
+            }
             if (!isFile)
             {
                 // Phase 6 (decision Q17): a folder opens in the thumbnail grid. The prefetch
@@ -1208,11 +1233,17 @@ public sealed partial class MainWindow : Window
         InfoGlassButton.Visibility = Visibility.Visible;
         UpdateBackButton();
         UpdateFloatingBackdropMode();
-        if (requestedDisplay == 1) SetDisplay(1);
+        // Start the presenter change before requesting the first frame.
+        if (requestedDisplay is 1 or 2)
+        {
+            SetDisplay(display);
+            RootGrid.UpdateLayout();
+            return;
+        }
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!_viewerMode || _editing || _closing) return;
-            if (requestedDisplay != 1) SetDisplay(display);
+            SetDisplay(display);
             Viewer.Focus(FocusState.Programmatic);
         });
     }
@@ -1974,8 +2005,8 @@ public sealed partial class MainWindow : Window
     private void OnImageShown(string path, NativeImage? image, bool playback)
     {
         if (_displayMode == 1 && image != null) FitBorderless();
-        _transitionFrameShown = true;
-        _transition?.Release();  // Phase 6: the real picture is on screen, drop the flying copy
+        QueuePhotoInfo();
+        if (!Viewer.HasImage || Viewer.HasPresentedImage) CompleteGalleryHandoff();
         StopAnimationPlayback();
         ResetDds(image);
         _icoSizes = Array.Empty<NativeSubImage>();
@@ -2676,7 +2707,12 @@ public sealed partial class MainWindow : Window
             return;  // Phase 5: no floating controls / filmstrip while editing
         }
         Point p = e.GetCurrentPoint(ContentHost).Position;
-        UpdateFilmstripProximity(p);
+        if (_displayMode != 0 && OverDrawer(p.X))
+        {
+            _pointerInFilmstripZone = false;
+            if (_filmstrip?.IsShown == true && !_filmstrip.IsPointerInside) RestartFilmstripHideTimer();
+        }
+        else UpdateFilmstripProximity(p);
         // Cancel top-corner magnetic capture near the title bar boundary so heading up to
         // click "返回" / "编辑" / "设置" never pulls the floating tree button under the cursor.
         bool allowTopMagnet = p.Y >= 12.0;
@@ -3083,6 +3119,7 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void UpdateGlassSuppression()
     {
+        UpdateOverlayBounds();
         bool modal = _settingsOpen || _deleteDialogOpen || _editing;
         double height = ContentHost.ActualHeight;
         double stripTop = _filmstrip?.IsShown == true
@@ -3382,7 +3419,7 @@ public sealed partial class MainWindow : Window
 
     private void ToggleTree() => SetTreeOpen(!_treeOpen);
 
-    private void SetTreeOpen(bool open)
+    private void SetTreeOpen(bool open, bool fromEdge = false)
     {
         if (open == _treeOpen)
         {
@@ -3398,6 +3435,7 @@ public sealed partial class MainWindow : Window
             };
             _tree.SetSortState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending);
             _tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);
+            _tree.PictureInvoked += OnFilmstripItemInvoked;
             _tree.SetCloseTip(ViewTip("关闭目录", ViewAction.Tree));
             _tree.CloseRequested += (_, _) => SetTreeOpen(false);
             HookTreeCommon(_tree);  // Phase 6: pinned folders + drop target
@@ -3413,7 +3451,9 @@ public sealed partial class MainWindow : Window
             TreeHost.Children.Add(_tree);
         }
         _treeOpen = open;
-        _tree?.SetOpen(open);
+        _edgeTimer?.Stop();
+        _tree?.SetOpen(open, fromEdge);
+        RefreshTreePictures();
         if (open)
         {
             string? directory = _list?.Directory ??
@@ -3678,7 +3718,7 @@ public sealed partial class MainWindow : Window
         {
             return _filmstrip;
         }
-        _thumbnails = new ThumbnailCache(DispatcherQueue);
+        _thumbnails ??= new ThumbnailCache(DispatcherQueue);
         _filmstrip = new FilmstripBar
         {
             UseGpuBackdrop = UseFloatingGpuBackdrop,
@@ -3708,6 +3748,7 @@ public sealed partial class MainWindow : Window
 
     private void RefreshFilmstripSource()
     {
+        RefreshTreePictures();
         if (_filmstrip is null)
         {
             return;

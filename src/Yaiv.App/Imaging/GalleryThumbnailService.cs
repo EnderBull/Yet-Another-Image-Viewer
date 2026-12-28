@@ -200,13 +200,21 @@ internal sealed class GalleryThumbnailService : IDisposable
     public void CancelAll() => SetWanted(Array.Empty<(string, int)>());
 
     /// <summary>UI thread: drops the memory cache (e.g. the disk cache was cleared in the settings).</summary>
-    public void ClearMemory()
+    public void ClearMemory(string? keepPath = null)
     {
+        // Retain at most the opened card for the reverse zoom, never an
+        // additional full-resolution image. Rescans still clear everything.
+        var keep = keepPath != null && _entries.TryGetValue(keepPath, out var node) ? node.Value : null;
         CancelAll();
         _entries.Clear();
         _lru.Clear();
         _failed.Clear();
         _bytes = 0;
+        if (keep is not null)
+        {
+            _entries[keepPath!] = _lru.AddFirst(keep);
+            _bytes = keep.Bytes;
+        }
     }
 
     public void Dispose()

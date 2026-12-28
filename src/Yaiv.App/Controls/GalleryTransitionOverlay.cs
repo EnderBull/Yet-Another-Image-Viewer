@@ -16,7 +16,7 @@ namespace Yaiv.App.Controls;
 /// caller cross-fades the grid through the progress callback. A watchdog completes the
 /// transition even if no frame is ever rendered (minimised window), and <see cref="Cancel"/>
 /// always leaves the layer empty: the overlay can never stay stuck on screen.
-/// Windows-only UI: statically written, to be verified on Windows 11.
+/// The same clock can reveal the actual full-screen viewer without flying a card.
 /// </summary>
 internal sealed class GalleryTransitionOverlay
 {
@@ -85,15 +85,28 @@ internal sealed class GalleryTransitionOverlay
         }
         _from = from;
         _to = to;
+        _image.Source = source;
+        _image.Opacity = 1.0;
+        _image.Visibility = Visibility.Visible;
+        Apply(0.0);
+        Start(duration, quintic, onProgress, onCompleted, holdAtEnd);
+    }
+
+    public void RevealViewer(TimeSpan duration, Action<double> onProgress, Action onCompleted)
+    {
+        Cancel();
+        onProgress(0);
+        Start(duration, false, onProgress, onCompleted, false);
+    }
+
+    private void Start(TimeSpan duration, bool quintic, Action<double>? onProgress,
+                       Action? onCompleted, bool holdAtEnd)
+    {
         _durationSec = Math.Max(0.05, duration.TotalSeconds);
         _quintic = quintic;
         _onProgress = onProgress;
         _onCompleted = onCompleted;
         _holdAtEnd = holdAtEnd;
-        _image.Source = source;
-        _image.Opacity = 1.0;
-        _image.Visibility = Visibility.Visible;
-        Apply(0.0);
         IsRunning = true;
         _clock.Restart();
         if (!_hooked)
@@ -140,6 +153,7 @@ internal sealed class GalleryTransitionOverlay
 
     private void Apply(double t)
     {
+        if (_image.Source == null) return;
         double x = _from.X + (_to.X - _from.X) * t;
         double y = _from.Y + (_to.Y - _from.Y) * t;
         double w = _from.Width + (_to.Width - _from.Width) * t;

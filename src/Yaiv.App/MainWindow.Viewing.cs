@@ -120,6 +120,7 @@ public sealed partial class MainWindow
         _turnAnimation = null;
         previous?.Stop();
         Viewer.Turns = turns;
+        QueuePhotoInfo();
         SizeTurn();
         _angle.Angle = turns * 90;
         if (!animate)
@@ -207,6 +208,13 @@ public sealed partial class MainWindow
             case ViewAction.RotateLeft: Turn(-1); break;
             case ViewAction.Borderless: ToggleDisplay(1); break;
             case ViewAction.FullScreen: ToggleDisplay(2); break;
+            case ViewAction.FullScreenInfo:
+                AppConfig.Browse.FullScreenInfo = !AppConfig.Browse.FullScreenInfo;
+                RefreshPhotoInfo();
+                if (!AppConfig.TrySave(out var error)) ShowHint($"设置保存失败：{error}");
+                else if (_displayMode != 2)
+                    ShowHint(AppConfig.Browse.FullScreenInfo ? "已开启全屏图片信息" : "已关闭全屏图片信息");
+                break;
             case ViewAction.Edit: _ = EnterEditorAsync(); break;
             case ViewAction.Gallery: RequestGalleryBack(); break;
             case ViewAction.First: Navigate(NavCommand.First, false); break;
@@ -238,6 +246,7 @@ public sealed partial class MainWindow
     private void SetDisplay(int mode)
     {
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
+        if (_revealingViewer) _transition?.Cancel();
         if (_displayMode != 0)
         {
             if (_displayMode == 1)
@@ -284,15 +293,18 @@ public sealed partial class MainWindow
         SetViewTip(BackButton, "返回缩略图", ViewAction.Gallery);
         FullscreenLabel.Text = _displayMode == 2 ? "退出全屏" : "全屏";
         bool plain = _displayMode == 0;
-        FrameButtons.Visibility = _displayMode == 1 ? Visibility.Visible : Visibility.Collapsed;
-        UpdateFrameTitle();
-        UpdateTitleBarInsets();
+        FrameButtons.Visibility = plain ? Visibility.Collapsed : Visibility.Visible;
+        FrameMaximize.Visibility = _displayMode == 1 ? Visibility.Visible : Visibility.Collapsed;
         Grid.SetRow(AppTitleBar, plain ? 0 : 1);
         Grid.SetRow(StatusBar, plain ? 2 : 1);
         AppTitleBar.VerticalAlignment = VerticalAlignment.Top;
         StatusBar.VerticalAlignment = VerticalAlignment.Bottom;
         AppTitleBar.Background = plain ? _titleBackground : StatusBar.Background;
         AppTitleBar.Visibility = StatusBar.Visibility = plain ? Visibility.Visible : Visibility.Collapsed;
+        _edgeTimer?.Stop();
+        RefreshTreePictures();
+        UpdateOverlayBounds();
+        UpdateTitleBarInsets();
         Viewer.Focus(FocusState.Programmatic);
     }
 
@@ -304,7 +316,7 @@ public sealed partial class MainWindow
     private void UpdateFrameTitle()
     {
         if (!_viewerMode || _editing || _closing) return;
-        bool compact = _displayMode == 1 && RootGrid.ActualWidth < 470;
+        bool compact = _displayMode != 0 && BarWidth < 470;
         var visibility = compact ? Visibility.Collapsed : Visibility.Visible;
         if (TitleLeftButtons.Visibility != visibility) TitleLeftButtons.Visibility = visibility;
     }
@@ -312,6 +324,8 @@ public sealed partial class MainWindow
     private void FrameMinimizeClick(object sender, RoutedEventArgs e)
     {
         if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.Minimize();
+        else if (_displayMode == 2)
+            PostWindowMessage(WindowNative.GetWindowHandle(this), 0x0112, 0xF020, 0); // SC_MINIMIZE
     }
 
     [DllImport("user32.dll", EntryPoint = "PostMessageW")]
@@ -466,7 +480,8 @@ public sealed partial class MainWindow
         {
             for (DependencyObject? node = origin; node != null; node = VisualTreeHelper.GetParent(node))
             {
-                if (ReferenceEquals(node, FrameButtons)) return;
+                if (ReferenceEquals(node, FrameButtons) || ReferenceEquals(node, TreeHost) ||
+                    ReferenceEquals(node, InfoHost)) return;
                 if (ReferenceEquals(node, RootGrid)) break;
             }
         }
@@ -528,18 +543,28 @@ public sealed partial class MainWindow
     {
         Viewer.FrameZoomChanged += FollowFrameZoom;
         Viewer.FrameLayoutChanged += () => { if (_displayMode == 1) SizeTurn(); };
-        RootGrid.SizeChanged += (_, _) => { if (_displayMode == 1) UpdateFrameTitle(); };
+        RootGrid.SizeChanged += (_, _) => { if (_displayMode != 0) UpdateOverlayBounds(); };
+        foreach (var text in new[] { TitleText, IndexText, ResolutionText, ZoomText, FileSizeText })
+            text.RegisterPropertyChangedCallback(TextBlock.TextProperty, (_, _) => QueuePhotoInfo());
+        RootGrid.PointerExited += (_, _) =>
+        {
+            _edgeTimer?.Stop();
+            if (_treeOpen) _tree?.PointerLeftPanel();
+        };
+        RootGrid.AddHandler(UIElement.PointerPressedEvent,
+            new PointerEventHandler((_, _) => _edgeTimer?.Stop()), true);
         _titleBackground = AppTitleBar.Background;
+        TreeGlassButton.VisualChanged += (_, _) =>
+        {
+            if (_displayMode == 2 && PhotoOverlay.Visibility == Visibility.Visible) PositionPhotoInfo();
+        };
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
-        Viewer.RenderTransform = _angle;
+        Viewer.RenderTransform = new TransformGroup { Children = { _angle, _entryScale } };
         ContentHost.SizeChanged += (_,_) => { if (!_editing && Viewer.Turns % 2 != 0) SizeTurn(); };
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {
             if (_frameDrag != null) { ContinueFrameDrag(e); return; }
-            if (_displayMode == 0 || AnyDialogOpen) return;
-            double y = e.GetCurrentPoint(RootGrid).Position.Y;
-            AppTitleBar.Visibility = y <= 36 ? Visibility.Visible : Visibility.Collapsed;
-            StatusBar.Visibility = y >= RootGrid.ActualHeight - 43 ? Visibility.Visible : Visibility.Collapsed;
+            if (_displayMode != 0) UpdateOverlayPointer(e);
         }), true);
         Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(BeginFrameDrag), true);
         RootGrid.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(BeginFrameDrag), true);

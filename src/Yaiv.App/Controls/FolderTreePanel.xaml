@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Phase 4 (decision Q11): left folder-only tree. Morphs nonlinearly from/to the top-left
+<!-- Phase 4 (decision Q11): left folder tree. Phase 28 adds pictures only in fullscreen.
+     Morphs nonlinearly from/to the top-left
      circular tree button with D3D11 GPU frosted glass, auto-hides 3s after pointer leaves,
      and supports browser-style middle-mouse autoscroll (click-toggle & hold-drag).
      Phase 6 (decision Q18): also hosted docked (permanent left column of the gallery, resizable),
@@ -22,6 +23,7 @@
             <Grid.RowDefinitions>
                 <RowDefinition Height="Auto" />
                 <RowDefinition Height="*" />
+                <RowDefinition x:Name="PictureRow" Height="0" />
             </Grid.RowDefinitions>
 
             <Grid Padding="16,10,8,6" ColumnSpacing="2">
@@ -145,9 +147,28 @@
                 </ListView.ItemTemplate>
             </ListView>
 
+            <Grid Grid.Row="2" x:Name="PictureSection" Visibility="Collapsed"
+                  BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0">
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="Auto"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+                <Grid Margin="16,10,16,6">
+                    <TextBlock x:Name="PictureHeader" Style="{StaticResource BodyStrongTextBlockStyle}" Text="当前目录"/>
+                    <TextBlock x:Name="PictureCount" HorizontalAlignment="Right"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+                <ScrollViewer Grid.Row="1" x:Name="PictureScroll" AutomationProperties.Name="当前目录图片"
+                              VerticalContentAlignment="Top" HorizontalContentAlignment="Stretch"
+                              HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled"
+                              VerticalScrollBarVisibility="Auto">
+                    <Canvas x:Name="PictureRows" VerticalAlignment="Top" Background="Transparent"/>
+                </ScrollViewer>
+            </Grid>
+
             <!-- Browser-style middle-mouse autoscroll overlay + anchor badge -->
             <Canvas x:Name="AutoScrollLayer"
-                    Grid.RowSpan="2"
+                    Grid.RowSpan="3"
                     Background="Transparent"
                     Visibility="Collapsed">
                 <Border x:Name="AutoScrollBadge"

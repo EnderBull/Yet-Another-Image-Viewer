@@ -72,14 +72,27 @@ internal sealed class ThumbnailCache : IDisposable
 
     public bool HasFailed(string path) => _failed.Contains(path);
 
-    /// <summary>
-    /// UI thread: the paths the filmstrip wants now, lowest priority value first. Jobs for
-    /// paths not in the list are cancelled; cached / failed paths are skipped.
-    /// </summary>
+    // Both views share the same LRU and worker limit. One view going away
+    // must not cancel a still visible thumbnail in the other.
+    private (string Path, int Priority)[] _strip = [];
+    private (string Path, int Priority)[] _sidebar = [];
+
     public void SetWanted(IReadOnlyList<(string Path, int Priority)> wanted)
     {
-        var keep = new Dictionary<string, int>(wanted.Count, StringComparer.Ordinal);
-        foreach ((string path, int priority) in wanted)
+        _strip = wanted.ToArray();
+        UpdateJobs();
+    }
+
+    internal void SetSidebar((string Path, int Priority)[] wanted)
+    {
+        _sidebar = wanted;
+        UpdateJobs();
+    }
+
+    private void UpdateJobs()
+    {
+        var keep = new Dictionary<string, int>(_strip.Length + _sidebar.Length, StringComparer.Ordinal);
+        foreach ((string path, int priority) in _sidebar.Concat(_strip))
         {
             if (!_entries.ContainsKey(path) && !_failed.Contains(path))
             {
@@ -148,7 +161,11 @@ internal sealed class ThumbnailCache : IDisposable
     }
 
     /// <summary>UI thread: cancels every pending decode (e.g. the filmstrip was hidden for good / new folder).</summary>
-    public void CancelAll() => SetWanted(Array.Empty<(string, int)>());
+    public void CancelAll()
+    {
+        _sidebar = _strip = [];
+        UpdateJobs();
+    }
 
     /// <summary>UI thread: a new folder scan may contain replacements under old names.</summary>
     public void ClearMemory()

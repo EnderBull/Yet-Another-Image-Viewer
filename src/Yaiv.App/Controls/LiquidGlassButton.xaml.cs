@@ -63,6 +63,7 @@ public sealed partial class LiquidGlassButton : UserControl
 
     /// <summary>Raised on every visual animation step so the D3D11 frosted-glass backdrop stays 1:1 synced.</summary>
     public event EventHandler? VisualChanged;
+    internal bool IsRevealed => _targetOpacity > 0 || _currentOpacity > 0.002;
 
     /// <summary>
     /// When true, the D3D11 shader draws the blurred frosted-glass circle behind this button,

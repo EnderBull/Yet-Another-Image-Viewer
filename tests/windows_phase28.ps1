@@ -1,0 +1,110 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Windows 11 / pwsh. Sends messages only to a separate viewer with a private profile.
+using namespace System.Windows.Automation
+param([Parameter(Mandatory)][string]$ViewerExe)
+$ErrorActionPreference = 'Stop'
+$exe = Get-Item -LiteralPath $ViewerExe
+$trialDir = (New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot "../.cache/phase28/test-$([guid]::NewGuid())")).FullName
+$env:LOCALAPPDATA = $env:TEMP = $env:TMP = $trialDir
+$profileDir = (New-Item -ItemType Directory -Path "$trialDir/YetAnotherImageViewer").FullName
+$settings = "$profileDir/settings.json"
+@{ Browse = @{
+    CheckForUpdates = $false
+    SingleInstance = $false
+    WindowDisplay = 2
+    FullScreenInfo = $true
+    FullScreenEdge = $true
+    Bindings = @{ Keys = @(0,0,37,39,73,96,0,87,82,594,121,122,69,343,8,36,35,84,0,0,335,339,336,323,835,32,188,190,444,72) }
+} } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $settings
+foreach ($name in 'a','b') {
+    [IO.File]::WriteAllText("$trialDir/$name.ppm","P6 180 120 255" + [char]10 + ('abc' * 21600))
+}
+[IO.File]::WriteAllText("$trialDir/c.jpg",'invalid')
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class ViewTrial {
+    [StructLayout(LayoutKind.Sequential)]
+    struct Gui {public int size, flags; public IntPtr active, focus, capture, owner, move, caret; public int l,t,r,b;}
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint thread, ref Gui info);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, int msg, int key, int flags);
+    [DllImport("user32.dll")] static extern int MapVirtualKey(int key, int mode);
+    public static void Key(IntPtr root, int pid, int key) {
+        var info = new Gui {size=Marshal.SizeOf<Gui>()};
+        uint thread = GetWindowThreadProcessId(root, out int owner);
+        if (owner != pid || thread == 0 || !GetGUIThreadInfo(thread, ref info) || info.focus == IntPtr.Zero ||
+            GetWindowThreadProcessId(info.focus, out int target) == 0 || target != pid)
+            throw new Exception("No viewer input window");
+        IntPtr h = info.focus;
+        int flags = 1 | (MapVirtualKey(key, 0) << 16);
+        if (!PostMessage(h,256,key,flags) || !PostMessage(h,257,key,flags | unchecked((int)0xc0000000)))
+            throw new Exception("PostMessage failed");
+    }
+}
+"@
+function Find-Control([string]$name) {
+    $root.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::NameProperty,$name))
+}
+function Read-Resolution {
+    $text = $root.FindFirst([TreeScope]::Descendants,[PropertyCondition]::new([AutomationElement]::AutomationIdProperty,'PhotoResolution'))
+    if ($text) { $text.Current.Name }
+}
+function Send-TrialKey([int]$key, [int]$delay = 380) {
+    [ViewTrial]::Key($trial.MainWindowHandle,$trial.Id,$key)
+    Start-Sleep -Milliseconds $delay
+    $trial.Refresh()
+    if ($trial.HasExited) { throw 'unexpected exit' }
+}
+function Assert-Title([string]$expected) {
+    if (!$root.Current.Name.StartsWith($expected)) { throw "Expected $expected, got $($root.Current.Name)" }
+}
+$trial = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -ArgumentList ('"' + $trialDir + '/b.ppm"') -WindowStyle Hidden -PassThru
+try {
+    for ($i=0; $i -lt 150; $i++) {
+        Start-Sleep -Milliseconds 80
+        $trial.Refresh()
+        if ($trial.HasExited) { throw 'startup failed' }
+        if ($trial.MainWindowTitle.StartsWith('b.ppm - ')) { break }
+    }
+    Start-Sleep -Milliseconds 620
+    $root = [AutomationElement]::FromHandle($trial.MainWindowHandle)
+    Assert-Title 'b.ppm'
+    if ((Read-Resolution) -ne '180 × 120') { throw 'resolution missing' }
+    Send-TrialKey 72
+    if (Read-Resolution) { throw 'overlay did not hide' }
+    Send-TrialKey 72
+    Send-TrialKey 84
+    $scroll = (Find-Control '当前目录图片').Current.BoundingRectangle
+    $first = Find-Control 'a.ppm'
+    if (!$first -or !$scroll -or [math]::Abs($scroll.Top - $first.Current.BoundingRectangle.Top) -gt 2) {
+        throw 'first thumbnail is not top aligned'
+    }
+    $first.GetCurrentPattern([InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 400
+    Assert-Title 'a.ppm'
+    Send-TrialKey 84
+    Send-TrialKey 82
+    if ((Read-Resolution) -ne '120 × 180') { throw 'rotation did not update the overlay' }
+    Send-TrialKey 8
+    Assert-Title (Split-Path $trialDir -Leaf)
+    Send-TrialKey 35
+    Send-TrialKey 13
+    Assert-Title 'c.jpg'
+    if (Read-Resolution) { throw 'stale overlay on error' }
+    Send-TrialKey 8
+    Send-TrialKey 36
+    Send-TrialKey 13 110
+    Send-TrialKey 8
+    Assert-Title (Split-Path $trialDir -Leaf)
+    Send-TrialKey 13
+    Assert-Title 'a.ppm'
+    'PASS fullscreen overlay, short list, selection, rotation, bad image and interrupted gallery transition'
+} finally {
+    if (!$trial.HasExited) {
+        $null = $trial.CloseMainWindow()
+        if (!$trial.WaitForExit(6000)) { throw 'test window did not close' }
+    }
+    if ($trial.ExitCode) { throw "exit code $($trial.ExitCode)" }
+}

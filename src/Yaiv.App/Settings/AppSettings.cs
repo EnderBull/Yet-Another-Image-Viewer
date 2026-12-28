@@ -328,6 +328,9 @@ internal sealed class BrowseSettings
 
     public bool AutoWidth { get; set; } = true;
     public int WindowDisplay { get; set; }
+    public bool FullScreenEdge { get; set; }
+    public bool FullScreenInfo { get; set; }
+    public PhotoFields FullScreenFields { get; set; } = PhotoFields.All;
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
 
     /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>
@@ -375,6 +378,8 @@ internal sealed class BrowseSettings
     public void Normalize()
     {
         (Bindings ??= new()).Normalize();
+        FullScreenFields &= PhotoFields.All;
+        if (FullScreenFields == 0) FullScreenFields = PhotoFields.All;
         if (!Enum.IsDefined(Theme))
         {
             Theme = AppTheme.System;

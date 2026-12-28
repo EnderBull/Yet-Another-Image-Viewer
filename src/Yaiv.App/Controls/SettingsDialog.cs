@@ -81,6 +81,28 @@ internal static partial class SettingsDialog
         foreach (var mode in new[] { "普通窗口", "无边框窗口", "全屏" }) AddRadioOption(display, mode);
         display.SelectedIndex = Math.Clamp(browse.WindowDisplay, 0, 2);
 
+        var edge = new CheckBox { Content = "鼠标停在左边缘时展开目录和图片列表", IsChecked = browse.FullScreenEdge };
+        var photoInfo = new CheckBox { Content = "在左上角显示图片信息", IsChecked = browse.FullScreenInfo };
+        var fields = new Grid { ColumnSpacing = 12, Margin = new Thickness(28, 0, 0, 0) };
+        for (int i = 0; i < 3; i++) fields.ColumnDefinitions.Add(new ColumnDefinition());
+        fields.RowDefinitions.Add(new RowDefinition());
+        fields.RowDefinitions.Add(new RowDefinition());
+        foreach (var (flag, label) in new[] {
+            (PhotoFields.Name, "文件名"), (PhotoFields.Resolution, "分辨率"), (PhotoFields.Megapixels, "像素数"),
+            (PhotoFields.Size, "文件大小"), (PhotoFields.Index, "图片序号"), (PhotoFields.Zoom, "缩放比例") })
+        {
+            var field = new CheckBox { Content = label, IsChecked = browse.FullScreenFields.HasFlag(flag), MinWidth = 0 };
+            Grid.SetRow(field, fields.Children.Count / 3);
+            Grid.SetColumn(field, fields.Children.Count % 3);
+            field.Click += (_, _) =>
+            {
+                if (field.IsChecked == true) browse.FullScreenFields |= flag;
+                else if (browse.FullScreenFields == flag) field.IsChecked = true;
+                else browse.FullScreenFields &= ~flag;
+            };
+            fields.Children.Add(field);
+        }
+
         var rawToggle = new ToggleSwitch
         {
             Header = "RAW 自动后台精解",
@@ -128,7 +150,8 @@ internal static partial class SettingsDialog
                     shortcutHost.Content = CreateShortcutsCard(browse.Bindings, (WheelAction)wheelRadios.SelectedIndex,
                         recycle.IsChecked == true);
             },
-            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios, remember, display), CreateDefaultAppsCard(window)]),
+            ("常规与窗口", "\uE713", [CreateCard("窗口打开方式", windowModeRadios, remember, display),
+                CreateCard("全屏看图", edge, photoInfo, fields), CreateDefaultAppsCard(window)]),
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
@@ -170,6 +193,8 @@ internal static partial class SettingsDialog
         browse.QuickRecycle = recycle.IsChecked == true;
         browse.AutoWidth = autoWidth.IsChecked == true;
         browse.WindowDisplay = Math.Max(0, display.SelectedIndex);
+        browse.FullScreenEdge = edge.IsChecked == true;
+        browse.FullScreenInfo = photoInfo.IsChecked == true;
         browse.RawAutoRefine = rawToggle.IsOn;
         browse.DockMagnify = dockToggle.IsOn;
         browse.DockScale = dockSlider.Value;

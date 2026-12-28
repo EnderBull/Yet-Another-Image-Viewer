@@ -301,6 +301,21 @@
 
             <!-- Phase 4: left folder tree / right info drawer hosts. The panels are created on
                  first use (zero start-up cost); empty hosts are not hit-testable. -->
+            <StackPanel x:Name="PhotoOverlay" IsHitTestVisible="False" Visibility="Collapsed"
+                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="16,12,16,0">
+                <Grid x:Name="PhotoHeading" HorizontalAlignment="Left">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock x:Name="PhotoName" Foreground="White" FontSize="16" FontWeight="SemiBold"
+                               TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                    <TextBlock x:Name="PhotoResolution" Grid.Column="1" FontSize="14" FontWeight="Medium"
+                               Foreground="White" VerticalAlignment="Center" />
+                </Grid>
+                <TextBlock x:Name="PhotoDetails" Foreground="#E6FFFFFF" FontSize="13"
+                           TextTrimming="CharacterEllipsis" />
+            </StackPanel>
             <Grid x:Name="TreeHost" HorizontalAlignment="Left" VerticalAlignment="Stretch" />
             <Grid x:Name="InfoHost" HorizontalAlignment="Right" VerticalAlignment="Stretch" />
 

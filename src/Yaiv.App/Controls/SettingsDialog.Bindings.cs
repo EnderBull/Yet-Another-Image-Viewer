@@ -129,7 +129,9 @@ internal static partial class SettingsDialog
                 bool ctrl = Down(VirtualKey.Control), shift = Down(VirtualKey.Shift);
                 int chord = e.Key == VirtualKey.Delete && !ctrl && !shift ? 0 : ViewerBindings.Chord(e.Key, ctrl, shift);
                 string? error = Down(VirtualKey.Menu) || Down(VirtualKey.LeftWindows) || Down(VirtualKey.RightWindows)
-                    ? "请使用 Ctrl 或 Shift 组合键。" : bindings.Assign(action, alternate, chord);
+                    ? "请使用 Ctrl 或 Shift 组合键。"
+                    : e.Key == VirtualKey.Insert ? "不支持 Insert。使用小键盘数字时，请先开启 Num Lock。"
+                    : bindings.Assign(action, alternate, chord);
                 if (error == null) Refresh();
                 else Refresh(button, feedback, error);
             };

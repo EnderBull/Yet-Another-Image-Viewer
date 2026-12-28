@@ -34,7 +34,7 @@ foreach ($bad in 343, 323, 46) {
 $legacy = $read.Bindings.GetType().GetMethod('Clone',$instance).Invoke($read.Bindings,@())
 $legacy.Keys = [int[]](0,0,37,78,0,0,0,87,82,594,121,122,69,81)
 $legacy.GetType().GetMethod('Normalize',$instance).Invoke($legacy,@())
-if ($legacy.Keys.Length -ne 29 -or $legacy.Keys[4] -ne 0 -or $legacy.Keys[3] -ne 78 -or
+if ($legacy.Keys.Length -ne 30 -or $legacy.Keys[29] -ne 0 -or $legacy.Keys[4] -ne 0 -or $legacy.Keys[3] -ne 78 -or
     $legacy.Keys[13] -ne 81 -or $legacy.Keys[14] -ne 8 -or $legacy.AlternateKeys[3] -ne 34) { throw 'upgrade' }
 $type = $legacy.GetType()
 $action = $legacy.Mouse.GetType().GetElementType()
@@ -73,6 +73,29 @@ if ($saved.Escape -ne 'Close' -or $saved.Mouse[1] -ne 'Gallery' -or
     $label.Invoke($saved,@([Enum]::Parse($action,'Info'))) -ne 'Ctrl+Shift+A' -or
     $lookup.Invoke($saved,@(34)) -ne 'Next' -or $lookup.Invoke($saved,@(323)) -ne 'CopyImage') { throw 'extended bindings persistence' }
 'PASS legacy upgrade, alternate shortcuts, conflicts, per-action restore, Escape, mouse and persistence'
+if ($settings.Browse.FullScreenEdge -or $settings.Browse.FullScreenInfo -or
+    [int]$settings.Browse.FullScreenFields -ne 63) { throw 'fullscreen defaults' }
+$format = $type.GetMethod('Format',$static)
+$symbols = @('0','1','2','3','4','5','6','7','8','9','*','+',',','-','.','/')
+foreach ($mod in 0,256,512,768) {
+    foreach ($vk in 96..111) {
+        $key = $mod + $vk
+        if ((Set-TestKey Fit $true $key) -or $lookup.Invoke($legacy,@($key)) -ne 'Fit' -or
+            !$format.Invoke($null,@($key)).EndsWith("Num$($symbols[$vk-96])")) { throw "keypad $key" }
+    }
+}
+if ((Set-TestKey Fit $false 304) -or (Set-TestKey Fit $true 352) -or
+    (Set-TestKey FullScreenInfo $false 352) -notmatch '适应窗口' -or
+    (Set-TestKey FullScreenInfo $false 72) -or !(Set-TestKey Fit $true 45)) { throw 'keypad conflict / Insert' }
+$settings.Browse.Bindings = $legacy
+$settings.Browse.FullScreenEdge = $true
+$settings.Browse.FullScreenFields = 17
+if (!$settings.TrySave([ref]$err)) { throw $err }
+$prefs = $config.GetMethod('Load').Invoke($null,@()).Browse
+if (!$prefs.FullScreenEdge -or $prefs.FullScreenInfo -or [int]$prefs.FullScreenFields -ne 17 -or
+    $prefs.Bindings.Keys[29] -ne 72 -or $prefs.Bindings.Keys[5] -ne 304 -or
+    $prefs.Bindings.AlternateKeys[5] -ne 352) { throw 'keypad / fullscreen persistence' }
+'PASS keypad 64 chords, Ctrl+0 vs Ctrl+Num0, fullscreen fields and independent settings'
 $zip = $app.GetType('Yaiv.App.Imaging.ZipReadWindow',$true)
 $rng = [Random]::new(22)
 foreach ($len in 1,2000,262145,393216,2097152) {

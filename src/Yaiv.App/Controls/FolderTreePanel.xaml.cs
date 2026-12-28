@@ -221,11 +221,13 @@ public sealed partial class FolderTreePanel : UserControl
         }
 
         _autoHideTimer = DispatcherQueue.CreateTimer();
+        PictureScroll.ViewChanged += (_, _) => RenderPictures();
+        PictureScroll.SizeChanged += (_, _) => RevealPicture();
         _autoHideTimer.Interval = AutoCollapseDelay;
         _autoHideTimer.IsRepeating = false;
         _autoHideTimer.Tick += (_, _) =>
         {
-            if (!IsDocked && IsOpen && !_pointerInside && !_sortFlyoutOpen && !_autoScrollActive)
+            if (!IsDocked && IsOpen && !_pointerInside && !_sortFlyoutOpen && !_autoScrollActive && !_contextOpen && !_pressing)
             {
                 CloseRequested?.Invoke(this, EventArgs.Empty);
             }
@@ -236,6 +238,14 @@ public sealed partial class FolderTreePanel : UserControl
             _pointerInside = true;
             _autoHideTimer.Stop();
         };
+        PanelRoot.AddHandler(PointerPressedEvent, new PointerEventHandler((_, _) => _pressing = true), true);
+        void Released(object sender, PointerRoutedEventArgs args)
+        {
+            _pressing = false;
+            if (!IsDocked && IsOpen && !_pointerInside) RestartAutoHideTimer();
+        }
+        PanelRoot.AddHandler(PointerReleasedEvent, new PointerEventHandler(Released), true);
+        PanelRoot.AddHandler(PointerCaptureLostEvent, new PointerEventHandler(Released), true);
         PanelRoot.PointerExited += (_, _) =>
         {
             _pointerInside = false;
@@ -357,10 +367,15 @@ public sealed partial class FolderTreePanel : UserControl
         return _morph.TryGetFrostedPanelIn(target, scaleX, scaleY, out panel);
     }
 
-    internal void SetOpen(bool open)
+    private bool _contextOpen, _pressing;
+
+    internal void SetOpen(bool open, bool fromEdge = false)
     {
+        if (fromEdge) _pointerInside = true;
+        _autoHideTimer.Interval = fromEdge ? TimeSpan.FromMilliseconds(300) : AutoCollapseDelay;
         if (!open)
         {
+            _pressing = false;
             StopAutoScroll();
             _autoHideTimer.Stop();
             _pointerInside = false;
@@ -374,6 +389,13 @@ public sealed partial class FolderTreePanel : UserControl
                 RestartAutoHideTimer();
             }
         }
+    }
+
+    internal void PointerLeftPanel()
+    {
+        if (!_pointerInside || IsDocked || !IsOpen) return;
+        _pointerInside = false;
+        RestartAutoHideTimer();
     }
 
     internal void SetSortState(SortKey key, bool descending)
@@ -994,9 +1016,11 @@ public sealed partial class FolderTreePanel : UserControl
             }
         };
         menu.Items.Add(open);
+        _contextOpen = true;
         _autoHideTimer.Stop();
         menu.Closed += (_, _) =>
         {
+            _contextOpen = false;
             if (!IsDocked && IsOpen && !_pointerInside)
             {
                 RestartAutoHideTimer();

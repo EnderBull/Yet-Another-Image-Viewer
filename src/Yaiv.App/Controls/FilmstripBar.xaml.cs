@@ -446,7 +446,7 @@ public sealed partial class FilmstripBar : UserControl
         _revealTransform.Y = (1.0 - _reveal) * 18.0;
         if (_reveal <= 0.002 && !_shown)
         {
-            _thumbnails?.CancelAll();
+            _thumbnails?.SetWanted([]);
             FrameApplied?.Invoke(this, EventArgs.Empty);
             UnhookLoop();
             return;

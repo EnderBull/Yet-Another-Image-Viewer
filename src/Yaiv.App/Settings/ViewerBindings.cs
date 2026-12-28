@@ -9,7 +9,7 @@ internal enum ViewAction
     None, ToggleZoom, Previous, Next, Info, Fit, Actual, Width, RotateRight, RotateLeft,
     Borderless, FullScreen, Edit, Close,
     Gallery, First, Last, Tree, LockView, AstroGrid, Open, SaveAs, Print, CopyImage, CopyPath,
-    PlayPause, PreviousFrame, NextFrame, Settings
+    PlayPause, PreviousFrame, NextFrame, Settings, FullScreenInfo
 }
 
 internal enum EscapeAction { Back, Close, None }
@@ -19,14 +19,14 @@ internal sealed class ViewerBindings
     internal static readonly string[] Names = ["无操作", "适应窗口 / 原大", "上一张", "下一张", "详细信息",
         "适应窗口", "原大 1:1", "适应宽度", "顺时针旋转", "逆时针旋转", "无边框", "全屏", "编辑", "关闭当前窗口",
         "返回缩略图库", "第一张", "最后一张", "目录树", "锁定缩放和位置", "天文九宫格", "打开图片", "另存为", "打印",
-        "复制图片", "复制文件路径", "播放 / 暂停", "上一帧", "下一帧", "打开设置"];
+        "复制图片", "复制文件路径", "播放 / 暂停", "上一帧", "下一帧", "打开设置", "切换全屏图片信息"];
     internal static readonly (string Title, ViewAction[] Actions)[] Groups =
     [
         ("图片导航", [ViewAction.Previous, ViewAction.Next, ViewAction.First, ViewAction.Last, ViewAction.Gallery]),
         ("缩放与旋转", [ViewAction.ToggleZoom, ViewAction.Fit, ViewAction.Actual, ViewAction.Width, ViewAction.LockView,
             ViewAction.RotateRight, ViewAction.RotateLeft]),
         ("显示与窗口", [ViewAction.Info, ViewAction.Tree, ViewAction.AstroGrid, ViewAction.Borderless,
-            ViewAction.FullScreen, ViewAction.Settings, ViewAction.Close]),
+            ViewAction.FullScreen, ViewAction.FullScreenInfo, ViewAction.Settings, ViewAction.Close]),
         ("文件与编辑", [ViewAction.Open, ViewAction.Edit, ViewAction.SaveAs, ViewAction.Print, ViewAction.CopyImage, ViewAction.CopyPath]),
         ("动图播放", [ViewAction.PlayPause, ViewAction.PreviousFrame, ViewAction.NextFrame])
     ];
@@ -37,7 +37,7 @@ internal sealed class ViewerBindings
         'R', Shift + 'R', (int)VirtualKey.F10, (int)VirtualKey.F11, 'E', Ctrl + 'W',
         (int)VirtualKey.Back, (int)VirtualKey.Home, (int)VirtualKey.End, Ctrl + 'B', 0, 0,
         Ctrl + 'O', Ctrl + 'S', Ctrl + 'P', Ctrl + 'C', Ctrl + Shift + 'C',
-        (int)VirtualKey.Space, 188, 190, Ctrl + 188];
+        (int)VirtualKey.Space, 188, 190, Ctrl + 188, 0];
     public int[] AlternateKeys { get; set; } = DefaultAlternates();
     private static int[] DefaultAlternates()
     {
@@ -62,6 +62,7 @@ internal sealed class ViewerBindings
             or (int)VirtualKey.Left or (int)VirtualKey.Right or (int)VirtualKey.Up or (int)VirtualKey.Down
             or (int)VirtualKey.Back or (int)VirtualKey.Enter or (int)VirtualKey.Space
             or (int)VirtualKey.Home or (int)VirtualKey.End or (int)VirtualKey.PageUp or (int)VirtualKey.PageDown
+            or >= (int)VirtualKey.NumberPad0 and <= (int)VirtualKey.Divide
             or >= 186 and <= 192 or >= 219 and <= 222;
     }
 
@@ -89,6 +90,9 @@ internal sealed class ViewerBindings
                 VirtualKey.Left => "←", VirtualKey.Right => "→", VirtualKey.Up => "↑", VirtualKey.Down => "↓",
                 VirtualKey.Back => "Backspace", VirtualKey.Space => "Space", VirtualKey.Enter => "Enter",
                 VirtualKey.PageUp => "PageUp", VirtualKey.PageDown => "PageDown",
+                >= VirtualKey.NumberPad0 and <= VirtualKey.NumberPad9 => $"Num{key - (int)VirtualKey.NumberPad0}",
+                VirtualKey.Multiply => "Num*", VirtualKey.Add => "Num+", VirtualKey.Separator => "Num,",
+                VirtualKey.Subtract => "Num-", VirtualKey.Decimal => "Num.", VirtualKey.Divide => "Num/",
                 (VirtualKey)186 => ";", (VirtualKey)187 => "=", (VirtualKey)188 => ",", (VirtualKey)189 => "-",
                 (VirtualKey)190 => ".", (VirtualKey)191 => "/", (VirtualKey)192 => "\u0060", (VirtualKey)219 => "[",
                 (VirtualKey)220 => "\\", (VirtualKey)221 => "]", (VirtualKey)222 => "'",

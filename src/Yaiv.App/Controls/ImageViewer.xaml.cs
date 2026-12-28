@@ -281,6 +281,7 @@ public sealed partial class ImageViewer : UserControl
 
     public bool HasImage => _hasImage;
     internal bool HasPresentedImage => _hasImage && (_useFallback ? PictureImage.Source is not null : _basePresented);
+    internal event Action? FirstFramePresented;
 
     /// <summary>
     /// Phase 4 (decision Q10 setting): the wheel switches images instead of zooming;
@@ -1568,7 +1569,9 @@ public sealed partial class ImageViewer : UserControl
     private void RenderNow()
     {
         _renderDirty = false;
-        if (_renderer is null || _useFallback)
+        // A hidden swap chain may still be on screen until XAML commits
+        // the gallery. Do not replace its last picture with a clear frame.
+        if (_renderer is null || _useFallback || Visibility == Visibility.Collapsed)
         {
             return;
         }
@@ -1616,9 +1619,10 @@ public sealed partial class ImageViewer : UserControl
             AstroGridProgress = (float)easedGridProgress,
         };
         int status = _renderer.Render(in parameters);
-        if (status == NativeStatus.Ok && _baseTexture is not null)
+        if (status == NativeStatus.Ok && _baseTexture is not null && !_basePresented)
         {
             _basePresented = true;
+            FirstFramePresented?.Invoke();
         }
         if (status == NativeStatus.DeviceLost)
         {
