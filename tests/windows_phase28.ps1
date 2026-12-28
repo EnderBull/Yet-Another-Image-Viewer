@@ -98,18 +98,31 @@ try {
     Send-TrialKey 84
     Send-TrialKey 82
     if ((Read-Resolution) -ne '120 × 180') { throw 'rotation did not update the overlay' }
-    Send-TrialKey 8
+    # A single Esc must reach the gallery, including when the overlay is open.
+    Send-TrialKey 84
+    Send-TrialKey 27
     Assert-Title (Split-Path $trialDir -Leaf)
     $galleryBounds = $root.Current.BoundingRectangle
+    if ($galleryBounds.Equals($fullBounds)) { throw 'gallery is still fullscreen' }
+    Send-TrialKey 13
+    Assert-Title 'a.ppm'
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'Esc lost the fullscreen selection' }
+    Send-TrialKey 122
+    Assert-Title 'a.ppm'
+    if (!$root.Current.BoundingRectangle.Equals($galleryBounds)) { throw 'F11 did not exit fullscreen in the viewer' }
+    Send-TrialKey 122
+    Send-TrialKey 27
+    Assert-GalleryRestored
     Send-TrialKey 35
     Send-TrialKey 13
     Assert-Title 'c.jpg'
     if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'bad image lost fullscreen' }
     if (Read-Resolution) { throw 'stale overlay on error' }
-    Send-TrialKey 8
+    Send-TrialKey 27
+    Assert-GalleryRestored
     Send-TrialKey 36
     Send-TrialKey 13 110
-    Send-TrialKey 8
+    Send-TrialKey 27
     Assert-GalleryRestored
     Send-TrialKey 13 650
     Assert-Title 'a.ppm'
@@ -119,25 +132,34 @@ try {
     Send-TrialKey 13 650
     Send-TrialKey 39
     Assert-Title 'b.ppm'
-    Send-TrialKey 8
+    Send-TrialKey 27
     Assert-GalleryRestored
     Send-TrialKey 13 650
     Assert-Title 'b.ppm'
     if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'lost fullscreen after changing photo' }
-    Send-TrialKey 8
+    Send-TrialKey 121
+    Assert-Title 'b.ppm'
+    Send-TrialKey 27
+    Assert-GalleryRestored
+    Send-TrialKey 13
+    Assert-Title 'b.ppm'
+    Send-TrialKey 122
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'F11 from borderless did not enter fullscreen' }
+    Send-TrialKey 27
     Assert-GalleryRestored
     $null = [ViewTrial]::ShowWindow($trial.MainWindowHandle, 3)
     Start-Sleep -Milliseconds 450
     $maxBounds = $root.Current.BoundingRectangle
     Send-TrialKey 13 650
     Assert-Title 'b.ppm'
-    Send-TrialKey 8 650
+    if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'reopening after Esc lost fullscreen' }
+    Send-TrialKey 27
     if (![ViewTrial]::IsZoomed($trial.MainWindowHandle) -or !$root.Current.BoundingRectangle.Equals($maxBounds)) {
         throw 'maximized gallery lost its placement'
     }
     $null = [ViewTrial]::ShowWindow($trial.MainWindowHandle, 9)
     Assert-GalleryRestored
-    'PASS fullscreen overlay, short list, selection, rotation, bad image, interrupted transition, changed photo, maximized and normal placement'
+    'PASS one Esc to gallery, F11, borderless, overlay, selection, rotation, bad image, quick return, changed photo and placement'
 } finally {
     if (!$trial.HasExited) {
         $null = $trial.CloseMainWindow()

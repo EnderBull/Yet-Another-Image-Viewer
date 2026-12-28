@@ -69,7 +69,7 @@ internal static class GalleryDragContext
 /// <item>Self-virtualised square grid on a Canvas: only the cards of the visible rows + one
 /// screen above and below exist; they are recycled while scrolling, so thousands of photos
 /// scroll smoothly. Pointer input is resolved mathematically from the layout (cards are not
-/// hit-testable), which also powers the rubber band and the transition rectangles.</item>
+/// hit-testable), which also powers rubber-band selection.</item>
 /// <item>Pictures keep their aspect ratio (Stretch=Uniform, never cropped), every card shows
 /// its format badge and file name; format groups have a rotating chevron, a count and a
 /// "select group" link and collapse / expand independently.</item>
@@ -366,54 +366,6 @@ public sealed partial class ThumbnailGalleryView : UserControl
             Scroller.ChangeView(null, target, null, disableAnimation: true);
         }
         UpdateRealized();
-    }
-
-    /// <summary>
-    /// Screen rectangle (relative to <paramref name="relativeTo"/>) of the picture inside a card,
-    /// for the gallery ↔ viewer transition. False when the card is not laid out / not on screen.
-    /// </summary>
-    internal bool TryGetCardImageRect(int index, UIElement relativeTo, out Rect rect, out WriteableBitmap? bitmap)
-    {
-        rect = default;
-        bitmap = null;
-        if (index < 0 || index >= _entryRow.Length || _entryRow[index] < 0)
-        {
-            return false;
-        }
-        Rect tile = TileRect(index);
-        double top = Scroller.VerticalOffset;
-        if (tile.Bottom < top || tile.Top > top + Scroller.ViewportHeight)
-        {
-            return false;
-        }
-        GalleryEntry entry = _snapshot.Entries[index];
-        bitmap = _thumbs?.TryGet(entry.ThumbnailPath);
-        Rect picture = tile;
-        if (bitmap is not null && bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0)
-        {
-            double s = Math.Min(tile.Width / bitmap.PixelWidth, tile.Height / bitmap.PixelHeight);
-            double w = bitmap.PixelWidth * s;
-            double h = bitmap.PixelHeight * s;
-            picture = new Rect(tile.X + (tile.Width - w) / 2, tile.Y + (tile.Height - h) / 2, w, h);
-        }
-        try
-        {
-            if (bitmap != null && _cards.TryGetValue(index, out var card) &&
-                card.Picture is { ActualWidth: > 0, ActualHeight: > 0 } image && image.Source == bitmap)
-            {
-                // Use the laid-out image. Fractional display scales can round
-                // its origin and size differently from the logical tile.
-                rect = image.TransformToVisual(relativeTo).TransformBounds(new Rect(0, 0, image.ActualWidth, image.ActualHeight));
-                return rect.Width > 0 && rect.Height > 0;
-            }
-            GeneralTransform t = ItemsCanvas.TransformToVisual(relativeTo);
-            rect = t.TransformBounds(picture);
-            return rect.Width > 0 && rect.Height > 0;
-        }
-        catch (ArgumentException)
-        {
-            return false;
-        }
     }
 
     /// <summary>Main window forwards keys here while the grid is shown. True when handled.</summary>
@@ -834,12 +786,6 @@ public sealed partial class ThumbnailGalleryView : UserControl
         LayoutRow row = _rows[_entryRow[index]];
         double left = SideMargin + _entryCol[index] * (_cellWidth + Gap) + (_cellWidth - CardWidth) / 2;
         return new Rect(left, row.Top, CardWidth, CardHeight);
-    }
-
-    private Rect TileRect(int index)
-    {
-        Rect card = CardRect(index);
-        return new Rect(card.X + CardPad, card.Y + CardPad, _tile, _tile);
     }
 
     private int FirstRowAtOrBelow(double y)
@@ -1843,7 +1789,6 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
 
         public Grid Root { get; }
-        public Image Picture => _picture;
 
         public void ApplySize(double tile, double pad, double nameHeight)
         {

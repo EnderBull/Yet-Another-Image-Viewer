@@ -348,9 +348,6 @@
                 <TextBlock x:Name="HintText" Style="{StaticResource BodyTextBlockStyle}" />
             </Border>
 
-            <!-- Phase 6 (decision Q17): grid <-> viewer flying photo (never hit-testable) -->
-            <Canvas x:Name="TransitionLayer" IsHitTestVisible="False" />
-
             <!-- Phase 4 (decision Q16): "moved to the Recycle Bin" toast with an undo button
                  (about 5 s; clickable, unlike the hint toast). -->
             <Border x:Name="UndoToast"

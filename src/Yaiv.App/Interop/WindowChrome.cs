@@ -104,47 +104,15 @@ internal static partial class WindowChrome
     [LibraryImport("user32.dll")]
     private static partial int SetWindowPos(nint hwnd, nint after, int x, int y, int width, int height, uint flags);
 
-    private const nuint PresenterFrame = 2, GallerySurface = 3;
-    private const uint WM_WINDOWPOSCHANGING = 0x0046;
-
     private static unsafe nint FrameCallback =>
         (nint)(delegate* unmanaged<nint, uint, nuint, nint, nuint, nuint, nint>)&BorderlessProc;
 
     [UnmanagedCallersOnly]
     private static nint BorderlessProc(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
     {
-        // SetPresenter can restore an intermediate window, even when the
-        // gallery was maximized. Keep the monitor rectangle for the whole
-        // synchronous change, including recalculation of the native frame.
-        if (id == PresenterFrame && message == WM_WINDOWPOSCHANGING)
-        {
-            nint result = DefSubclassProc(hwnd, message, wParam, lParam);
-            unsafe
-            {
-                var position = (WindowPosition*)lParam;
-                position->X = _target.X;
-                position->Y = _target.Y;
-                position->Width = _target.Width;
-                position->Height = _target.Height;
-                position->Flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
-            }
-            return result;
-        }
-
         // Keep native sizing (WS_THICKFRAME) but give the viewer the whole
         // proposed window rectangle, including the otherwise visible top strip.
-        if (message == WM_NCCALCSIZE)
-        {
-            if (id != GallerySurface) return 0;
-            var result = DefSubclassProc(hwnd, message, wParam, lParam);
-            unsafe
-            {
-                var client = (ClientRect*)lParam;
-                client->Right = client->Left + _target.Width;
-                client->Bottom = client->Top + _target.Height;
-            }
-            return result;
-        }
+        if (message == WM_NCCALCSIZE) return 0;
         // WinUI owns every pixel. A separate GDI erase can briefly cover
         // the swap chain when the visible region grows.
         const uint WM_ERASEBKGND = 0x0014;
@@ -172,92 +140,6 @@ internal static partial class WindowChrome
     }
 
     internal static void UnclipFrame(nint hwnd) => SetWindowRgn(hwnd, 0, 0);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct WindowPosition
-    {
-        public nint Window, InsertAfter;
-        public int X, Y, Width, Height;
-        public uint Flags;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ClientRect
-    {
-        public int Left, Top, Right, Bottom;
-    }
-
-    // Only valid while the corresponding synchronous subclass is installed.
-    [ThreadStatic] private static Windows.Graphics.RectInt32 _target;
-
-    internal static void ChangeGalleryPresenter(nint hwnd, AppWindow window, Windows.Graphics.RectInt32 target, bool entering)
-    {
-        var previous = _target;
-        _target = target;
-        bool pinned = SetWindowSubclass(hwnd, FrameCallback, PresenterFrame, 0) != 0;
-        try
-        {
-            // Move before the presenter does its own style/layout work.
-            // Otherwise the translated grid may be presented in the small
-            // window while Windows is still calculating its frame.
-            // A maximized window already covers the monitor's work area.
-            // Moving it here would briefly expose the invisible resize margins.
-            if (entering && pinned && window.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Restored })
-                SetWindowPos(hwnd, 0, target.X, target.Y, target.Width, target.Height,
-                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
-            window.SetPresenter(entering ? AppWindowPresenterKind.FullScreen : AppWindowPresenterKind.Default);
-        }
-        finally
-        {
-            if (pinned) RemoveWindowSubclass(hwnd, FrameCallback, PresenterFrame);
-            _target = previous;
-        }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    internal struct Placement
-    {
-        public int Length, Flags, Show;
-        public int MinX, MinY, MaxX, MaxY;
-        public int Left, Top, Right, Bottom;
-    }
-
-    [LibraryImport("user32.dll")]
-    private static partial int GetWindowPlacement(nint hwnd, ref Placement info);
-
-    [LibraryImport("user32.dll")]
-    private static partial int SetWindowPlacement(nint hwnd, ref Placement info);
-
-    internal static Placement GetPlacement(nint hwnd)
-    {
-        Placement info = new() { Length = Marshal.SizeOf<Placement>() };
-        return GetWindowPlacement(hwnd, ref info) != 0 ? info : default;
-    }
-
-    internal static void RestorePlacement(nint hwnd, Placement info)
-    {
-        if (info.Length == 0 || IsIconic(hwnd) != 0) return;
-        SetWindowPlacement(hwnd, ref info);
-        SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
-    }
-
-    // Enlarge the drawing surface for one layout pass without changing
-    // the visible frame, monitor selection or the normal restore bounds.
-    internal static void ReserveSurface(nint hwnd, int width, int height)
-    {
-        if (SetWindowSubclass(hwnd, FrameCallback, GallerySurface, 0) == 0) return;
-        var previous = _target;
-        _target = new(0, 0, width, height);
-        try
-        {
-            SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
-        }
-        finally
-        {
-            RemoveWindowSubclass(hwnd, FrameCallback, GallerySurface);
-            _target = previous;
-        }
-    }
 
     internal static void SetBorderless(nint hwnd, bool enabled)
     {

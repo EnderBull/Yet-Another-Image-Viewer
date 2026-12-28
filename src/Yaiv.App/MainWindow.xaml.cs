@@ -324,9 +324,7 @@ public sealed partial class MainWindow : Window
             _infoImage?.Dispose();
             _infoImage = null;
             _thumbnails?.Dispose();
-            FinishGalleryReturn();
-            _transition?.Cancel();
-            UnpinGallery();
+            FinishGalleryLayout();
             _galleryThumbs?.Dispose();
             _transfers?.Dispose();  // cancels running copies (their partial files are removed)
             _loader.Dispose();
@@ -1844,7 +1842,6 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        FinishGalleryReturn();
         if (_confirmingClose || _closing)
         {
             return;
@@ -2933,7 +2930,7 @@ public sealed partial class MainWindow : Window
             AppConfig.Cache = updated.Cache;
             AppConfig.Browse = updated.Browse;
             if (displayChanged && _galleryReturn != null)
-                _galleryReturn = _galleryReturn with { Borderless = false };
+                _galleryReturn = _galleryReturn with { Display = 0 };
             AppConfig.Viewer.TransparencyBackground = updated.TransparencyBackground;
             AppConfig.ThumbnailCache = updated.ThumbnailCache;  // Phase 6 (decision Q23)
             if (!AppConfig.TrySave(out string? error))
@@ -4102,7 +4099,6 @@ public sealed partial class MainWindow : Window
         _cache?.Clear();
         _cacheListBound = false;
         HideGalleryVisuals();
-        _transition?.Cancel();
         _gallery?.Clear();
         _list?.Dispose();
         _list = null;
@@ -4135,7 +4131,6 @@ public sealed partial class MainWindow : Window
         _welcomeTreeCollapsed = null;
         ApplyDockedTreeLayout();
         SetDropFeedback(false);
-        GalleryHost.Opacity = 1;
         GalleryHost.Visibility = Visibility.Visible;
         WelcomePanel.Visibility = Visibility.Visible;
         WelcomeError.Visibility = Visibility.Collapsed;

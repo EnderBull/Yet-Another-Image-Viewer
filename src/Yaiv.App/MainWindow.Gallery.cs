@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Globalization;
-using System.Runtime.InteropServices;
-using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
@@ -25,9 +23,7 @@ namespace Yaiv.App;
 /// <list type="bullet">
 /// <item>Opening a folder (button, drag &amp; drop, folder tree, command line) shows the grid;
 /// a single picture still opens the viewer directly.</item>
-/// <item>Grid → viewer (double click / Enter) and viewer → grid ("← 返回", Backspace, Esc) with
-/// the photo flying between its card and the canvas (non-linear ease-out), falling back to a
-/// fade when a rectangle cannot be measured.</item>
+/// <item>Switch directly between the grid and the viewer, preserving the current selection.</item>
 /// <item>Docked, resizable folder tree with pinned folders; photos dragged onto a folder are
 /// copied (other volume) or moved (same volume; Ctrl = copy, Shift = move).</item>
 /// <item>Context menu: open, copy to / move to (folder picker opened at the last target +
@@ -40,9 +36,6 @@ namespace Yaiv.App;
 /// </summary>
 public sealed partial class MainWindow
 {
-    private static readonly TimeSpan EnterTransition = TimeSpan.FromMilliseconds(280);
-    private static readonly TimeSpan ReturnTransition = TimeSpan.FromMilliseconds(260);
-
     private bool _galleryMode;
     private ThumbnailGalleryView? _gallery;
     private GalleryThumbnailService? _galleryThumbs;
@@ -64,269 +57,14 @@ public sealed partial class MainWindow
     private string? _emptyGalleryDirectory;
     private FileTransferManager? _transfers;
     private TransferProgressTray? _tray;
-    private GalleryTransitionOverlay? _transition;
     private bool _cacheListBound;
     private bool _galleryDialogOpen;
-    private bool _transitionFrameShown;
-    private bool _waitingWithGallery;
-    private readonly CompositeTransform _entryTransform = new();
-    private bool _revealingViewer;
-    private sealed record GalleryOrigin(string Path, Point ScreenOrigin, double Dpi, Rect Card,
-        double Width, double Height, double Top, WindowChrome.Placement Placement);
-    private GalleryOrigin? _galleryOrigin;
-    private GalleryOrigin? _fullScreenGallery;
-    private bool _returningToGrid;
-    private long _layoutDeadline;
-    private bool _presenterPending;
-
-    private void EnterFullScreenAfterLayout(object? sender, object args)
-    {
-        var hwnd = WindowNative.GetWindowHandle(this);
-        CancelPendingPresenter();
-        if (!_closing && _displayMode == 2 && _viewerMode)
-        {
-            var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
-            if (area != null) WindowChrome.ChangeGalleryPresenter(hwnd, AppWindow, area.OuterBounds, true);
-            else AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
-        }
-    }
-
-    private void CancelPendingPresenter()
-    {
-        if (!_presenterPending) return;
-        _presenterPending = false;
-        CompositionTarget.Rendered -= EnterFullScreenAfterLayout;
-    }
-
-    [DllImport("user32.dll")]
-    private static extern bool ClientToScreen(nint hwnd, ref Windows.Graphics.PointInt32 point);
-
-    // WinUI coordinates are local logical pixels. The client origin, monitor
-    // and DPI can all change while switching presenters.
-    private bool TryContentOrigin(out Point origin, out double dpi)
-    {
-        dpi = RootGrid.XamlRoot?.RasterizationScale ?? 1;
-        origin = default;
-        Windows.Graphics.PointInt32 client = default;
-        if (!ClientToScreen(WindowNative.GetWindowHandle(this), ref client)) return false;
-        var offset = ContentHost.TransformToVisual(RootGrid).TransformPoint(default);
-        origin = new(client.X + offset.X * dpi, client.Y + offset.Y * dpi);
-        return true;
-    }
-
-    private void PinGallery(string path, Rect card)
-    {
-        if (!TryContentOrigin(out var origin, out double dpi) || GalleryHost.ActualWidth <= 0 ||
-            GalleryHost.ActualHeight <= 0) return;
-        var offset = ContentHost.TransformToVisual(RootGrid).TransformPoint(default);
-        _galleryOrigin = new(path, origin, dpi, card, GalleryHost.ActualWidth, GalleryHost.ActualHeight, offset.Y,
-            WindowChrome.GetPlacement(WindowNative.GetWindowHandle(this)));
-        _fullScreenGallery = _galleryOrigin;
-        SizePinnedGallery(_galleryOrigin);
-    }
-
-    private void SizePinnedGallery(GalleryOrigin layout)
-    {
-        // Keep the original grid and scroll position behind the moving photo.
-        GalleryHost.Width = layout.Width;
-        GalleryHost.Height = layout.Height;
-        GalleryHost.HorizontalAlignment = HorizontalAlignment.Left;
-        GalleryHost.VerticalAlignment = VerticalAlignment.Top;
-    }
-
-    private Rect PositionPinnedGallery()
-    {
-        if (_galleryOrigin is not { } saved ||
-            DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest) is not { } area)
-            return default;
-        double dpi = RootGrid.XamlRoot?.RasterizationScale ?? 1;
-        var bounds = area.OuterBounds;
-        // The round trip goes through physical pixels. Round the edges
-        // once, rather than accumulating rounded logical translations.
-        double x = (Math.Round(saved.ScreenOrigin.X) - bounds.X) / dpi;
-        double y = (Math.Round(saved.ScreenOrigin.Y) - bounds.Y) / dpi;
-        double scale = saved.Dpi / dpi;
-        if (_presenterPending && !_maximized)
-        {
-            // A card at the far edge can fall outside the original backing
-            // surface after translation. Reserve space for one render pass,
-            // keeping the visible window region and saved placement intact.
-            var client = AppWindow.ClientSize;
-            int w = (int)Math.Min(bounds.Width, Math.Ceiling(x * dpi + GalleryHost.Width * saved.Dpi));
-            int h = (int)Math.Min(bounds.Height, Math.Ceiling(y * dpi + GalleryHost.Height * saved.Dpi));
-            bool outside = x * dpi + saved.Card.Right * saved.Dpi > client.Width ||
-                           y * dpi + saved.Card.Bottom * saved.Dpi > client.Height;
-            if (outside && (w > client.Width || h > client.Height))
-            {
-                WindowChrome.ReserveSurface(WindowNative.GetWindowHandle(this), Math.Max(client.Width, w), Math.Max(client.Height, h));
-            }
-        }
-        GalleryHost.RenderTransform = new CompositeTransform
-        {
-            TranslateX = x, TranslateY = y, ScaleX = scale, ScaleY = scale,
-        };
-        Rect card = saved.Card;
-        double Pixel(double value) => Math.Round(value * saved.Dpi) / dpi;
-        return new(x + Pixel(card.Left), y + Pixel(card.Top),
-            Pixel(card.Right) - Pixel(card.Left), Pixel(card.Bottom) - Pixel(card.Top));
-    }
-
-    private void UnpinGallery()
-    {
-        CancelPendingPresenter();
-        if (_layoutDeadline != 0)
-        {
-            CompositionTarget.Rendering -= WaitForFullScreenLayout;
-            _layoutDeadline = 0;
-        }
-        if (_galleryOrigin == null) return;
-        _galleryOrigin = null;
-        GalleryHost.RenderTransform = null;
-        GalleryHost.Width = GalleryHost.Height = double.NaN;
-        GalleryHost.HorizontalAlignment = HorizontalAlignment.Stretch;
-        GalleryHost.VerticalAlignment = VerticalAlignment.Stretch;
-    }
-
-    private bool FullScreenLayoutReady()
-    {
-        if (_presenterPending) return false;
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
-        if (area == null) return false;
-        var bounds = area.OuterBounds;
-        double dpi = RootGrid.XamlRoot?.RasterizationScale ?? 1;
-        return Math.Abs(ContentHost.ActualWidth * dpi - bounds.Width) <= 2 &&
-               Math.Abs(ContentHost.ActualHeight * dpi - bounds.Height) <= 2;
-    }
-
-    private void WaitForFullScreenLayout(object? sender, object args)
-    {
-        if (_closing || !_waitingWithGallery) { UnpinGallery(); return; }
-        if (_presenterPending || (!FullScreenLayoutReady() && Environment.TickCount64 < _layoutDeadline)) return;
-        CompositionTarget.Rendering -= WaitForFullScreenLayout;
-        _layoutDeadline = 0;
-        BeginViewerReveal();
-    }
+    private GalleryTransitionOverlay? _galleryCover;
 
     private void CompleteGalleryHandoff()
     {
-        _transitionFrameShown = true;
-        _transition?.Release();
-        if (!_waitingWithGallery || _layoutDeadline != 0) return;
-        if (_displayMode == 2 && !_closing && !FullScreenLayoutReady())
-        {
-            _layoutDeadline = Environment.TickCount64 + 350;
-            CompositionTarget.Rendering += WaitForFullScreenLayout;
-            return;
-        }
-        BeginViewerReveal();
-    }
-
-    private void BeginViewerReveal()
-    {
-        _waitingWithGallery = false;
-        if (_displayMode != 2 || !Viewer.HasImage || _closing)
-        {
-            FinishViewerReveal();
-            return;
-        }
-        Rect card = PositionPinnedGallery();
-        AnimateFullScreenPhoto(card, returning: false);
-    }
-
-    private void AnimateFullScreenPhoto(Rect card, bool returning)
-    {
-        double scale = .90, dx = 0, dy = 0;
-        bool anchored = false;
-        if (_galleryOrigin?.Path == _currentPath && card.Width > 0 && card.Height > 0 &&
-            card.Right > 0 && card.Bottom > 0 && card.Left < ContentHost.ActualWidth &&
-            card.Top < ContentHost.ActualHeight && !Viewer.ShowingAstroGrid && FullScreenLayoutReady() &&
-            TryVisiblePhoto(out Rect photo))
-        {
-            // Use the same visible image bounds as the reverse transition.
-            // The transform origin is the centre of the viewer, which need
-            // not coincide with the centre of a zoomed or panned photo.
-            scale = Math.Min(card.Width / photo.Width, card.Height / photo.Height);
-            double cx = ContentHost.ActualWidth / 2, cy = ContentHost.ActualHeight / 2;
-            dx = card.X + card.Width / 2 - cx - scale * (photo.X + photo.Width / 2 - cx);
-            dy = card.Y + card.Height / 2 - cy - scale * (photo.Y + photo.Height / 2 - cy);
-            anchored = true;
-        }
-        _revealingViewer = !returning;
-        Canvas.SetZIndex(GalleryHost, -1);
-        _transition!.RevealViewer(returning ? ReturnTransition : EnterTransition, progress =>
-        {
-            double remaining = returning ? progress : 1 - progress;
-            _entryTransform.ScaleX = _entryTransform.ScaleY = 1 + (scale - 1) * remaining;
-            _entryTransform.TranslateX = dx * remaining;
-            _entryTransform.TranslateY = dy * remaining;
-            Viewer.Opacity = anchored ? 1 : Math.Min(1, (1 - remaining) * 1.4);
-            GalleryHost.Opacity = remaining;
-        }, returning ? QueueGalleryRestore : FinishViewerReveal);
-    }
-
-    private void ResetPhotoTransform()
-    {
-        _entryTransform.ScaleX = _entryTransform.ScaleY = 1;
-        _entryTransform.TranslateX = _entryTransform.TranslateY = 0;
-        Canvas.SetZIndex(GalleryHost, 0);
-        Viewer.Opacity = 1;
-        GalleryHost.Opacity = 1;
-        GalleryHost.IsHitTestVisible = true;
-    }
-
-    private void FinishViewerReveal()
-    {
-        _revealingViewer = false;
-        ResetPhotoTransform();
-        GalleryHost.Visibility = Visibility.Collapsed;
-        UnpinGallery();
-        ReleaseGalleryImages(_currentPath);
-    }
-
-    private void QueueGalleryRestore()
-    {
-        if (!_returningToGrid || _closing) return;
-        // Give the final photo position a full render pass of its own.
-        CompositionTarget.Rendering += PrepareGalleryWindow;
-    }
-
-    private void PrepareGalleryWindow(object? sender, object args)
-    {
-        CompositionTarget.Rendering -= PrepareGalleryWindow;
-        if (!_returningToGrid || _closing) return;
-        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
-        if (area != null)
-            WindowChrome.ChangeGalleryPresenter(WindowNative.GetWindowHandle(this), AppWindow, area.OuterBounds, false);
-        // Submit the small window's local layout before restoring it.
-        // Restoring first would crop the still full-sized image.
-        Viewer.Visibility = Visibility.Collapsed;
-        GalleryHost.RenderTransform = new TranslateTransform { Y = _galleryOrigin!.Top };
-        CompositionTarget.Rendered += RestoreGalleryWindow;
-    }
-
-    private void RestoreGalleryWindow(object? sender, object args) => FinishGalleryReturn();
-
-    private void FinishGalleryReturn()
-    {
-        if (!_returningToGrid) return;
-        _returningToGrid = false;
-        CompositionTarget.Rendering -= PrepareGalleryWindow;
-        CompositionTarget.Rendered -= RestoreGalleryWindow;
-        if (!_closing && _fullScreenGallery is { } target && AppWindow.Presenter is OverlappedPresenter)
-        {
-            _fullScreenGallery = null;
-            WindowChrome.RestorePlacement(WindowNative.GetWindowHandle(this), target.Placement);
-        }
-        _transition?.Cancel();
-        Viewer.Visibility = Visibility.Collapsed;
-        ResetPhotoTransform();
-        UnpinGallery();
-        if (_closing) return;
-        ExitViewing();
-        Viewer.Clear();
-        StatusBar.Visibility = Visibility.Collapsed;
-        UpdateFloatingBackdropMode();
-        _gallery?.Focus(FocusState.Programmatic);
+        if (_galleryCover?.Reveal() == true)
+            ReleaseGalleryImages(_currentPath);
     }
 
     private double _treeWidthAtDragStart;
@@ -644,21 +382,9 @@ public sealed partial class MainWindow
     }
 
     /// <summary>Leaves the viewer (if shown) and makes the grid + docked tree visible.</summary>
-    private void ShowGalleryVisuals(GalleryOrigin? restore = null)
+    private void ShowGalleryVisuals()
     {
-        FinishGalleryReturn();
-        if (_revealingViewer) _transition?.Cancel();
-        UnpinGallery();
-        if (restore != null)
-        {
-            _returningToGrid = true;
-            _galleryOrigin = restore;
-            SizePinnedGallery(restore);
-            PositionPinnedGallery();
-        }
-        _waitingWithGallery = false;
-        Viewer.Opacity = 1;
-        GalleryHost.IsHitTestVisible = restore == null;
+        _galleryCover?.Cancel();
         bool wasWelcome = IsWelcomeMode;
         bool previousTreeCollapsed = DockedTreeCollapsed;
         LeaveViewerForGallery();
@@ -680,7 +406,6 @@ public sealed partial class MainWindow
         WelcomePanel.Visibility = Visibility.Collapsed;
         WelcomeError.Visibility = Visibility.Collapsed;
         _gallery!.Visibility = Visibility.Visible;
-        GalleryHost.Opacity = restore == null ? 1.0 : 0;
         GalleryHost.Visibility = Visibility.Visible;
         TreeGlassButton.Visibility = Visibility.Collapsed;
         DockedTreeToggleButton.Visibility = Visibility.Visible;
@@ -718,15 +443,19 @@ public sealed partial class MainWindow
         _awaitFullIndex = -1;
         AdvanceViewSequence();
         _shownIndex = -1;
-        if (!_returningToGrid) ExitViewing();
+        Viewer.Visibility = Visibility.Collapsed;
+        // Restoring a smaller native window immediately can crop the last
+        // photo into it. Submit the grid first, with no intermediate photo.
+        if (_displayMode == 2)
+        {
+            _restoreAfterGrid = true;
+            CompositionTarget.Rendered += OnGalleryRendered;
+        }
+        else ExitViewing();
         _viewerMode = false;
         ToolTipService.SetToolTip(CacheSettingsButton, "设置 (Ctrl+,)");
         ResetDds(null);
-        if (!_returningToGrid)
-        {
-            Viewer.Visibility = Visibility.Collapsed;
-            Viewer.Clear();
-        }
+        Viewer.Clear();
         StatusBar.Visibility = Visibility.Collapsed;
         EditButton.Visibility = Visibility.Collapsed;
         PrevGlassButton.Visibility = Visibility.Collapsed;
@@ -736,15 +465,28 @@ public sealed partial class MainWindow
         UpdateFloatingBackdropMode();
     }
 
+    private bool _restoreAfterGrid;
+
+    private void OnGalleryRendered(object? sender, object args) => FinishGalleryLayout();
+
+    private void FinishGalleryLayout()
+    {
+        if (!_restoreAfterGrid) return;
+        _restoreAfterGrid = false;
+        CompositionTarget.Rendered -= OnGalleryRendered;
+        if (_closing) return;
+        ExitViewing();
+        StatusBar.Visibility = Visibility.Collapsed;
+        RootGrid.UpdateLayout();
+        if (_galleryMode && _gallery != null && _galleryReturn is { } last)
+            _gallery.ScrollIntoView(_gallery.IndexOfPath(last.Path), center: false);
+    }
+
     /// <summary>Hides the grid (a single picture was opened, or back to the welcome canvas).</summary>
     private void HideGalleryVisuals()
     {
-        FinishGalleryReturn();
-        if (_revealingViewer) _transition?.Cancel();
-        UnpinGallery();
-        _waitingWithGallery = false;
-        Viewer.Opacity = 1;
-        GalleryHost.IsHitTestVisible = true;
+        FinishGalleryLayout();
+        _galleryCover?.Cancel();
         _galleryReturn = null;
         _galleryMode = false;
         ReleaseGalleryImages();
@@ -823,7 +565,7 @@ public sealed partial class MainWindow
     // ================================================================== grid -> viewer
 
     // Keep one forward destination per visit, independent of selection, sorting and RAW+JPEG grouping.
-    private sealed record GalleryReturn(string Path, bool Borderless);
+    private sealed record GalleryReturn(string Path, int Display);
     private GalleryReturn? _galleryReturn;
     private int? _backWhenIndexed;
 
@@ -867,7 +609,7 @@ public sealed partial class MainWindow
 
     private void OpenFromGallery(GalleryEntry entry, string? resumePath = null)
     {
-        FinishGalleryReturn();
+        FinishGalleryLayout();
         if (_list is null || _gallery is null || _editing || AnyDialogOpen)
         {
             return;
@@ -878,19 +620,8 @@ public sealed partial class MainWindow
         {
             return;
         }
-        GalleryTransitionOverlay transition = _transition ??= new GalleryTransitionOverlay(TransitionLayer, DispatcherQueue);
-        transition.Cancel();
-        int display = _galleryReturn?.Borderless == true ? 1 : AppConfig.Browse.WindowDisplay;
+        int display = _galleryReturn is { Display: 1 or 2 } last ? last.Display : AppConfig.Browse.WindowDisplay;
         _galleryReturn = null;
-        Rect from = default;
-        Microsoft.UI.Xaml.Media.Imaging.WriteableBitmap? bitmap = null;
-        bool measured = display != 1 && _gallery.TryGetCardImageRect(entry.EntryIndex, ContentHost, out from, out bitmap);
-        if (display == 2 && measured) PinGallery(path, from);
-        uint sourceWidth = 0;
-        uint sourceHeight = 0;
-        bool sized = measured && _galleryThumbs?.TryGetSourceSize(entry.ThumbnailPath, out sourceWidth, out sourceHeight) == true;
-
-        // Prepare the viewer underneath the gallery.
         _galleryMode = false;
         _galleryThumbs?.CancelAll();
         _list.Select(listIndex);
@@ -904,88 +635,15 @@ public sealed partial class MainWindow
         RememberBrowseFolder(Path.GetDirectoryName(path));
         UpdateBackButton();
         _shownIndex = -1;
-        _transitionFrameShown = false;
-        if (display == 2)
-        {
-            _waitingWithGallery = true;
-            Viewer.Opacity = 0;
-            GalleryHost.IsHitTestVisible = false;
-            ShowIndex(listIndex);
-            return;
-        }
+        // EnterViewerMode lays out the final viewport before the first decode.
+        // Keep the existing grid visible until a photo or error is ready.
+        (_galleryCover ??= new GalleryTransitionOverlay(GalleryHost, Viewer)).Hold();
         ShowIndex(listIndex);
-
-        if (!measured || bitmap is null || !sized || (_astroGridEnabled && IsAstroGridPath(entry.PrimaryPath)))
-        {
-            GalleryHost.Visibility = Visibility.Collapsed;
-            ReleaseGalleryImages();
-            return;
-        }
-        ContentHost.UpdateLayout();
-        Rect to = FitRect(sourceWidth, sourceHeight);
-        Viewer.Opacity = 0.0;
-        transition.Play(bitmap, from, to, EnterTransition, quintic: true,
-            onProgress: p => GalleryHost.Opacity = 1.0 - p,
-            onCompleted: () =>
-            {
-                GalleryHost.Visibility = Visibility.Collapsed;
-                ReleaseGalleryImages();
-                GalleryHost.Opacity = 1.0;
-                Viewer.Opacity = 1.0;
-                if (_transitionFrameShown)
-                {
-                    transition.Release();  // the frame was already on screen (prefetched)
-                }
-            },
-            holdAtEnd: true);
-    }
-
-    /// <summary>Where the viewer's "fit" shows a picture (never enlarged), in ContentHost DIPs.</summary>
-    private Rect FitRect(uint sourceWidth, uint sourceHeight)
-    {
-        double scale = RootGrid.XamlRoot?.RasterizationScale ?? 1.0;
-        double viewW = Viewer.ActualWidth;
-        double viewH = Viewer.ActualHeight;
-        if (viewW <= 0 || viewH <= 0 || sourceWidth == 0 || sourceHeight == 0)
-        {
-            return default;
-        }
-        double fit = Math.Min(Math.Min(viewW * scale / sourceWidth, viewH * scale / sourceHeight), AppConfig.Browse.EnlargeSmall ? double.PositiveInfinity : 1.0);
-        double w = sourceWidth * fit / scale;
-        double h = sourceHeight * fit / scale;
-        Point origin = new(0, 0);
-        try
-        {
-            origin = Viewer.TransformToVisual(ContentHost).TransformPoint(new Point(0, 0));
-        }
-        catch (ArgumentException)
-        {
-        }
-        return new Rect(origin.X + (viewW - w) / 2, origin.Y + (viewH - h) / 2, w, h);
     }
 
     // ================================================================== viewer -> grid
 
     private bool CanReturnToGallery => _viewerMode && !_editing && !_editorStarting && _list is not null && _list.Count > 0;
-
-    private bool TryVisiblePhoto(out Rect photo)
-    {
-        photo = default;
-        if (!Viewer.HasImage || Viewer.SourceWidth <= 0) return false;
-        try
-        {
-            Point a = Viewer.ImageToView(0, 0);
-            Point b = Viewer.ImageToView(Viewer.SourceWidth, Viewer.SourceHeight);
-            Rect r = Viewer.TransformToVisual(ContentHost).TransformBounds(new Rect(a, b));
-            double left = Math.Max(r.X, 0), top = Math.Max(r.Y, 0);
-            double right = Math.Min(r.Right, ContentHost.ActualWidth);
-            double bottom = Math.Min(r.Bottom, ContentHost.ActualHeight);
-            if (right - left <= 4 || bottom - top <= 4) return false;
-            photo = new(left, top, right - left, bottom - top);
-            return true;
-        }
-        catch (ArgumentException) { return false; }
-    }
 
     private void BackToGallery()
     {
@@ -993,64 +651,20 @@ public sealed partial class MainWindow
         {
             return;
         }
-        _transition?.Cancel();
         string? current = _currentPath;
-        bool borderless = _displayMode == 1;
-        bool fullScreen = _displayMode == 2;
-        _galleryReturn = current is null ? null : new(current, borderless);
+        _galleryReturn = current is null ? null : new(current, _displayMode);
         bool galleryExisted = _gallery is not null;
         ThumbnailGalleryView gallery = EnsureGallery();
-        GalleryTransitionOverlay transition = _transition ??= new GalleryTransitionOverlay(TransitionLayer, DispatcherQueue);
-
-        // Capture the picture's on-screen rectangle before the viewer goes away.
-        Rect from = default;
-        bool haveFrom = !borderless && TryVisiblePhoto(out from);
-
         if (_galleryThumbs is not null && BrowseDirectory is string dir)
         {
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
-        // Restoring the regular window changes the coordinate space. Do not expose
-        // a regular single-image frame or animate a stale borderless rectangle.
-        if (borderless) Viewer.Visibility = Visibility.Collapsed;
-        var restore = fullScreen && haveFrom && !_waitingWithGallery && FullScreenLayoutReady()
-            ? _fullScreenGallery : null;
-        ShowGalleryVisuals(restore);
+        ShowGalleryVisuals();
         RebuildGallery(current, resetScroll: !galleryExisted, allowReuse: true);
         int index = current is null ? -1 : gallery.IndexOfPath(current);
         RootGrid.UpdateLayout();
-        gallery.FocusEntry(index, select: true, center: restore == null);
-        GalleryHost.UpdateLayout();
+        gallery.FocusEntry(index, select: true, center: !galleryExisted);
         gallery.Focus(FocusState.Programmatic);
-
-        if (restore != null)
-        {
-            if (index >= 0 && current != null &&
-                gallery.TryGetCardImageRect(index, GalleryHost, out var local, out _))
-            {
-                _galleryOrigin = restore with { Path = current, Card = local };
-                AnimateFullScreenPhoto(PositionPinnedGallery(), returning: true);
-            }
-            else FinishGalleryReturn();
-            return;
-        }
-
-        if (borderless) return;
-        // The old viewer has been cleared. Never fade the only remaining
-        // surface up from zero when there is no card to cover the gap.
-        if (haveFrom && index >= 0 && gallery.TryGetCardImageRect(index, ContentHost, out Rect to, out var bitmap) &&
-            bitmap is not null)
-        {
-            if (fullScreen)
-            {
-                double scale = Math.Min(ContentHost.ActualWidth / from.Width, ContentHost.ActualHeight / from.Height);
-                from = new Rect((ContentHost.ActualWidth - from.Width * scale) / 2,
-                    (ContentHost.ActualHeight - from.Height * scale) / 2, from.Width * scale, from.Height * scale);
-            }
-            transition.Play(bitmap, from, to, ReturnTransition, quintic: false,
-                onProgress: fullScreen ? null : p => GalleryHost.Opacity = p,
-                onCompleted: () => GalleryHost.Opacity = 1.0);
-        }
     }
 
     // ================================================================== context menu & actions

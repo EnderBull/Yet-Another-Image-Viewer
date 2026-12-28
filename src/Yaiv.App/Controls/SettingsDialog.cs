@@ -362,7 +362,7 @@ internal static partial class SettingsDialog
             WheelAction.Navigate => "切换图片", WheelAction.Scroll => "上下滚动图片", _ => "以指针为中心缩放"
         };
         string escape = bindings.Escape == EscapeAction.Back
-            ? "返回图库。全屏先退出，普通窗口先收起侧栏。" : ViewerBindings.EscapeNames[(int)bindings.Escape];
+            ? "全屏和无边框直接返回图库，普通窗口先收起侧栏。" : ViewerBindings.EscapeNames[(int)bindings.Escape];
         var general = CreateShortcutGroup(keycapStyle, "单图查看",
             (["Esc"], escape), (["鼠标滚轮"], wheel + "，Ctrl+滚轮始终缩放。"),
             (["Delete"], quickRecycle ? "移至回收站" : "删除至回收站，快速按两次可跳过确认"),

@@ -65,7 +65,7 @@ internal static partial class SettingsDialog
         var escapeRow = new StackPanel { Spacing = 6 };
         var escape = Choice(escapeRow, "按 Esc 时", ViewerBindings.EscapeNames, (int)bindings.Escape, 0,
             value => bindings.Escape = (EscapeAction)value);
-        var detail = WrappedText("默认先退出全屏或收起普通窗口的侧栏。直接关闭适用于普通、无边框和全屏看图。");
+        var detail = WrappedText("默认全屏和无边框按一次 Esc 返回图库，普通窗口先收起侧栏。直接关闭适用于普通、无边框和全屏看图。");
         detail.Opacity = 0.75;
         detail.FontSize = 12;
         escapeRow.Children.Add(detail);
