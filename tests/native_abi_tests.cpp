@@ -302,6 +302,7 @@ struct FakeBackendLog {
     std::uint32_t height = 0;
     float scaleX = 0.0f;
     int renders = 0;
+    FrameTarget held{};
     int textures = 0;
     int trims = 0;
     core::RenderConstants constants{};
@@ -366,13 +367,16 @@ public:
         ++Log().textures;
         return YAIV_OK;
     }
-    yaiv_status Render(const core::RenderConstants& c, Texture* l0, Texture* l1, std::string&) override {
-        ++Log().renders;
+    yaiv_status Render(const core::RenderConstants& c, Texture* l0, Texture* l1, std::string&,
+                       const FrameTarget* target) override {
+        if (target) Log().held = *target;
+        else ++Log().renders;
         Log().constants = c;
         Log().layer0 = l0;
         Log().layer1 = l1;
         return YAIV_OK;
     }
+    void ReleaseFrame() override { Log().held = {}; }
     yaiv_status QueryDisplay(void*, DisplayQuery& out, std::string&) override {
         out = Log().display;
         return YAIV_OK;
@@ -1506,6 +1510,19 @@ TEST_CASE("abi v3: renderer contract (fake GPU backend)") {
     CHECK_NEAR(c.target[0], 800.0, 0);
     CHECK_NEAR(c.tone[0], 0.0, 0);             // SDR content
     CHECK_NEAR(c.tone[2], 1.0, 0);             // display unknown: SDR
+
+    const auto presented = Log().renders;
+    const auto* base = Log().layer0;
+    CHECK_EQ(yaiv_renderer_hold_frame(r, &p, nullptr, 0), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_renderer_hold_frame(r, &p, &dummyPanel, 4), YAIV_E_INVALID_ARG);
+    for (int turns = 0; turns < 4; ++turns) {
+        REQUIRE(yaiv_renderer_hold_frame(r, &p, &dummyPanel, turns) == YAIV_OK);
+        CHECK(Log().held.window == &dummyPanel && Log().held.turns == turns);
+        CHECK(Log().layer0 == base && Log().renders == presented);
+        CHECK_NEAR(Log().constants.view[1], 200.0, 0);
+        yaiv_renderer_release_frame(r);
+        CHECK(Log().held.window == nullptr);
+    }
 
     p.scale = 2.0;  // 200 %: sharp pixel blocks
     REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);

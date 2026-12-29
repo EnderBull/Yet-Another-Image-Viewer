@@ -20,6 +20,7 @@
 #include <windows.h>
 #include <d3d11_1.h>
 #include <d3dcompiler.h>
+#include <dcomp.h>
 #include <dxgi1_6.h>
 #include <icm.h>
 #include <wrl/client.h>
@@ -412,7 +413,8 @@ public:
     }
 
     yaiv_status Render(const core::RenderConstants& constants, Texture* layer0, Texture* layer1,
-                       std::string& error) override {
+                       std::string& error, const FrameTarget* target) override {
+        if (target && (!swapChain_ || !rtv_ || !layer0)) return YAIV_E_FAILED;
         for (int attempt = 0; attempt < 2; ++attempt) {
             if (!swapChain_ || !rtv_) {
                 if (!panelNative_) {
@@ -465,7 +467,7 @@ public:
             // matte canvas (linear scaled to SDR white on FP16 HDR, direct sRGB on G22 SDR);
             // in PREMULTIPLIED fallback, clear to 0.
             float clear[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-            if (alphaIgnored_) {
+            if (alphaIgnored_ || target) {
                 const bool dark = gpuConstants.peaks[3] > 0.5f;
                 const float srgbLevel = dark ? (0x1C / 255.0f) : (0xF3 / 255.0f);
                 const float bgScale = gpuConstants.peaks[2] > 0.0f ? gpuConstants.peaks[2] : gpuConstants.tone[2];
@@ -501,6 +503,18 @@ public:
             ID3D11ShaderResourceView* none[std::size(mainViews)]{};
             context_->PSSetShaderResources(0, static_cast<UINT>(std::size(none)), none);
 
+            if (target) {
+                // Keep the panel's front buffer intact. No readback, conversion,
+                // or cache of the picture is needed for ordinary presentation.
+                context_->OMSetRenderTargets(0, nullptr, nullptr);
+                hr = HoldFrame(*target);
+                if (FAILED(hr)) {
+                    error = HrMessage("HoldFrame", hr);
+                    return YAIV_E_FAILED;
+                }
+                return YAIV_OK;
+            }
+
             // Sync interval 0: the compositor picks the newest frame at the next
             // vblank; the UI thread is never blocked on vsync.
             hr = swapChain_->Present(0, 0);
@@ -517,6 +531,67 @@ public:
             return YAIV_OK;
         }
         return YAIV_E_DEVICE_LOST;
+    }
+
+    void ReleaseFrame() override {
+        frameTarget_.Reset();
+        frameDevice_.Reset();
+    }
+
+    // A single, immutable composition surface survives both ResizeBuffers
+    // and clearing the outgoing photo. Copy the finished draw on the same
+    // GPU, including the calibrated SDR / FP16 scRGB output of the shader.
+    HRESULT HoldFrame(const FrameTarget& target) {
+        const HWND hwnd = static_cast<HWND>(target.window);
+        RECT client{};
+        if (!GetClientRect(hwnd, &client)) return E_INVALIDARG;
+        ComPtr<IDXGIDevice> dxgi;
+        ComPtr<IDCompositionDevice> device;
+        ComPtr<IDCompositionTarget> window;
+        ComPtr<IDCompositionVisual> visual;
+        ComPtr<IDCompositionSurface> surface;
+        HRESULT hr = device_.As(&dxgi);
+        if (SUCCEEDED(hr)) hr = DCompositionCreateDevice(dxgi.Get(), IID_PPV_ARGS(&device));
+        if (SUCCEEDED(hr)) hr = device->CreateTargetForHwnd(hwnd, TRUE, &window);
+        if (SUCCEEDED(hr)) hr = device->CreateVisual(&visual);
+        const auto format = swapChainMode_ == DisplayMode::Sdr ? DXGI_FORMAT_B8G8R8A8_UNORM : kSwapChainFormat;
+        if (SUCCEEDED(hr)) hr = device->CreateSurface(width_, height_, format, DXGI_ALPHA_MODE_PREMULTIPLIED, &surface);
+        if (FAILED(hr)) return hr;
+
+        POINT origin{};
+        ComPtr<IDXGISurface> buffer;
+        hr = surface->BeginDraw(nullptr, IID_PPV_ARGS(&buffer), &origin);
+        if (FAILED(hr)) return hr;
+        ComPtr<ID3D11Texture2D> dst;
+        hr = buffer.As(&dst);
+        if (SUCCEEDED(hr)) {
+            ComPtr<ID3D11Resource> src;
+            rtv_->GetResource(&src);
+            context_->CopySubresourceRegion(dst.Get(), 0, origin.x, origin.y, 0, src.Get(), 0, nullptr);
+        }
+        const HRESULT end = surface->EndDraw();
+        if (FAILED(hr) || FAILED(end)) return FAILED(hr) ? hr : end;
+
+        // Integer translations and quarter turns only. The borderless
+        // window crops the work-area-sized surface around its pixel centre.
+        const float w = static_cast<float>(width_), h = static_cast<float>(height_);
+        const D2D_MATRIX_3X2_F rotations[] = {
+            {1, 0, 0, 1, 0, 0}, {0, 1, -1, 0, h, 0},
+            {-1, 0, 0, -1, w, h}, {0, -1, 1, 0, 0, w}
+        };
+        auto transform = rotations[target.turns];
+        const bool odd = (target.turns & 1) != 0;
+        transform._31 += static_cast<float>(client.right / 2 - static_cast<int>(odd ? height_ : width_) / 2);
+        transform._32 += static_cast<float>(client.bottom / 2 - static_cast<int>(odd ? width_ : height_) / 2);
+        hr = visual->SetTransform(transform);
+        if (SUCCEEDED(hr)) hr = visual->SetContent(surface.Get());
+        if (SUCCEEDED(hr)) hr = window->SetRoot(visual.Get());
+        if (SUCCEEDED(hr)) hr = device->Commit();
+        if (SUCCEEDED(hr)) hr = device->WaitForCommitCompletion();
+        if (FAILED(hr)) return hr;
+        frameTarget_ = std::move(window);
+        frameDevice_ = std::move(device);
+        return S_OK;
     }
 
     yaiv_status QueryDisplay(void* hwnd, DisplayQuery& out, std::string& error) override {
@@ -1333,6 +1408,8 @@ private:
     bool blurCacheValid_ = false;
 
     // Swap chain / panel (UI thread).
+    ComPtr<IDCompositionDevice> frameDevice_;
+    ComPtr<IDCompositionTarget> frameTarget_;
     ComPtr<ISwapChainPanelNativeWinUI3> panelNative_;
     ComPtr<IDXGISwapChain1> swapChain_;
     ComPtr<ID3D11RenderTargetView> rtv_;

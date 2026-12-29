@@ -54,6 +54,11 @@ struct DisplayQuery {
     bool outputChanged = false;       // monitor, composition mode or display ICC changed
 };
 
+struct FrameTarget {
+    void* window;
+    int turns;
+};
+
 class IRenderBackend {
 public:
     virtual ~IRenderBackend() = default;
@@ -74,9 +79,11 @@ public:
     // Any thread (thread-safe). Fills texture.gpu.
     virtual yaiv_status CreateTexture(Texture& texture, std::string& error) = 0;
 
-    // UI thread. Layers may be null. Draws one frame and presents it.
+    // UI thread. A temporary target receives a still instead of advancing
+    // the panel swap chain. Its lifetime is independent of the image layers.
     virtual yaiv_status Render(const core::RenderConstants& constants, Texture* layer0, Texture* layer1,
-                               std::string& error) = 0;
+                               std::string& error, const FrameTarget* target) = 0;
+    virtual void ReleaseFrame() = 0;
 
     // UI thread. HDR state of the monitor showing `hwnd`.
     virtual yaiv_status QueryDisplay(void* hwnd, DisplayQuery& out, std::string& error) = 0;

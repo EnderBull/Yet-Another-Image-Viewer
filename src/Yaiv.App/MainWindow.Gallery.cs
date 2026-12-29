@@ -61,6 +61,7 @@ public sealed partial class MainWindow
     private bool _galleryDialogOpen;
     private GalleryTransitionOverlay? _galleryCover;
     private int _pendingGalleryDisplay;
+    private Windows.Graphics.SizeInt32 _preparedPlane;
 
     // Give the swap chain its final pixel dimensions while the native window
     // and the gallery still occupy their original rectangle. Only the viewer
@@ -70,12 +71,19 @@ public sealed partial class MainWindow
         if (Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,
             Microsoft.UI.Windowing.DisplayAreaFallback.Nearest) is not { } area) return;
         var target = mode == 2 ? area.OuterBounds : area.WorkArea;
-        double scale = RootGrid.XamlRoot.RasterizationScale;
         _pendingGalleryDisplay = mode;
+        _preparedPlane = new(target.Width, target.Height);
         if (mode == 1) Viewer.FrameReference = AppWindow.Size;
-        Viewer.Width = target.Width / scale;
-        Viewer.Height = target.Height / scale;
+        SizePreparedViewer();
         RootGrid.UpdateLayout();
+    }
+
+    private void SizePreparedViewer()
+    {
+        double scale = RootGrid.XamlRoot.RasterizationScale;
+        bool odd = (Viewer.Turns & 1) != 0;
+        Viewer.Width = (odd ? _preparedPlane.Height : _preparedPlane.Width) / scale;
+        Viewer.Height = (odd ? _preparedPlane.Width : _preparedPlane.Height) / scale;
     }
 
     private void ResetGalleryDisplay()
@@ -93,7 +101,7 @@ public sealed partial class MainWindow
         // compositor to consume it before changing the native window origin.
         // This fence is only for a grid -> alternate window handoff.
         CompositionTarget.Rendered -= PresentPreparedViewer;
-        WindowChrome.DwmFlush();
+        if (_frameWindow == 0) WindowChrome.DwmFlush();
         int target = _pendingGalleryDisplay;
         if (_closing || !_viewerMode || target == 0)
         {
@@ -103,13 +111,14 @@ public sealed partial class MainWindow
         // Resizing a presenter can synchronously arrange XAML at the old
         // client size. Keep the prepared surface fixed through that call.
         _pendingGalleryDisplay = 0;
-        try { SetDisplay(target); }
+        try { SetDisplay(target, fromGallery: true); }
         finally
         {
             Viewer.Width = Viewer.Height = double.NaN;
             if (_displayMode != 1) Viewer.FrameReference = null;
         }
         RootGrid.UpdateLayout();
+        SizeTurn();
         Viewer.Focus(FocusState.Programmatic);
     }
 
@@ -123,6 +132,7 @@ public sealed partial class MainWindow
         if (_galleryCover?.Reveal() != true) return;
         if (_pendingGalleryDisplay != 0)
         {
+            HoldPicture(_pendingGalleryDisplay);
             // Commit removal of the gallery before changing the HWND. Otherwise
             // the compositor can move the old grid to the new window origin.
             AppTitleBar.Visibility = StatusBar.Visibility = Visibility.Collapsed;
@@ -508,6 +518,7 @@ public sealed partial class MainWindow
         _awaitFullIndex = -1;
         AdvanceViewSequence();
         _shownIndex = -1;
+        if (_displayMode != 0) HoldPicture();
         Viewer.Visibility = Visibility.Collapsed;
         // Never arrange or submit a grid at the size of the outgoing canvas.
         ExitViewing();
@@ -729,6 +740,7 @@ public sealed partial class MainWindow
         RootGrid.UpdateLayout();
         gallery.FocusEntry(index, select: true, center: !galleryExisted);
         gallery.Focus(FocusState.Programmatic);
+        AwaitPictureLayout();
     }
 
     // ================================================================== context menu & actions

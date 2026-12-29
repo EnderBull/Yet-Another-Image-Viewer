@@ -86,7 +86,9 @@ public sealed partial class MainWindow
     private void PrepareTurns(string path)
     {
         int turns = _turns.GetValueOrDefault(path);
-        if (Viewer.Turns != turns || _turnAnimation != null) LayoutTurn(turns, false);
+        if (Viewer.Turns == turns && _turnAnimation == null) return;
+        LayoutTurn(turns, false);
+        if (_pendingGalleryDisplay != 0) RootGrid.UpdateLayout();
     }
 
     private void TurnRight(object sender, RoutedEventArgs e) => Turn(1);
@@ -106,6 +108,11 @@ public sealed partial class MainWindow
 
     private void SizeTurn()
     {
+        if (_pendingGalleryDisplay != 0)
+        {
+            SizePreparedViewer();
+            return;
+        }
         // The astronomy grid lays out nine cells against its own viewport.
         // It must use the visible frame, not the backing surface.
         if (_frameRegion != null && Viewer.ShowingAstroGrid)
@@ -114,9 +121,16 @@ public sealed partial class MainWindow
             return;
         }
         var inset = RootGrid.Margin;
+        if (_displayMode == 2 && RootGrid.XamlRoot is { } root)
+        {
+            // WinUI may reserve the top system border inside a fullscreen
+            // client. Keep the image plane aligned to the physical monitor.
+            double top = AppWindow.Size.Height / root.RasterizationScale - RootGrid.ActualHeight;
+            if (top > 0 && top <= 4) inset.Top = top;
+        }
         double d = (Viewer.Turns & 1) == 0 ? 0 : _frameRegion is { } region
             ? (region.Plane.Width - region.Plane.Height) / (2 * region.Dpi)
-            : (ContentHost.ActualWidth - ContentHost.ActualHeight) / 2;
+            : (ContentHost.ActualWidth - ContentHost.ActualHeight - inset.Top) / 2;
         Viewer.Margin = new Thickness(d - inset.Left, -d - inset.Top, d - inset.Right, -d - inset.Bottom);
     }
 
@@ -333,10 +347,11 @@ public sealed partial class MainWindow
         SetDisplay(_displayMode == mode ? 0 : mode);
     }
 
-    private void SetDisplay(int mode)
+    private void SetDisplay(int mode, bool fromGallery = false)
     {
         ResetGalleryDisplay();
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
+        if (!fromGallery && Viewer.Visibility == Visibility.Visible) HoldPicture();
         var hwnd = WindowNative.GetWindowHandle(this);
         bool protect = (mode != 0 && _displayMode == 0 &&
             AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized })
@@ -344,7 +359,11 @@ public sealed partial class MainWindow
         var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
         if (area != null) WindowChrome.GuardSize(hwnd, area.OuterBounds.Width, area.WorkArea.Height, protect);
         try { ChangeDisplay(mode); }
-        finally { if (area != null) WindowChrome.EndGuard(hwnd); }
+        finally
+        {
+            if (area != null) WindowChrome.EndGuard(hwnd);
+            AwaitPictureLayout();
+        }
     }
 
     private void ChangeDisplay(int mode)
@@ -431,6 +450,7 @@ public sealed partial class MainWindow
         StatusBar.VerticalAlignment = VerticalAlignment.Bottom;
         AppTitleBar.Background = plain ? _titleBackground : StatusBar.Background;
         AppTitleBar.Visibility = StatusBar.Visibility = plain ? Visibility.Visible : Visibility.Collapsed;
+        SizeTurn();
         _edgeTimer?.Stop();
         UpdateFilmstripMargins();
         UpdateToastOffsets();
@@ -565,6 +585,16 @@ public sealed partial class MainWindow
         SizeTurn();
     }
 
+    private RectInt32 FrameBounds(RectInt32 work, RectInt32 box)
+    {
+        var (width, height) = FrameSource;
+        int w = (int)Math.Clamp(Math.Round(width * Viewer.ZoomScale), 1, work.Width);
+        int h = (int)Math.Clamp(Math.Round(height * Viewer.ZoomScale), 1, work.Height);
+        int x = Math.Clamp(box.X + box.Width / 2 - w / 2, work.X, work.X + work.Width - w);
+        int y = Math.Clamp(box.Y + box.Height / 2 - h / 2, work.Y, work.Y + work.Height - h);
+        return new(x, y, w, h);
+    }
+
     private void SizeFrame(RectInt32 work, RectInt32? anchor = null)
     {
         if (_sizingFrame || !Viewer.HasImage || AppWindow.Presenter is not OverlappedPresenter presenter ||
@@ -572,11 +602,8 @@ public sealed partial class MainWindow
         var (width, height) = FrameSource;
         if (width <= 0 || height <= 0) return;
         _lastFrameScale = Viewer.ZoomScale;
-        int w = (int)Math.Clamp(Math.Round(width * _lastFrameScale), 1, work.Width);
-        int h = (int)Math.Clamp(Math.Round(height * _lastFrameScale), 1, work.Height);
-        var box = anchor ?? VisibleFrame();
-        int x = Math.Clamp(box.X + box.Width / 2 - w / 2, work.X, work.X + work.Width - w);
-        int y = Math.Clamp(box.Y + box.Height / 2 - h / 2, work.Y, work.Y + work.Height - h);
+        var frame = FrameBounds(work, anchor ?? VisibleFrame());
+        int x = frame.X, y = frame.Y, w = frame.Width, h = frame.Height;
         int left = work.Width / 2 - w / 2;
         int top = work.Height / 2 - h / 2;
         _sizingFrame = true;
@@ -724,7 +751,7 @@ public sealed partial class MainWindow
         };
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
         Viewer.RenderTransform = _angle;
-        ContentHost.SizeChanged += (_,_) => { if (!_editing && Viewer.Turns % 2 != 0) SizeTurn(); };
+        ContentHost.SizeChanged += (_,_) => { if (!_editing && (_displayMode == 2 || Viewer.Turns % 2 != 0)) SizeTurn(); };
         Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(StartPictureClick), true);
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {

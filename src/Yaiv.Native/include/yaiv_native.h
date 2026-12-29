@@ -563,6 +563,11 @@ YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_layer(yaiv_renderer* renderer, 
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_set_layer_visible(yaiv_renderer* renderer, int32_t layer, int32_t visible);
 /* Draws and presents one frame (Present(0, 0): never blocks the UI thread on vsync). */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_render_params* params);
+/* UI thread. Draw one independent, unscaled frame into a temporary presentation
+ * window. The renderer owns its surface until release_frame or destruction. */
+YAIV_API yaiv_status YAIV_CALL yaiv_renderer_hold_frame(yaiv_renderer* renderer, const yaiv_render_params* params,
+                                                       void* hwnd, int32_t quarter_turns);
+YAIV_API void YAIV_CALL yaiv_renderer_release_frame(yaiv_renderer* renderer);
 /* Updates the output mode, brightness and calibration of the dominant monitor
  * for `hwnd`. *out_changed = 1 when the current frame should be redrawn. */
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void* hwnd,

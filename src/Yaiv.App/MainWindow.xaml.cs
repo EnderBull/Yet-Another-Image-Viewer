@@ -287,6 +287,7 @@ public sealed partial class MainWindow : Window
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
+                ReleasePicture();
                 CancelPictureClick();
                 _barPressed = false;
                 HideFloatingBars();
@@ -299,6 +300,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            ReleasePicture();
             _galleryIdle?.Stop();
             ResetGalleryDisplay();
             RevealInitialWindow();
@@ -2059,8 +2061,7 @@ public sealed partial class MainWindow : Window
         // the viewer. Fitting in FirstFramePresented shows the wrong scale once.
         if (_pendingGalleryDisplay == 1 && image != null && Viewer.FrameReference is { } box)
         {
-            double dpi = RootGrid.XamlRoot.RasterizationScale;
-            FitFrameScale(box, Viewer.Width * dpi, Viewer.Height * dpi);
+            FitFrameScale(box, _preparedPlane.Width, _preparedPlane.Height);
         }
         if (_displayMode == 1 && image != null) FitBorderless();
         QueuePhotoInfo();

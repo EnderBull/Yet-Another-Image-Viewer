@@ -93,6 +93,11 @@ internal sealed unsafe class D3DRenderer : IDisposable
 
     public int Render(in NativeRenderParams parameters) => NativeMethods.RendererRender(Handle, in parameters);
 
+    public bool HoldFrame(in NativeRenderParams parameters, nint hwnd, int turns) =>
+        NativeMethods.RendererHoldFrame(Handle, in parameters, hwnd, turns) == NativeStatus.Ok;
+
+    public void ReleaseFrame() => NativeMethods.RendererReleaseFrame(Handle);
+
     /// <summary>Re-reads the HDR state of the monitor showing <paramref name="hwnd"/>.</summary>
     public bool TryUpdateDisplay(nint hwnd, out NativeDisplayInfo info, out bool changed)
     {

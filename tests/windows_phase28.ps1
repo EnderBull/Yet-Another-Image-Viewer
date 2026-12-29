@@ -36,16 +36,33 @@ public static class ViewTrial {
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int key, out int value, int size);
+    static bool Cloaked(IntPtr h) => DwmGetWindowAttribute(h,14,out int value,4) == 0 && value != 0;
+    static bool HasPicture(int pid) {
+        IntPtr w = IntPtr.Zero;
+        while ((w = FindWindowEx(IntPtr.Zero,w,"Static",null)) != IntPtr.Zero) {
+            GetWindowThreadProcessId(w,out int owner);
+            if (owner == pid && IsWindowVisible(w) && !Cloaked(w)) return true;
+        }
+        return false;
+    }
     // Sample the transition itself. A final bounds assertion alone misses
-    // the restore-to-small-window hop when leaving a maximized gallery.
-    public static void WatchMaximized(IntPtr h, int pid, int ms, double minWidth) {
+    // a transient shrink or a frame that disappears with the main window.
+    public static void WatchTransition(IntPtr h, int pid, int ms, double minWidth) {
         var clock = System.Diagnostics.Stopwatch.StartNew();
+        long hiddenSince = -1;
         while (clock.ElapsedMilliseconds < ms) {
             GetWindowThreadProcessId(h,out int owner);
             if (owner != pid || !GetWindowRect(h,out Rect r)) throw new Exception("lost test window");
             if (r.right-r.left < minWidth) throw new Exception("transient shrink: "+(r.right-r.left));
+            if (Cloaked(h) && !HasPicture(pid) && Cloaked(h)) {
+                if (hiddenSince < 0) hiddenSince = clock.ElapsedMilliseconds;
+                if (clock.ElapsedMilliseconds-hiddenSince >= 8) throw new Exception("no visible picture or gallery");
+            } else hiddenSince = -1;
             System.Threading.Thread.Sleep(2);
         }
+        if (!IsWindowVisible(h) || Cloaked(h) || HasPicture(pid)) throw new Exception("unfinished window transition");
     }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern IntPtr FindWindowEx(IntPtr h, IntPtr c, string name, string title);
@@ -135,9 +152,8 @@ try {
             if ([ViewTrial]::IsZoomed($h) -ne $max) { throw 'wrong initial gallery state' }
             foreach ($key in 13,27) {
                 [ViewTrial]::Key($h,$trial.Id,$key)
-                if ($max -and $GalleryMode -eq 2) {
-                    [ViewTrial]::WatchMaximized($h,$trial.Id,650,$fullBounds.Width-2)
-                } else { Start-Sleep -Milliseconds 650 }
+                $minWidth = if ($max -and $GalleryMode -eq 2) { $fullBounds.Width-2 } else { 0 }
+                [ViewTrial]::WatchTransition($h,$trial.Id,650,$minWidth)
                 if ($key -eq 13) {
                     Assert-Title 'b.ppm'
                     $bounds = $root.Current.BoundingRectangle

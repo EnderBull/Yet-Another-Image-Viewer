@@ -1586,6 +1586,32 @@ public sealed partial class ImageViewer : UserControl
         {
             TryResizeRenderer();
         }
+        var parameters = FrameParameters();
+        int status = _renderer.Render(in parameters);
+        if (status == NativeStatus.Ok && _baseTexture is not null && !_basePresented)
+        {
+            _basePresented = true;
+            FirstFramePresented?.Invoke();
+        }
+        if (status == NativeStatus.DeviceLost)
+        {
+            // The native side already tried to recreate the device once.
+            Debug.WriteLine($"[ImageViewer] render failed: {_renderer.LastError}");
+            SwitchToFallback("device lost");
+        }
+    }
+
+    internal bool HoldFrame(nint window)
+    {
+        if (_renderer == null || _useFallback || !_basePresented || _resizePending) return false;
+        var parameters = FrameParameters();
+        return _renderer.HoldFrame(in parameters, window, Turns & 3);
+    }
+
+    internal void ReleaseFrame() => _renderer?.ReleaseFrame();
+
+    private NativeRenderParams FrameParameters()
+    {
         double gridProgress = GetAstroGridProgress();
         NativeViewport view = _viewport;
         if (_astroGridTransitionStart != 0)
@@ -1607,7 +1633,7 @@ public sealed partial class ImageViewer : UserControl
         // Viewport math is in XAML physical pixels; the swap chain uses the panel's composition scale.
         double r = RasterScale;
         double f = r > 0 ? _compositionScaleX / r : 1.0;
-        var parameters = new NativeRenderParams
+        return new NativeRenderParams
         {
             StructSize = (uint)System.Runtime.InteropServices.Marshal.SizeOf<NativeRenderParams>(),
             Background = _background,
@@ -1625,18 +1651,6 @@ public sealed partial class ImageViewer : UserControl
             AstroGrid = _astroGrid ? 1 : 0,
             AstroGridProgress = (float)easedGridProgress,
         };
-        int status = _renderer.Render(in parameters);
-        if (status == NativeStatus.Ok && _baseTexture is not null && !_basePresented)
-        {
-            _basePresented = true;
-            FirstFramePresented?.Invoke();
-        }
-        if (status == NativeStatus.DeviceLost)
-        {
-            // The native side already tried to recreate the device once.
-            Debug.WriteLine($"[ImageViewer] render failed: {_renderer.LastError}");
-            SwitchToFallback("device lost");
-        }
     }
 
     private void StartAnimation()

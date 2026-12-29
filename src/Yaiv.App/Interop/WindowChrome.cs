@@ -103,6 +103,70 @@ internal static partial class WindowChrome
         return DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref flag, sizeof(int)) >= 0;
     }
 
+    [LibraryImport("user32.dll", EntryPoint = "CreateWindowExW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial nint CreateWindowEx(uint extended, string name, string title, uint style,
+        int x, int y, int width, int height, nint owner, nint menu, nint instance, nint param);
+
+    [LibraryImport("user32.dll")]
+    internal static partial int DestroyWindow(nint hwnd);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ClientPoint { public int X, Y; }
+
+    [LibraryImport("user32.dll")]
+    private static partial int ClientToScreen(nint hwnd, ref ClientPoint point);
+
+    internal static Windows.Graphics.PointInt32 ClientOrigin(nint hwnd)
+    {
+        ClientPoint point = default;
+        ClientToScreen(hwnd, ref point);
+        return new(point.X, point.Y);
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetWindow(nint hwnd, uint command);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+    private static partial nint GetWindowLongPtr(nint hwnd, int index);
+
+    // A window with an owner inherits its owner's DWM cloak, even when
+    // explicitly uncloaked. This short-lived tool surface must stay independent.
+    internal static nint CreateFrameWindow(Windows.Graphics.RectInt32 bounds)
+    {
+        const uint WS_POPUP = 0x80000000;
+        const uint WS_EX_NOACTIVATE = 0x08000000, WS_EX_TOOLWINDOW = 0x80,
+            WS_EX_TRANSPARENT = 0x20, WS_EX_NOREDIRECTIONBITMAP = 0x00200000;
+        var hwnd = CreateWindowEx(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT |
+            WS_EX_NOREDIRECTIONBITMAP, "Static", "", WS_POPUP,
+            bounds.X, bounds.Y, bounds.Width, bounds.Height, 0, 0, 0, 0);
+        if (hwnd != 0)
+        {
+            SuppressTransitions(hwnd, true);
+            int corner = DWMWCP_DONOTROUND;
+            DwmSetWindowAttribute(hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, ref corner, sizeof(int));
+        }
+        return hwnd;
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial nint GetForegroundWindow();
+
+    internal static bool ShowFrameWindow(nint hwnd, nint viewer, bool fullscreen)
+    {
+        const uint SWP_SHOWWINDOW = 0x0040, GW_HWNDPREV = 3;
+        const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8;
+        // Keep the original stacking order with other applications.
+        nint above = GetWindow(viewer, GW_HWNDPREV);
+        uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+        // Until the fullscreen presenter takes over, the taskbar can
+        // still cover the last strip of an otherwise complete photo.
+        // Only raise the temporary surface of the active fullscreen viewer.
+        if (fullscreen && GetForegroundWindow() == viewer) above = -1; // HWND_TOPMOST
+        else if (above == hwnd) flags |= SWP_NOZORDER;
+        else if (above != 0 && (GetWindowLongPtr(above, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0) above = 0;
+        return SetWindowPos(hwnd, above, 0, 0, 0, 0, flags) != 0;
+    }
+
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = -2, DWMWA_COLOR_DEFAULT = -1;

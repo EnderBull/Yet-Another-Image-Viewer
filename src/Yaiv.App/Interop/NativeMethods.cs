@@ -805,6 +805,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_render")]
     public static partial int RendererRender(nint renderer, in NativeRenderParams parameters);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_hold_frame")]
+    public static partial int RendererHoldFrame(nint renderer, in NativeRenderParams parameters, nint hwnd, int turns);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_release_frame")]
+    public static partial void RendererReleaseFrame(nint renderer);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_update_display")]
     public static partial int RendererUpdateDisplay(nint renderer, nint hwnd, ref NativeDisplayInfo info, out int changed);
 

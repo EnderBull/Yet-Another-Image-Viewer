@@ -274,7 +274,8 @@ yaiv_status YAIV_CALL yaiv_renderer_set_layer_visible(yaiv_renderer* renderer, i
     return YAIV_OK;
 }
 
-yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_render_params* params) {
+static yaiv_status RenderFrame(yaiv_renderer* renderer, const yaiv_render_params* params,
+                                const yaiv::native::render::FrameTarget* target) {
     if (renderer == nullptr || params == nullptr || params->struct_size < kRenderParamsWithoutTransition) {
         return YAIV_E_INVALID_ARG;
     }
@@ -338,7 +339,7 @@ yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_r
         }
         const yaiv::core::RenderConstants constants = yaiv::core::BuildRenderConstants(in);
         std::string error;
-        const yaiv_status status = renderer->backend->Render(constants, textures[0], textures[1], error);
+        const yaiv_status status = renderer->backend->Render(constants, textures[0], textures[1], error, target);
         if (status != YAIV_OK) {
             SetError(*renderer, error);
         }
@@ -348,6 +349,23 @@ yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_r
     } catch (...) {
         return YAIV_E_FAILED;
     }
+}
+
+yaiv_status YAIV_CALL yaiv_renderer_render(yaiv_renderer* renderer, const yaiv_render_params* params) {
+    return RenderFrame(renderer, params, nullptr);
+}
+
+yaiv_status YAIV_CALL yaiv_renderer_hold_frame(yaiv_renderer* renderer, const yaiv_render_params* params,
+                                               void* hwnd, int32_t quarterTurns) {
+    if (!hwnd || quarterTurns < 0 || quarterTurns > 3) return YAIV_E_INVALID_ARG;
+    const yaiv::native::render::FrameTarget target{hwnd, quarterTurns};
+    return RenderFrame(renderer, params, &target);
+}
+
+void YAIV_CALL yaiv_renderer_release_frame(yaiv_renderer* renderer) {
+    if (!renderer) return;
+    std::lock_guard lock(renderer->mutex);
+    renderer->backend->ReleaseFrame();
 }
 
 yaiv_status YAIV_CALL yaiv_renderer_update_display(yaiv_renderer* renderer, void* hwnd, yaiv_display_info* outInfo,
