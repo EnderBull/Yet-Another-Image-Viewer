@@ -391,6 +391,7 @@ public sealed partial class MainWindow
             }
             if (leavingFull)
             {
+                UpdateFullscreenLayer(false);
                 if (_priorPresenter is { } saved) AppWindow.SetPresenter(saved);
                 else AppWindow.SetPresenter(AppWindowPresenterKind.Default);
                 _priorPresenter = null;
@@ -425,7 +426,14 @@ public sealed partial class MainWindow
             SetTitleBar(null);
             _displayMode = mode;
             if (prior != null) _lastWindow = prior with { Maximized = _maximized };
-            if (mode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+            if (mode == 2)
+            {
+                // Release the custom title area while the overlapped presenter
+                // still owns it, before WinUI positions its fullscreen content.
+                ExtendsContentIntoTitleBar = false;
+                AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+                if (!_frameCloaked) UpdateFullscreenLayer(true);
+            }
             else
             {
                 UpdateMinimumWindowSize();

@@ -151,10 +151,21 @@ internal static partial class WindowChrome
     [LibraryImport("user32.dll")]
     private static partial nint GetForegroundWindow();
 
+    private const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8;
+
+    // Only the foreground viewer can cover the taskbar. Don't acquire
+    // ownership of a pre-existing topmost flag or activate a background app.
+    internal static bool RaiseActiveFullscreen(nint hwnd) =>
+        GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0 &&
+        (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&
+        SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0;
+
+    internal static bool LowerFullscreen(nint hwnd) =>
+        SetWindowPos(hwnd, -2, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) != 0;
+
     internal static bool ShowFrameWindow(nint hwnd, nint viewer, bool fullscreen)
     {
         const uint SWP_SHOWWINDOW = 0x0040, GW_HWNDPREV = 3;
-        const int GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8;
         // Keep the original stacking order with other applications.
         nint above = GetWindow(viewer, GW_HWNDPREV);
         uint flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;

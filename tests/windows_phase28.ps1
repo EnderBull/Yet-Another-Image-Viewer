@@ -37,6 +37,9 @@ public static class ViewTrial {
     [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
     [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", EntryPoint="GetWindowLongPtrW")]
+    static extern IntPtr GetWindowLongPtr(IntPtr h, int index);
+    public static bool Topmost(IntPtr h) => (GetWindowLongPtr(h,-20).ToInt64() & 8) != 0;
     [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr h, int key, out int value, int size);
     static bool Cloaked(IntPtr h) => DwmGetWindowAttribute(h,14,out int value,4) == 0 && value != 0;
     static bool HasPicture(int pid) {
@@ -68,6 +71,15 @@ public static class ViewTrial {
     static extern IntPtr FindWindowEx(IntPtr h, IntPtr c, string name, string title);
     [StructLayout(LayoutKind.Sequential)]
     struct Rect { public int left, top, right, bottom; }
+    // The top-level window can span the monitor while WinUI still reserves
+    // the restored window's first row. Compare the real content in screen pixels.
+    public static void AssertFullscreenContent(IntPtr h) {
+        var content = FindWindowEx(h,IntPtr.Zero,"Microsoft.UI.Content.DesktopChildSiteBridge",null);
+        if (content == IntPtr.Zero || !GetWindowRect(h,out Rect window) || !GetWindowRect(content,out Rect view))
+            throw new Exception("fullscreen content not found");
+        if (view.left != window.left || view.top != window.top || view.right != window.right || view.bottom != window.bottom)
+            throw new Exception($"fullscreen insets: {view.left-window.left},{view.top-window.top},{window.right-view.right},{window.bottom-view.bottom}");
+    }
     [DllImport("user32.dll")] static extern int GetWindowRgn(IntPtr h, IntPtr region);
     [DllImport("gdi32.dll")] static extern IntPtr CreateRectRgn(int x, int y, int r, int b);
     [DllImport("gdi32.dll")] static extern int GetRgnBox(IntPtr region, out Rect rect);
@@ -81,7 +93,14 @@ public static class ViewTrial {
             return $"{r.left},{r.top},{r.right-r.left},{r.bottom-r.top}";
         } finally { DeleteObject(region); }
     }
+    [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    static bool Modified() => GetAsyncKeyState(16)<0 || GetAsyncKeyState(17)<0 || GetAsyncKeyState(18)<0 ||
+                              GetAsyncKeyState(91)<0 || GetAsyncKeyState(92)<0;
     public static void Key(IntPtr root, int pid, int key) {
+        // A posted key still sees physical modifiers. Never release them or
+        // turn a test shortcut into a different command while another app is in use.
+        for (int i=0; i<100 && Modified(); ++i) System.Threading.Thread.Sleep(40);
+        if (Modified()) throw new Exception("modifier still held, skipped test key");
         var info = new Gui {size=Marshal.SizeOf<Gui>()};
         uint thread = GetWindowThreadProcessId(root, out int owner);
         if (owner != pid || thread == 0 || !GetGUIThreadInfo(thread, ref info)) throw new Exception("Wrong viewer");
@@ -120,7 +139,10 @@ function Assert-Title([string]$expected) {
 function Assert-GalleryRestored {
     Assert-Title (Split-Path $trialDir -Leaf)
     for ($i = 0; $i -lt 20; $i++) {
-        if ($root.Current.BoundingRectangle.Equals($galleryBounds)) { return }
+        if ($root.Current.BoundingRectangle.Equals($galleryBounds)) {
+            if ([ViewTrial]::Topmost($trial.MainWindowHandle)) { throw 'gallery left on top' }
+            return
+        }
         Start-Sleep -Milliseconds 30
     }
     throw "Gallery bounds changed from $galleryBounds to $($root.Current.BoundingRectangle)"
@@ -137,6 +159,7 @@ try {
     $root = [AutomationElement]::FromHandle($trial.MainWindowHandle)
     $fullBounds = $root.Current.BoundingRectangle
     Assert-Title 'b.ppm'
+    if ($GalleryMode -in -1,2) { [ViewTrial]::AssertFullscreenContent($trial.MainWindowHandle) }
     if ($GalleryMode -ge 0) {
         Send-TrialKey 27 600
         Assert-Title (Split-Path $trialDir -Leaf)
@@ -158,6 +181,7 @@ try {
                     Assert-Title 'b.ppm'
                     $bounds = $root.Current.BoundingRectangle
                     if ($GalleryMode -eq 2 -and !$bounds.Equals($fullBounds)) { throw 'wrong fullscreen bounds' }
+                    if ($GalleryMode -eq 2) { [ViewTrial]::AssertFullscreenContent($h) }
                     if ($GalleryMode -eq 1 -and [ViewTrial]::VisibleRegion($h) -eq 'unclipped') { throw 'missing frame clip' }
                     if ($GalleryMode -eq 0 -and !$bounds.Equals($galleryBounds)) { throw 'ordinary window moved' }
                 }
@@ -200,7 +224,9 @@ try {
     Send-TrialKey 122
     Assert-Title 'a.ppm'
     if (!$root.Current.BoundingRectangle.Equals($galleryBounds)) { throw 'F11 did not exit fullscreen in the viewer' }
+    if ([ViewTrial]::Topmost($trial.MainWindowHandle)) { throw 'ordinary viewer left on top' }
     Send-TrialKey 122
+    [ViewTrial]::AssertFullscreenContent($trial.MainWindowHandle)
     Send-TrialKey 27
     Assert-GalleryRestored
     Send-TrialKey 35
@@ -238,12 +264,14 @@ try {
     if ($frameRegion -eq 'unclipped') { throw 'borderless image region missing after reopen' }
     Send-TrialKey 122
     if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'F11 from borderless did not enter fullscreen' }
+    [ViewTrial]::AssertFullscreenContent($trial.MainWindowHandle)
     Send-TrialKey 122
     Assert-Title 'b.ppm'
     if (!$root.Current.BoundingRectangle.Equals($frameBounds) -or
         [ViewTrial]::VisibleRegion($trial.MainWindowHandle) -ne $frameRegion) {
         throw 'F11 did not restore borderless bounds'
     }
+    if ([ViewTrial]::Topmost($trial.MainWindowHandle)) { throw 'borderless viewer left on top' }
     Send-TrialKey 122
     if (!$root.Current.BoundingRectangle.Equals($fullBounds)) { throw 'F11 did not re-enter fullscreen' }
     Send-TrialKey 27

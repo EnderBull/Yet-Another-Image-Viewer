@@ -288,13 +288,18 @@ public sealed partial class MainWindow : Window
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
                 ReleasePicture();
+                UpdateFullscreenLayer(false);
                 CancelPictureClick();
                 _barPressed = false;
                 HideFloatingBars();
                 ReleaseHeldKey();  // a key-up may never arrive while another window has focus
                 _tree?.StopAutoScroll();
             }
-            else ForgetExpiredCut(refresh: true);
+            else
+            {
+                UpdateFullscreenLayer(true);
+                ForgetExpiredCut(refresh: true);
+            }
         };
 
         Closed += (_, _) =>
@@ -373,7 +378,11 @@ public sealed partial class MainWindow : Window
         CompositionTarget.Rendered -= OnFirstComposition;
         _initialReveal.Stop();
         _initialReveal = null;
-        if (!_closing) WindowChrome.Cloak(WindowNative.GetWindowHandle(this), false);
+        if (!_closing)
+        {
+            UpdateFullscreenLayer(true);
+            WindowChrome.Cloak(WindowNative.GetWindowHandle(this), false);
+        }
     }
 
     private void SyncSingleInstanceHost()

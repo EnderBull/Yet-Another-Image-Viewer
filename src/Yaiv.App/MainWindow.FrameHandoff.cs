@@ -15,6 +15,19 @@ public sealed partial class MainWindow
     private DispatcherQueueTimer? _frameExpiry;
     private bool _frameCloaked;
     private int _frameGeneration;
+    private bool _raisedFullscreen;
+
+    // Dropping back after just one refresh can expose the taskbar again
+    // later. Match the lifetime of the active fullscreen presentation.
+    private void UpdateFullscreenLayer(bool active)
+    {
+        if (_closing) return;
+        bool raise = active && _displayMode == 2;
+        if (raise == _raisedFullscreen) return;
+        nint hwnd = WindowNative.GetWindowHandle(this);
+        if (raise) _raisedFullscreen = WindowChrome.RaiseActiveFullscreen(hwnd);
+        else if (WindowChrome.LowerFullscreen(hwnd)) _raisedFullscreen = false;
+    }
 
     // Window size changes reach DWM before WinUI can commit a resized
     // composition tree. Keep one complete frame in screen coordinates while
@@ -50,7 +63,8 @@ public sealed partial class MainWindow
         if (window == 0) return;
         try
         {
-            if (!Viewer.HoldFrame(window) || !WindowChrome.ShowFrameWindow(window, owner, preparedMode == 2)) return;
+            bool coversMonitor = preparedMode == 2 || _displayMode == 2;
+            if (!Viewer.HoldFrame(window) || !WindowChrome.ShowFrameWindow(window, owner, coversMonitor)) return;
             _frameWindow = window;
             _frameCloaked = WindowChrome.Cloak(owner, true);
             _frameExpiry ??= CreateTimer(TimeSpan.FromMilliseconds(300), ReleasePicture);
@@ -108,7 +122,11 @@ public sealed partial class MainWindow
         CompositionTarget.Rendering -= PictureLayoutRendering;
         CompositionTarget.Rendered -= PictureLayoutRendered;
         _frameExpiry?.Stop();
-        if (_frameCloaked && !_closing) WindowChrome.Cloak(WindowNative.GetWindowHandle(this), false);
+        if (_frameCloaked && !_closing)
+        {
+            UpdateFullscreenLayer(true);
+            WindowChrome.Cloak(WindowNative.GetWindowHandle(this), false);
+        }
         _frameCloaked = false;
         WindowChrome.DestroyWindow(_frameWindow);
         _frameWindow = 0;
