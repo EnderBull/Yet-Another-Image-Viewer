@@ -101,13 +101,20 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.7.0-x64.exe`。也可以下载同名 ZIP，解压后运行其中的安装程序。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.7.1-x64.exe`。也可以下载同名 ZIP，解压后运行其中的安装程序。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包包含 Windows App SDK 和**微软官方签名的 `.NET 10` x64 运行时**。安装程序会检查运行时的关键文件，已满足要求时跳过安装。
 - 安装时可选择单用户或所有用户，并注册图片文件关联候选。已有 .NET 10 x64 运行时的电脑可以免管理员进行单用户安装；首次安装运行时需要管理员授权。
 
 可在「设置 → 关于」手动检查更新、查看最近成功检查时间、忽略某一版的自动提醒或关闭自动检查。启动约 15 秒后在后台查询 GitHub 最新正式版，成功后 24 小时内复用结果，断网后自动重试。发现新版后，可在应用内查看说明并下载，支持取消和重试。盯帧会核对文件大小、SHA-256 和更新签名，验证通过后由你确认是否启动安装向导。
+
+### [1.7.1 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.7.1)
+
+- 改善启动全屏、切换窗口和返回缩略图库时的闪烁、短暂裁切及任务栏遮挡。最大化图库返回时保持最大化。
+- 在「设置 → 快捷键与鼠标」中将「左键单击图片」设为「适应窗口 / 原大」，即可在点击处放大至 100%，按住拖动查看细节，再单击恢复。默认保留原有双击操作，单击无动作。
+- 提前准备首张图片的显示。返回图库停留 10 秒后，按需释放较远图片的预读缓存，再次看图时恢复原预算。
+- 「设置 → 浏览与操控 → 网络文件删除」新增 NAS / SMB 直接删除，默认关闭。开启后默认仍确认，可单独允许单图 Delete 免确认。图库和右键始终确认。**直接删除不经过 Windows 回收站，无法用 Ctrl+Z 撤回，文件可能永久丢失。**
 
 ### [1.7.0 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.7.0)
 
@@ -170,7 +177,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 | **文件管理与图库** | `Esc` / `Backspace` | 从单图返回图库。默认全屏和无边框按一次 Esc 直接返回，普通窗口有侧栏时 Esc 先收起侧栏。只退全屏按 F11，从无边框进入全屏时会回到无边框窗口 |
 | | `F2` / `Delete` | 批量重命名 / 移入回收站（单图默认连按两次可跳过确认，也可开启单按回收） |
 | | `Ctrl+C` / `Ctrl+X` / `Ctrl+V` | 图库复制、剪切、粘贴图片文件，`Esc` 取消剪切 |
-| | `Ctrl+Z` | 撤回本窗口的删除、复制和移动，保留最近 20 批，手动覆盖无法撤回 |
+| | `Ctrl+Z` | 撤回本窗口的回收站删除、复制和移动，保留最近 20 批，手动覆盖和网络直接删除无法撤回 |
 | | `Ctrl+Shift+C` | 复制当前图片完整路径 |
 | | `Ctrl+滚轮` | 缩略图图库下缩放网格卡片尺寸 |
 

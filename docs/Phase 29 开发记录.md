@@ -44,3 +44,7 @@
 - 同一 JPG 的普通、无边框及全屏稳定画面中心 640×420 像素校验值与 test.2 一致。单步 12 次后连续 90 次全部到达，耗时 2969 ms（test.2 为 2971 ms），拍到的编号去重后均为 1～103。见 jpg.log、上级目录 numbered-full3.txt、frame/pixel-full3.txt 与 frame/pixel-new.txt。原生 DLL 校验值与 test.2 相同，沿用其 HDR 解码对照，不重复跑双开压力测试。
 - 工作区「启动 盯帧.lnk」已改指 `.cache/phase29/full/app/Yaiv.exe`，目标、工作目录、图标和空参数回读一致。test.2 快捷方式保留在 `.cache/phase29/full/previous.lnk`。Yaiv.dll SHA-256 为 `5C3F3DD9301BF24471AA3CC2AE303FA9B30303F022405615F55BD5FAC8C4FC31`。未打包、推送或发布，Phase 27 继续暂缓。
 - 待验。前台全屏可能遮住其他置顶工具，后续建议实测画中画、第三方悬浮窗、异倍率跨屏和真实 HDR 屏。当前结果限本机与测试路径，实际观感仍需用户确认。
+
+## 2026-12-29 · 1.7.1 正式发布
+
+用户授权完成版本回归后发布，回复并关闭 #9～#12。本地 main 在 cc336c1，包含 0b810ed、33d7b26 和 cc336c1。开工时远端 main 为 be078e1，最新正式版 1.7.0，四个 Issue 均开放，无重名标签或草稿。本轮证据放在 `.cache/release171/`。Phase 27 暂缓。
