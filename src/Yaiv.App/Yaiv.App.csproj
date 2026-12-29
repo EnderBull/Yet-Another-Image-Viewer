@@ -37,6 +37,17 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- This is a separate Windows Framework executable, not an assembly loaded by WinUI. -->
+    <ProjectReference Include="..\Yaiv.Associations\Yaiv.Associations.csproj"
+                      ReferenceOutputAssembly="false" SkipGetTargetFrameworkProperties="true"
+                      GlobalPropertiesToRemove="RuntimeIdentifier;SelfContained;PublishReadyToRun;PublishDir" />
+    <None Include="..\Yaiv.Associations\bin\$(Configuration)\net48\Yaiv.Associations.exe"
+          Link="Yaiv.Associations.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\Yaiv.Associations\bin\$(Configuration)\net48\Yaiv.Associations.exe.config"
+          Link="Yaiv.Associations.exe.config" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <Manifest Include="$(ApplicationManifest)" />
     <Content Include="licenses\SharpCompress.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <Content Include="Assets\app-icon.ico">

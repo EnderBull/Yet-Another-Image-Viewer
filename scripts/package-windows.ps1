@@ -172,7 +172,8 @@ try {
         '-p:PublishReadyToRun=true', '--self-contained', 'false', '-o', $stageDir)
 
     foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'Yaiv.Gpr.exe', 'licenses/gopro-vc5.txt', 'Yaiv.Svg.exe', 'licenses/resvg.txt', 'Yaiv.Vector.exe', 'licenses/stet.txt', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
-        'Yaiv.dll', 'WinRT.Runtime.dll', 'Microsoft.WinUI.dll', 'Controls\SettingsWindow.xbf',
+        'Yaiv.dll', 'Yaiv.Associations.exe', 'Yaiv.Associations.exe.config',
+        'WinRT.Runtime.dll', 'Microsoft.WinUI.dll', 'Controls\SettingsWindow.xbf',
         'Controls\ImageViewer.xbf', 'Controls\WelcomeView.xbf', 'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir $name) -PathType Leaf)) {
             throw "The staged application is missing '$name'."

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -13,13 +15,18 @@ internal static partial class SettingsDialog
     private static Border CreateDefaultAppsCard(SettingsWindow window)
     {
         Uri? appSettingsPage = DefaultFileAssociations.FindAppSettingsPage();
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        string assistant = Path.Combine(AppContext.BaseDirectory, "Yaiv.Associations.exe");
+        bool canBatch = appSettingsPage is not null && File.Exists(assistant);
         var manage = new Button
         {
             Content = appSettingsPage is null ? "打开 Windows 默认应用设置" : "管理盯帧的默认格式",
         };
         TextBlock guidance = WrappedText(appSettingsPage is null
             ? "安装并注册盯帧后，可直接进入盯帧的默认应用页。你也可以在 Windows 设置中按格式选择默认应用。"
-            : "在 Windows 的盯帧页面选中要修改的格式，再选择盯帧作为默认应用。");
+            : canBatch
+                ? "勾选格式并确认一次，助手会逐项操作 Windows 设置。关联立即生效，关闭或取消本页不会撤销。"
+                : "在 Windows 的盯帧页面选中要修改的格式，再选择盯帧作为默认应用。");
         TextBlock status = WrappedText("正在读取 Windows 的默认格式设置…");
         var formatGrid = new Grid { ColumnSpacing = 8, RowSpacing = 5, Visibility = Visibility.Collapsed };
         const int formatColumns = 6;
@@ -27,11 +34,39 @@ internal static partial class SettingsDialog
         {
             formatGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         }
-        TextBlock launchError = WrappedText("无法打开 Windows 默认应用设置。请从系统设置的「应用」页面进入。");
+        const string settingsError = "无法打开 Windows 默认应用设置。请从系统设置的「应用」页面进入。";
+        TextBlock launchError = WrappedText(settingsError);
         launchError.Visibility = Visibility.Collapsed;
 
+        if (canBatch)
+        {
+            var batch = new Button { Content = "批量关联…" };
+            AutomationProperties.SetAutomationId(batch, "BatchAssociations");
+            batch.Click += (_, _) =>
+            {
+                try
+                {
+                    // The helper starts with nothing selected. A separate review
+                    // and confirmation there is required before any change.
+                    using var process = Process.Start(new ProcessStartInfo(assistant)
+                    {
+                        WorkingDirectory = AppContext.BaseDirectory,
+                        UseShellExecute = false,
+                    });
+                    launchError.Visibility = Visibility.Collapsed;
+                }
+                catch (Exception ex) when (ex is Win32Exception or InvalidOperationException or IOException)
+                {
+                    launchError.Text = "无法启动关联助手。请使用旁边的按钮在 Windows 中手动设置。";
+                    launchError.Visibility = Visibility.Visible;
+                }
+            };
+            actions.Children.Add(batch);
+        }
+        actions.Children.Add(manage);
         manage.Click += async (_, _) =>
         {
+            launchError.Text = settingsError;
             try
             {
                 bool opened = await Launcher.LaunchUriAsync(appSettingsPage ?? DefaultFileAssociations.SettingsPage);
@@ -102,6 +137,6 @@ internal static partial class SettingsDialog
             }
         };
 
-        return CreateCard("系统文件关联与默认应用", guidance, manage, status, formatGrid, launchError);
+        return CreateCard("系统文件关联与默认应用", guidance, actions, status, formatGrid, launchError);
     }
 }
