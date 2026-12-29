@@ -303,6 +303,7 @@ internal sealed class BrowseSettings
 {
     public bool RememberWindow { get; set; } = true;
     public bool EnlargeSmall { get; set; }
+    public bool ShowZoomMap { get; set; } = true;
     public FolderBrowseMode FolderBrowse { get; set; }
     public bool QuickRecycle { get; set; }
     public bool AllowSmbDelete { get; set; }

@@ -224,7 +224,12 @@ public sealed partial class MainWindow : Window
         ContentHost.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(OnContentPointerMoved), handledEventsToo: true);
         ContentHost.PointerExited += OnContentPointerExited;
 
-        Viewer.ViewChanged += (_, _) => SyncZoomControls();
+        Viewer.ViewChanged += (_, _) =>
+        {
+            SyncZoomControls();
+            UpdateZoomMap();
+        };
+        Viewer.OverviewSourceChanged += UpdateZoomMap;
         Viewer.FullResolutionWanted += (_, _) =>
         {
             if (_editing)
@@ -291,6 +296,7 @@ public sealed partial class MainWindow : Window
             {
                 ReleasePicture();
                 UpdateFullscreenLayer(false);
+                Viewer.EndHoldZoom();
                 CancelPictureClick();
                 _barPressed = false;
                 HideFloatingBars();
@@ -1796,6 +1802,11 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (Viewer.HoldingZoom)
+        {
+            Viewer.EndHoldZoom();
+            if (e.Key == VirtualKey.Escape) { e.Handled = true; return; }
+        }
         if (_confirmingClose || _closing)
         {
             return;
@@ -2603,6 +2614,7 @@ public sealed partial class MainWindow : Window
 
     private void AdvanceViewSequence()
     {
+        Viewer.EndHoldZoom();
         _vectorRequest?.Cancel();
         _sequence++;
     }
@@ -2700,7 +2712,7 @@ public sealed partial class MainWindow : Window
 
     private void OnContentPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_editing)
+        if (_editing || Viewer.HoldingZoom)
         {
             return;  // Phase 5: no floating controls / filmstrip while editing
         }
@@ -2736,6 +2748,7 @@ public sealed partial class MainWindow : Window
 
     private void UpdateFloatingBackdropMode()
     {
+        UpdateZoomMap();
         // The compositor rotates the entire swap chain, including any baked-in glass.
         // Use the stationary XAML backdrops until the surface reaches its final angle.
         bool useGpu = UseFloatingGpuBackdrop;
@@ -2953,6 +2966,7 @@ public sealed partial class MainWindow : Window
                     Viewer.FitWidth();
             }
             ApplyFilmstripSettings();
+            UpdateZoomMap();
             UpdateImageTools();
             ConfigureThumbnailCache();
             if (_viewerMode && _shownIsEmbeddedPreview && AppConfig.Browse.RawAutoRefine)
@@ -3120,7 +3134,7 @@ public sealed partial class MainWindow : Window
     private void UpdateGlassSuppression()
     {
         UpdateOverlayBounds();
-        bool modal = _settingsOpen || _deleteDialogOpen || _editing;
+        bool modal = _settingsOpen || _deleteDialogOpen || _editing || Viewer.HoldingZoom;
         double height = ContentHost.ActualHeight;
         double stripTop = _filmstrip?.IsShown == true
             ? height - FilmstripHost.Margin.Bottom - FilmstripBar.TotalHeight

@@ -162,6 +162,7 @@ public sealed partial class ImageViewer : UserControl
         Host.PointerMoved += OnPointerMoved;
         Host.PointerReleased += OnPointerReleased;
         Host.PointerCaptureLost += OnPointerCaptureLost;
+        Host.PointerCanceled += OnPointerCaptureLost;
         Host.DoubleTapped += OnDoubleTapped;
         RenderPanel.SizeChanged += (_, _) => ResizeRenderer();
         RenderPanel.CompositionScaleChanged += (_, _) => ResizeRenderer();
@@ -178,6 +179,7 @@ public sealed partial class ImageViewer : UserControl
         };
         Unloaded += (_, _) =>
         {
+            EndHoldZoom();
             _unloaded = true;
             _touchpad?.Dispose();
             _touchpad = null;
@@ -204,6 +206,9 @@ public sealed partial class ImageViewer : UserControl
 
     internal bool SupportsAstroGrid => !_useFallback;
     internal NativeImage? RetainBaseImage() => (_baseSource ?? _pendingBase)?.Retain();
+    internal NativeViewport CurrentView => _viewport;
+    internal WriteableBitmap? SoftwarePreview => _useFallback ? _previewBitmap : null;
+    internal event Action? OverviewSourceChanged;
     internal bool AstroGridIsSharp => _previewPixelWidth == _sourceWidth ||
         (_detailTexture is not null && _detailTexture.Width == _sourceWidth && _detailTexture.Height == _sourceHeight);
 
@@ -587,6 +592,7 @@ public sealed partial class ImageViewer : UserControl
         SetBaseImage(image);
         UpdateSource();
         RequestRender();
+        OverviewSourceChanged?.Invoke();
     }
 
     /// <summary>
@@ -692,6 +698,7 @@ public sealed partial class ImageViewer : UserControl
     // in the middle of the viewport when the true RAW canvas becomes known.
     private void CorrectRawDimensions(uint width, uint height)
     {
+        if (HoldingZoom) _viewport = _beforeHold;
         NativeViewport previous = _transitionActive ? _transTargetViewport : _viewport;
         StopAnimation();
         _sourceWidth = PictureImage.Width = width;
@@ -709,6 +716,13 @@ public sealed partial class ImageViewer : UserControl
         else if (_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit)
         {
             RestoreView(previous, _rawActualSizeRequested ? 1.0 : previous.Scale);
+        }
+        if (HoldingZoom)
+        {
+            _beforeHold = _viewport;
+            _holdArea = _viewport.VisiblePart(_holdArea.ViewWidth, _holdArea.ViewHeight);
+            FollowHoldZoom(_holdPoint);
+            return;
         }
         _targetScale = _viewport.Scale;
         ApplyView(remember: false);
@@ -762,6 +776,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void ResetImageContent()
     {
+        EndHoldZoom();
         _basePresented = false;
         _astroGridTransitionStart = 0;
         _imageGeneration++;
@@ -1066,7 +1081,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void ApplyTouchpadDelta(double scaleFactor, double dx, double dy)
     {
-        if (!_hasImage || _unloaded)
+        if (!_hasImage || _unloaded || HoldingZoom)
         {
             return;
         }
@@ -1151,7 +1166,8 @@ public sealed partial class ImageViewer : UserControl
         }
         UpdateSource();
         RequestRender();
-        ProtectedCursor = NativeMethods.ViewportCanPan(in _viewport) != 0 ? _handCursor : _arrowCursor;
+        ProtectedCursor = HoldingZoom ? HoldCursor
+            : NativeMethods.ViewportCanPan(in _viewport) != 0 ? _handCursor : _arrowCursor;
         ViewChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -1192,7 +1208,8 @@ public sealed partial class ImageViewer : UserControl
             UpdateVectorRaster();
             return;
         }
-        if ((beyondPreview || _rawActualSizeRequested) && NeedsFullResolution && !_fullWantedRaised)
+        if ((beyondPreview || _rawActualSizeRequested || (HoldingZoom && _cameraPreview)) &&
+            NeedsFullResolution && !_fullWantedRaised)
         {
             _fullWantedRaised = true;
             FullResolutionWanted?.Invoke(this, EventArgs.Empty);
@@ -1798,6 +1815,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void ResizeView(double width, double height)
     {
+        if (_viewport.ViewWidth != width || _viewport.ViewHeight != height) EndHoldZoom();
         bool initial = _viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0;
         if (!FollowsImage || initial || !_hasImage)
         {
@@ -1853,6 +1871,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
     {
+        if (HoldingZoom) { e.Handled = true; return; }
         var point = e.GetCurrentPoint(Host);
         if (!_hasImage || point.Properties.IsHorizontalMouseWheel)
         {
@@ -1901,6 +1920,7 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnPointerPressed(object sender, PointerRoutedEventArgs e)
     {
+        if (HoldingZoom) { e.Handled = true; return; }
         var point = e.GetCurrentPoint(Host);
         Focus(FocusState.Pointer);
         _leftMouse = point.Properties.IsLeftButtonPressed;
@@ -1930,7 +1950,16 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnPointerMoved(object sender, PointerRoutedEventArgs e)
     {
-        Point position = e.GetCurrentPoint(Host).Position;
+        var point = e.GetCurrentPoint(Host);
+        Point position = point.Position;
+        if (_holdPointer is { } pointer)
+        {
+            if (e.Pointer.PointerId != pointer.PointerId) return;
+            if (!point.Properties.IsLeftButtonPressed) EndHoldZoom();
+            else if (position != _holdPoint) FollowHoldZoom(position);
+            e.Handled = true;
+            return;
+        }
         _lastCanvasPointer = position;
         if (!_panning)
         {
@@ -1944,6 +1973,12 @@ public sealed partial class ImageViewer : UserControl
 
     private void OnPointerReleased(object sender, PointerRoutedEventArgs e)
     {
+        if (_holdPointer?.PointerId == e.Pointer.PointerId)
+        {
+            EndHoldZoom();
+            e.Handled = true;
+            return;
+        }
         if (_panning)
         {
             _panning = false;
@@ -1951,7 +1986,11 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
-    private void OnPointerCaptureLost(object sender, PointerRoutedEventArgs e) => _panning = false;
+    private void OnPointerCaptureLost(object sender, PointerRoutedEventArgs e)
+    {
+        _panning = false;
+        if (_holdPointer?.PointerId == e.Pointer.PointerId) EndHoldZoom(release: false);
+    }
 
     private void OnDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
     {

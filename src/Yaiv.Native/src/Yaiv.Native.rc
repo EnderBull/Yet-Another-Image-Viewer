@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <winver.h>
 
+// A fully transparent 32 x 32 monochrome pointer for the WinUI viewer only.
+101 CURSOR "hold-transparent.cur"
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 0,2,0,0
  PRODUCTVERSION 0,2,0,0

@@ -87,6 +87,7 @@ public sealed partial class MainWindow
             UpdateFrameTitle();
             UpdateFilmstripMargins();
             RefreshPhotoInfo();
+            UpdateZoomMap();
         }
         finally { _updatingBounds = false; }
     }
@@ -102,12 +103,12 @@ public sealed partial class MainWindow
         UpdateGlassSuppression();
     }
 
-    private bool CanOpenFromEdge => !_closing && _displayMode == 2 && _viewerMode && !_editing &&
+    private bool CanOpenFromEdge => !_closing && _displayMode == 2 && _viewerMode && !_editing && !Viewer.HoldingZoom &&
         !AnyDialogOpen && !_treeOpen && _tree?.IsVisuallyActive != true && AppConfig.Browse.FullScreenEdge;
 
     private void UpdateOverlayPointer(PointerRoutedEventArgs e)
     {
-        if (AnyDialogOpen || _closing)
+        if (AnyDialogOpen || _closing || Viewer.HoldingZoom)
         {
             _edgeTimer?.Stop();
             return;

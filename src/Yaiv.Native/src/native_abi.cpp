@@ -25,6 +25,7 @@
 #include "yaiv/core/memory_budget.h"
 #include "yaiv/core/natural_sort.h"
 #include "yaiv/core/pixel_convert.h"
+#include "yaiv/core/pixel_pack.h"
 #include "yaiv/core/viewport.h"
 #include "yaiv/core/utf8.h"
 
@@ -727,6 +728,30 @@ yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_
         copy.sourceVersion = src.sourceVersion;
         *outImage = new yaiv_image{std::make_shared<const yaiv::core::DecodedImage>(std::move(copy))};
         return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
+yaiv_status YAIV_CALL yaiv_image_overview(const yaiv_image* image, yaiv_image** outImage) {
+    if (!outImage) return YAIV_E_INVALID_ARG;
+    *outImage = nullptr;
+    if (!image || !image->image || !image->image->frame.Valid()) return YAIV_E_INVALID_ARG;
+    try {
+        const auto& src = *image->image;
+        const auto [w, h] = yaiv::core::FitWithin(src.frame.Width(), src.frame.Height(), 288, 288);
+        if (w == src.frame.Width() && h == src.frame.Height()) return yaiv_image_convert_to_bgra8(image, outImage);
+        yaiv::core::DecodedImage small;
+        small.frame = yaiv::core::ResampleArea(src.frame, w, h);
+        if (!small.frame.Valid()) return YAIV_E_OUT_OF_MEMORY;
+        small.sourceWidth = w;
+        small.sourceHeight = h;
+        small.contentPeakNits = src.contentPeakNits;
+        small.flags = src.flags & (yaiv::core::kImageFlagHdr | yaiv::core::kImageFlagHasAlpha);
+        yaiv_image reduced{std::make_shared<const yaiv::core::DecodedImage>(std::move(small))};
+        return yaiv_image_convert_to_bgra8(&reduced, outImage);
     } catch (const std::bad_alloc&) {
         return YAIV_E_OUT_OF_MEMORY;
     } catch (...) {

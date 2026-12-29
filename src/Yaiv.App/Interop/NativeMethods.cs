@@ -206,6 +206,35 @@ internal struct NativeViewport
     public double OffsetY;
     public ZoomMode Mode;
     public int Reserved;
+
+    internal readonly NativeViewport MagnifiedAt(int factor, double x, double y)
+    {
+        var view = this;
+        NativeMethods.ViewportZoomTo(ref view, factor == 0 ? 1.0 : Scale * factor, x, y);
+        return view;
+    }
+
+    // The borderless renderer can be larger than the clipped window.
+    internal readonly NativeViewport VisiblePart(double width, double height)
+    {
+        var view = this;
+        if (width > 0 && height > 0)
+        {
+            view.ViewWidth = Math.Min(width, ViewWidth);
+            view.ViewHeight = Math.Min(height, ViewHeight);
+            view.OffsetX -= (ViewWidth - view.ViewWidth) / 2;
+            view.OffsetY -= (ViewHeight - view.ViewHeight) / 2;
+        }
+        return view;
+    }
+
+    internal readonly (double Left, double Top, double Right, double Bottom) VisibleFractions()
+    {
+        double w = ImageWidth * Scale, h = ImageHeight * Scale;
+        if (w <= 0 || h <= 0 || ViewWidth <= 0 || ViewHeight <= 0) return (0, 0, 1, 1);
+        return (Math.Clamp(-OffsetX / w, 0, 1), Math.Clamp(-OffsetY / h, 0, 1),
+            Math.Clamp((ViewWidth - OffsetX) / w, 0, 1), Math.Clamp((ViewHeight - OffsetY) / h, 0, 1));
+    }
 }
 
 /// <summary>Mirror of <c>yaiv_decode_options</c> (64 bytes, ABI v3).</summary>
@@ -727,6 +756,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_convert_to_bgra8")]
     public static partial int ImageConvertToBgra8(nint image, out nint converted);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_image_overview")]
+    public static partial int ImageOverview(NativeImage image, out nint overview);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_probe_sub_images", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int ProbeSubImages(string utf8Path, NativeSubImage* items, int capacity, out int count, out int defaultIndex);

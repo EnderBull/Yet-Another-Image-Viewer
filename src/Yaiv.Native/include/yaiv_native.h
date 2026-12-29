@@ -293,6 +293,9 @@ YAIV_API yaiv_image* YAIV_CALL yaiv_image_retain(const yaiv_image* image);
  * image is simply retained. Used by the software fallback path. */
 YAIV_API yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_image** out_image);
 
+/* Small BGRA8 overview of already decoded pixels. Downsample before HDR tone mapping. */
+YAIV_API yaiv_status YAIV_CALL yaiv_image_overview(const yaiv_image* image, yaiv_image** out_image);
+
 /* ---- sub-images (v3): ICO embedded sizes ------------------------------ */
 
 typedef struct yaiv_sub_image {

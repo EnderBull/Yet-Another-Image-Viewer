@@ -76,10 +76,31 @@ internal static partial class SettingsDialog
         for (int i = 0; i < bindings.Mouse.Length; i++)
         {
             int slot = i;
-            mouse.Add(Choice(pointer, ViewerBindings.MouseNames[i], ViewerBindings.Names,
+            var choices = i == ViewerBindings.SingleClick ? ViewerBindings.LeftButtonNames : ViewerBindings.Names;
+            mouse.Add(Choice(pointer, ViewerBindings.MouseNames[i], choices,
                 (int)bindings.Mouse[i], (int)defaults.Mouse[i], value => bindings.Mouse[slot] = (ViewAction)value));
         }
-        pointer.Children.Add(WrappedText("单击和双击动作不同时，单击会等待双击判定。只用单击时可将双击设为「无操作」。拖动图片不会触发单击。"));
+        var hold = new StackPanel { Spacing = 6 };
+        var factors = ViewerBindings.HoldFactors;
+        var factor = Choice(hold, "临时放大倍率", ViewerBindings.HoldFactorNames,
+            Array.IndexOf(factors, bindings.HoldZoomFactor), Array.IndexOf(factors, defaults.HoldZoomFactor),
+            value => bindings.HoldZoomFactor = factors[value]);
+        var hideCursor = new CheckBox { Content = "临时放大时隐藏鼠标指针", IsChecked = bindings.HideCursorOnHold };
+        hideCursor.Checked += (_, _) => bindings.HideCursorOnHold = true;
+        hideCursor.Unchecked += (_, _) => bindings.HideCursorOnHold = false;
+        hold.Children.Add(hideCursor);
+        hold.Children.Add(WrappedText("按住左键放大指针所在区域，移动查看细节，松开恢复。图片超出窗口时可拖动平移。启用此功能后暂停左键双击。"));
+        pointer.Children.Add(hold);
+        var clickNote = WrappedText("其他左键操作在单击时触发。单击和双击动作不同时，单击会等待双击判定。拖动图片不会触发单击。");
+        pointer.Children.Add(clickNote);
+        void UpdateLeftButton()
+        {
+            hold.Visibility = bindings.HoldZoom ? Visibility.Visible : Visibility.Collapsed;
+            clickNote.Visibility = bindings.HoldZoom ? Visibility.Collapsed : Visibility.Visible;
+            mouse[0].IsEnabled = !bindings.HoldZoom;
+        }
+        mouse[ViewerBindings.SingleClick].SelectionChanged += (_, _) => UpdateLeftButton();
+        UpdateLeftButton();
         pointer.Children.Add(WrappedText("侧键设为「无操作」时，后退返回图库，前进重开原图。"));
 
         void Refresh(Button? capture = null, TextBlock? error = null, string? text = null)
@@ -177,6 +198,8 @@ internal static partial class SettingsDialog
             bindings.AlternateKeys = [.. defaults.AlternateKeys];
             escape.SelectedIndex = (int)defaults.Escape;
             for (int i = 0; i < mouse.Count; i++) mouse[i].SelectedIndex = (int)defaults.Mouse[i];
+            factor.SelectedIndex = Array.IndexOf(factors, defaults.HoldZoomFactor);
+            hideCursor.IsChecked = defaults.HideCursorOnHold;
             var browse = new BrowseSettings();
             wheel.SelectedIndex = (int)browse.Wheel;
             autoWidth.IsChecked = browse.AutoWidth;

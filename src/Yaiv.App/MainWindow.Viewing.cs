@@ -349,6 +349,7 @@ public sealed partial class MainWindow
 
     private void SetDisplay(int mode, bool fromGallery = false)
     {
+        Viewer.EndHoldZoom();
         ResetGalleryDisplay();
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
         if (!fromGallery && Viewer.Visibility == Visibility.Visible) HoldPicture();
@@ -662,7 +663,7 @@ public sealed partial class MainWindow
 
     private void BeginFrameDrag(object sender, PointerRoutedEventArgs e)
     {
-        if (_displayMode != 1 || AnyDialogOpen || _frameDrag != null ||
+        if (_displayMode != 1 || AnyDialogOpen || _frameDrag != null || Viewer.HoldingZoom ||
             e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
         if (e.OriginalSource is DependencyObject origin)
         {
@@ -733,6 +734,15 @@ public sealed partial class MainWindow
 
     private void SetupViewing()
     {
+        Viewer.HoldZoomChanged += () =>
+        {
+            if (Viewer.HoldingZoom)
+            {
+                if (_displayMode == 0) HideFilmstrip();
+                else HideFloatingBars();
+            }
+            UpdateGlassSuppression();
+        };
         Viewer.FrameZoomChanged += FollowFrameZoom;
         Viewer.FrameLayoutChanged += () => { if (_displayMode == 1) SizeTurn(); };
         RootGrid.SizeChanged += (_, _) => { if (_displayMode != 0) UpdateOverlayBounds(); };
@@ -764,7 +774,11 @@ public sealed partial class MainWindow
         };
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
         Viewer.RenderTransform = _angle;
-        ContentHost.SizeChanged += (_,_) => { if (!_editing && (_displayMode == 2 || Viewer.Turns % 2 != 0)) SizeTurn(); };
+        ContentHost.SizeChanged += (_,_) =>
+        {
+            if (!_editing && (_displayMode == 2 || Viewer.Turns % 2 != 0)) SizeTurn();
+            UpdateZoomMap();
+        };
         Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(StartPictureClick), true);
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {

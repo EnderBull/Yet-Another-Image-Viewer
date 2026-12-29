@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Windows x64, pwsh .NET 10. No window activation or synthetic input.
+param([Parameter(Mandatory)][string]$ViewerDll)
+$ErrorActionPreference = 'Stop'
+$dll = Get-Item -LiteralPath $ViewerDll
+$trial = New-Item -ItemType Directory -Path "$PSScriptRoot/../.cache/phase31hold/config-$([guid]::NewGuid())"
+$env:LOCALAPPDATA = $env:TEMP = $env:TMP = $trial.FullName
+$app = [Reflection.Assembly]::LoadFrom($dll.FullName)
+$config = $app.GetType('Yaiv.App.Settings.AppSettings', $true)
+$load = $config.GetMethod('Load')
+$instance = [Reflection.BindingFlags]'Instance,NonPublic,Public'
+$settings = $load.Invoke($null, @())
+if (!$settings.Browse.ShowZoomMap) { throw 'overview should be enabled by default' }
+$binding = $settings.Browse.Bindings
+$hold = $binding.GetType().GetProperty('HoldZoom', $instance)
+if ($hold.GetValue($binding) -or $binding.Mouse[0] -ne 'ToggleZoom' -or
+    $binding.HoldZoomFactor -ne 3 -or !$binding.HideCursorOnHold) { throw 'defaults' }
+$dir = New-Item -ItemType Directory -Path "$trial/YetAnotherImageViewer" -Force
+foreach ($single in 'ToggleZoom', 'Next', 'None') {
+    @{Browse=@{Bindings=@{Mouse=@('Info','None','Previous','Next',$single)}}} |
+        ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$dir/settings.json"
+    $settings = $load.Invoke($null, @())
+    $binding = $settings.Browse.Bindings
+    if ($hold.GetValue($binding) -ne ($single -eq 'ToggleZoom') -or $binding.Mouse[0] -ne 'Info' -or
+        $binding.Mouse[4] -ne $single -or $binding.HoldZoomFactor -ne 3) { throw "legacy $single" }
+}
+$binding.Mouse[4] = 'ToggleZoom'
+$settings.Browse.ShowZoomMap = $false
+$binding.HoldZoomFactor = -1
+$settings.Browse.Normalize()
+if ($binding.HoldZoomFactor -ne 3) { throw 'invalid multiplier' }
+foreach ($factor in 0, 2, 3, 4, 6, 8) {
+    $binding.HoldZoomFactor = $factor
+    $binding.HideCursorOnHold = ($factor -ne 4)
+    $errorMessage = ''
+    if (!$settings.TrySave([ref]$errorMessage)) { throw $errorMessage }
+    $browse = $load.Invoke($null, @()).Browse
+    if ($browse.ShowZoomMap) { throw 'overview preference did not persist' }
+    $saved = $browse.Bindings
+    $copy = $binding.GetType().GetMethod('Clone', $instance).Invoke($saved, @())
+    if ($copy.HoldZoomFactor -ne $factor -or $copy.HideCursorOnHold -ne ($factor -ne 4) -or
+        !$hold.GetValue($copy) -or $copy.Mouse[0] -ne 'Info') { throw "save/clone $factor" }
+}
+'PASS defaults, legacy left button, independent double click, normalization, save and clone'
+
+$native = $app.GetType('Yaiv.App.Interop.NativeMethods', $true)
+$type = $app.GetType('Yaiv.App.Interop.NativeViewport', $true)
+$zoom = $type.GetMethod('MagnifiedAt', $instance)
+$count = 0
+foreach ($dpi in 1.0, 1.25, 1.5, 2.0) {
+    foreach ($dims in @(@(6000,4000), @(3200,7200), @(320,180))) {
+        $arg = @([Activator]::CreateInstance($type), [double]$dims[0], [double]$dims[1], (960*$dpi), (640*$dpi))
+        $native.GetMethod('ViewportInit').Invoke($null, $arg)
+        $view = $arg[0]
+        $original = $view.PSObject.Copy()
+        foreach ($factor in 0, 2, 3, 4, 6, 8) {
+            $scale = if ($factor -eq 0) { 1.0 } else { $factor * $view.Scale }
+            $lastX = $lastY = [double]::PositiveInfinity
+            foreach ($t in -1.0, 0.0, 0.28, 0.5, 0.72, 1.0, 2.0) {
+                $x = $t * $view.ViewWidth
+                $y = $t * $view.ViewHeight
+                $got = $zoom.Invoke($view, @($factor, $x, $y))
+                if ([Math]::Abs($got.Scale-$scale) -gt 1e-8 -or
+                    $got.OffsetX -gt $lastX -or $got.OffsetY -gt $lastY) { throw "zoom direction $count" }
+                $lastX = $got.OffsetX
+                $lastY = $got.OffsetY
+                foreach ($axis in 'X','Y') {
+                    $field = "Offset$axis"
+                    $extent = if ($axis -eq 'X') { $view.ImageWidth * $scale - $view.ViewWidth }
+                              else { $view.ImageHeight * $scale - $view.ViewHeight }
+                    $anchor = if ($axis -eq 'X') { $x } else { $y }
+                    $raw = $anchor - ($anchor - $view.$field) * $scale / $view.Scale
+                    $expected = if ($extent -lt 0) { -$extent/2 } else { [Math]::Clamp($raw, -$extent, 0.0) }
+                    if ([Math]::Abs($got.$field - $expected) -gt 0.50001) { throw "anchor/clamp $count $axis" }
+                }
+                $count++
+            }
+            if (!$view.Equals($original)) { throw 'source view changed during zoom' }
+        }
+    }
+}
+"PASS $count positions and factors, physical pixel anchors, edge clamps, source view unchanged"
+
+# A narrow borderless window is a crop in a larger render plane.
+$crop = $type.GetMethod('VisiblePart', $instance)
+$fractions = $type.GetMethod('VisibleFractions', $instance)
+foreach ($size in @(@(960.0,540.0), @(540.0,960.0))) {
+    $arg = @([Activator]::CreateInstance($type), $size[0], $size[1], 2560.0, 1440.0)
+    $native.GetMethod('ViewportInit').Invoke($null, $arg)
+    $clipped = $crop.Invoke($arg[0], $size)
+    $whole = $fractions.Invoke($clipped, @())
+    if ($whole.Item1 -ne 0 -or $whole.Item2 -ne 0 -or $whole.Item3 -ne 1 -or $whole.Item4 -ne 1) {
+        throw 'unexpected crop in fit mode'
+    }
+    foreach ($t in 0.0, 0.5, 1.0) {
+        $magnified = $zoom.Invoke($clipped, @(4, ($size[0]*$t), ($size[1]*$t)))
+        $f = $fractions.Invoke($magnified, @())
+        if ($f.Item1 -ne 0.75*$t -or $f.Item2 -ne 0.75*$t -or
+            ($f.Item3-$f.Item1) -ne 0.25 -or ($f.Item4-$f.Item2) -ne 0.25) { throw "visible area $t" }
+    }
+}
+'PASS overview enabled by default, disabled on reload, 4x portrait and landscape crops track both edges and center'

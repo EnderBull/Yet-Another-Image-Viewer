@@ -33,6 +33,13 @@ public sealed partial class MainWindow
         var root = e.GetCurrentPoint(RootGrid).Position;
         if (_displayMode == 1 && (root.X < 6 || root.Y < 6 ||
             root.X >= RootGrid.ActualWidth - 6 || root.Y >= RootGrid.ActualHeight - 6)) return;
+        if (Viewer.Bindings.HoldZoom)
+        {
+            CancelPictureClick();
+            if (_turnAnimation == null && _frameDrag == null && Viewer.BeginHoldZoom(e, VisibleImageView()))
+                e.Handled = true;
+            return;
+        }
         _picturePress = new(e.Pointer.PointerId, pt.Position, Environment.TickCount64,
             _sequence, _displayMode, RootGrid.XamlRoot.RasterizationScale);
     }

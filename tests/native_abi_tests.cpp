@@ -584,6 +584,16 @@ TEST_CASE("abi: decode, preview box, cancellation and argument checks") {
     char name[16];
     CHECK_EQ(yaiv_image_get_format_name(image, name, sizeof(name), nullptr), YAIV_OK);
     CHECK_EQ(std::string(name), std::string("FAKE"));
+    yaiv_image* overview = nullptr;
+    CHECK_EQ(yaiv_image_overview(nullptr, &overview), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_image_overview(image, nullptr), YAIV_E_INVALID_ARG);
+    CHECK_EQ(yaiv_image_overview(image, &overview), YAIV_OK);
+    REQUIRE(overview != nullptr);
+    CHECK_EQ(yaiv_image_get_info(overview, &info), YAIV_OK);
+    CHECK_EQ(info.width, 288u);
+    CHECK_EQ(info.height, 216u);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    yaiv_image_release(overview);
     yaiv_image_release(image);
 
     yaiv_decode_options options{};
@@ -601,6 +611,12 @@ TEST_CASE("abi: decode, preview box, cancellation and argument checks") {
     CHECK_EQ(info.source_width, 400u);
     CHECK_EQ(info.pixel_format, YAIV_PIXEL_RGBA16F_PREMULTIPLIED);
     CHECK((info.flags & YAIV_IMAGE_DOWNSCALED) != 0u);
+    CHECK_EQ(yaiv_image_overview(image, &overview), YAIV_OK);
+    REQUIRE(overview != nullptr);
+    CHECK_EQ(yaiv_image_get_info(overview, &info), YAIV_OK);
+    CHECK_EQ(info.pixel_format, YAIV_PIXEL_BGRA8_PREMULTIPLIED);
+    CHECK_EQ(info.width, 200u);
+    yaiv_image_release(overview);
     yaiv_image_release(image);
 
     int32_t cancel = 1;

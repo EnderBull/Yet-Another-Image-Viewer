@@ -76,6 +76,7 @@ internal static partial class SettingsDialog
         folderNote.FontSize = 12;
         folderNote.Opacity = 0.75;
         var enlarge = new CheckBox { Content = "适应窗口时允许放大小图", IsChecked = browse.EnlargeSmall };
+        var zoomMap = new CheckBox { Content = "放大时显示缩略导航图", IsChecked = browse.ShowZoomMap };
         var recycle = new CheckBox { Content = "单图查看时，按一次 Delete 直接移至回收站（Ctrl+Z 撤回）", IsChecked = browse.QuickRecycle };
         var smb = new CheckBox { Content = "允许直接删除 NAS / SMB 网络共享中的文件", IsChecked = browse.AllowSmbDelete };
         var quickSmb = new CheckBox { Content = "单图按一次 Delete 直接删除网络文件，不再确认",
@@ -160,7 +161,7 @@ internal static partial class SettingsDialog
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
-            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, recycle, rawToggle, folders, folderNote),
+            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, zoomMap, recycle, rawToggle, folders, folderNote),
                 CreateCard("网络文件删除", smb, quickSmb,
                     WrappedText("不经过 Windows 回收站，无法用 Ctrl+Z 撤回，文件可能永久丢失。图库和右键删除始终确认。")),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
@@ -197,6 +198,7 @@ internal static partial class SettingsDialog
         browse.RememberWindow = remember.IsChecked == true;
         browse.FolderBrowse = (FolderBrowseMode)Math.Max(0, folders.SelectedIndex);
         browse.EnlargeSmall = enlarge.IsChecked == true;
+        browse.ShowZoomMap = zoomMap.IsChecked == true;
         browse.QuickRecycle = recycle.IsChecked == true;
         browse.AllowSmbDelete = smb.IsChecked == true;
         browse.QuickSmbDelete = quickSmb.IsChecked == true;
@@ -380,7 +382,10 @@ internal static partial class SettingsDialog
         for (int i = 0; i < bindings.Mouse.Length; i++)
         {
             var action = bindings.Mouse[i];
-            string label = action == ViewAction.None && i >= 2 ? (i == 2 ? "返回图库" : "重开原图")
+            string label = i == ViewerBindings.SingleClick && bindings.HoldZoom
+                ? $"按住临时放大（{ViewerBindings.HoldFactorNames[Array.IndexOf(ViewerBindings.HoldFactors, bindings.HoldZoomFactor)]}），松开恢复"
+                : i == 0 && bindings.HoldZoom ? "已启用按住临时放大，双击暂停"
+                : action == ViewAction.None && i is 2 or 3 ? (i == 2 ? "返回图库" : "重开原图")
                 : ViewerBindings.Names[(int)action];
             general.Children.Add(ShortcutRow(keycapStyle, [ViewerBindings.MouseNames[i]], label));
         }
