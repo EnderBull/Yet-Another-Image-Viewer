@@ -14,7 +14,8 @@ internal static class Program
     {
         // File IO, JSON initialization and the multi-window merge snapshot do
         // not need WinUI. Keep the generated STA/dispatcher setup unchanged.
-        _initialSettings = Task.Run(AppSettings.Load);
+        if (PrintPreviewHost.RequestId == null)
+            _initialSettings = Task.Run(AppSettings.Load);
         XamlGeneratedProgram.XamlGeneratedMain();
     }
 
@@ -35,6 +36,13 @@ public partial class App : Application
 
     protected override void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // A print-only instance must not forward to the viewer or save viewer settings.
+        if (PrintPreviewHost.RequestId is { } requestId)
+        {
+            PrintPreviewHost.Run(requestId);
+            return;
+        }
+
         // Unpackaged app: the shell passes the double-clicked file on the command line.
         string? initialPath = Environment.GetCommandLineArgs()
             .Skip(1)
