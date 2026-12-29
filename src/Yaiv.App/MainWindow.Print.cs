@@ -29,21 +29,15 @@ public sealed partial class MainWindow
         _galleryDialogOpen = true;
         ReleaseHeldKey();
         HideFilmstrip();
-        PhotoPrintJob? job = null;
+        int face = _ddsIndex;
+        WriteableBitmap bitmap;
         try
         {
-            if (!PrintManager.IsSupported())
-            {
-                ShowHint("当前系统不支持打印");
-                return;
-            }
-
             // Freeze the chosen sub-image or animation frame. For static files, decode
             // independently of zoom, crops of the viewport and low-resolution previews.
             using NativeImage? snapshot = _animation is not null ? _animation.RenderFrame()
                 : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain();
             bool useSnapshot = _animation is not null || _shownMultiSize || _ddsCurrent is not null;
-            int face = _ddsIndex;
             var flags = NativeDecodeFlags.NoHdrPromotion;
             if (ImageIsAstronomical && _fitsLinear) flags |= NativeDecodeFlags.FitsLinear;
             int turns = CurrentTurns;
@@ -56,21 +50,39 @@ public sealed partial class MainWindow
             });
             if (face != _ddsIndex || !IsShownFile(path, sequence)) return;
             if (pixels is null || pixels.Info.Width > 16384 || pixels.Info.Height > 16384 ||
-                pixels.Info.PixelsSize > (256UL << 20) || BitmapBridge.ToWriteableBitmap(pixels, null) is not { } bitmap)
+                pixels.Info.PixelsSize > (256UL << 20) || BitmapBridge.ToWriteableBitmap(pixels, null) is not { } prepared)
             {
                 ShowHint("无法准备打印图像，请尝试另存为较小的图片");
                 return;
             }
-
-            var hwnd = WindowNative.GetWindowHandle(this);
-            job = new PhotoPrintJob(this, hwnd, Path.GetFileName(path), bitmap);
-            _printJob = job;
-            if (!await PrintManagerInterop.ShowPrintUIForWindowAsync(hwnd)) job.Dispose();
+            bitmap = prepared;
         }
         catch (Exception)
         {
-            job?.Dispose();
-            ShowHint("无法打开打印，请检查 Windows 打印服务和可用打印机");
+            ShowHint("无法准备打印图像，请检查图片是否可读");
+            return;
+        }
+        finally
+        {
+            _galleryDialogOpen = false;
+        }
+
+        var hwnd = WindowNative.GetWindowHandle(this);
+        string title = Path.GetFileName(path);
+        _galleryDialogOpen = true;
+        try
+        {
+            var result = PrintPreviewHost.IsHighIntegrity()
+                ? await PrintPreviewHost.ShowAsync(this, title, bitmap)
+                : await ShowWindowsPrintAsync(hwnd, title, bitmap, this);
+            if (_closing || result == PrintResult.Finished) return;
+            ShowHint(result == PrintResult.Unavailable
+                ? "无法打开打印，请检查 Windows 打印服务和可用打印机"
+                : "打印未完成，请检查打印机状态");
+        }
+        catch (Exception)
+        {
+            if (!_closing) ShowHint("打印未完成，请检查 Windows 打印服务和打印机状态");
         }
         finally
         {
@@ -78,11 +90,45 @@ public sealed partial class MainWindow
         }
     }
 
+    // Same Windows PrintManager and single-page document in the viewer and print-only process.
+    internal static async Task<PrintResult> ShowWindowsPrintAsync(nint hwnd, string title,
+        WriteableBitmap bitmap, MainWindow? owner = null)
+    {
+        PhotoPrintJob? job = null;
+        try
+        {
+            if (!PrintManager.IsSupported()) return PrintResult.Unavailable;
+            job = new PhotoPrintJob(hwnd, title, bitmap);
+            if (owner != null) owner._printJob = job;
+            bool shown = await PrintManagerInterop.ShowPrintUIForWindowAsync(hwnd);
+            if (shown || job.Completion.IsCompleted)
+            {
+                if (await job.Completion != PrintTaskCompletion.Failed) return PrintResult.Finished;
+            }
+        }
+        catch (OperationCanceledException) { return PrintResult.Finished; }
+        catch (Exception)
+        {
+            // The WinRT print service can also fail during activation.
+        }
+        finally
+        {
+            job?.Dispose();
+            if (owner != null) owner._printJob = null;
+        }
+        return job?.SourceRequested == true ? PrintResult.Failed : PrintResult.Unavailable;
+    }
+
     // PrintManager outlives the print dialog. Keep this document and its single
     // immutable image alive until Windows finishes or cancels that specific job.
     private sealed class PhotoPrintJob : IDisposable
     {
-        private readonly MainWindow _owner;
+        private readonly TaskCompletionSource<PrintTaskCompletion> _completion =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private volatile bool _sourceRequested;
+        private int _request;
+        internal Task<PrintTaskCompletion> Completion => _completion.Task;
+        internal bool SourceRequested => _sourceRequested;
         private readonly PrintManager _manager;
         private readonly PrintDocument _document = new();
         private readonly IPrintDocumentSource _source;
@@ -91,9 +137,8 @@ public sealed partial class MainWindow
         private readonly Image _photo;
         private bool _disposed;
 
-        internal PhotoPrintJob(MainWindow owner, nint hwnd, string title, WriteableBitmap bitmap)
+        internal PhotoPrintJob(nint hwnd, string title, WriteableBitmap bitmap)
         {
-            _owner = owner;
             _title = title;
             _photo = new Image { Source = bitmap, Stretch = Stretch.Uniform };
             _page = new Grid { Background = new SolidColorBrush(Microsoft.UI.Colors.White) };
@@ -108,8 +153,21 @@ public sealed partial class MainWindow
 
         private void Requested(PrintManager sender, PrintTaskRequestedEventArgs args)
         {
-            var task = args.Request.CreatePrintTask(_title, source => source.SetSource(_source));
+            // Windows may replace a task while initializing a single dialog.
+            int request = Interlocked.Increment(ref _request);
+            var task = args.Request.CreatePrintTask(_title, source =>
+            {
+                _sourceRequested = true;
+                source.SetSource(_source);
+            });
             task.Completed += Completed;
+
+            void Completed(PrintTask task, PrintTaskCompletedEventArgs result)
+            {
+                task.Completed -= Completed;
+                if (request == Volatile.Read(ref _request))
+                    _completion.TrySetResult(result.Completion);
+            }
         }
 
         private void Paginate(object sender, PaginateEventArgs args)
@@ -137,18 +195,6 @@ public sealed partial class MainWindow
             _document.AddPagesComplete();
         }
 
-        private void Completed(PrintTask sender, PrintTaskCompletedEventArgs args)
-        {
-            sender.Completed -= Completed;
-            bool failed = args.Completion == PrintTaskCompletion.Failed;
-            _owner.DispatcherQueue.TryEnqueue(() =>
-            {
-                if (_disposed) return;
-                Dispose();
-                if (failed && !_owner._closing) _owner.ShowHint("打印未完成，请检查打印机状态");
-            });
-        }
-
         public void Dispose()
         {
             if (_disposed) return;
@@ -158,7 +204,7 @@ public sealed partial class MainWindow
             _document.GetPreviewPage -= Preview;
             _document.AddPages -= AddPages;
             _photo.Source = null;
-            if (_owner._printJob == this) _owner._printJob = null;
+            _completion.TrySetResult(PrintTaskCompletion.Canceled);
         }
     }
 }
