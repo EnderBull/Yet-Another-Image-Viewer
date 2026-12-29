@@ -35,11 +35,13 @@
 #include <future>
 #include <mutex>
 #include <optional>
+#include <span>
+#include <type_traits>
 #include <string>
 #include <vector>
 
 #include "color/icc_transform.h"
-#include "render/d3d11_shaders.h"
+#include "render/shader_compiler.h"
 #include "yaiv/core/color_transfer.h"
 
 namespace yaiv::native::render {
@@ -47,6 +49,15 @@ namespace yaiv::native::render {
 namespace {
 
 using Microsoft::WRL::ComPtr;
+
+using ShaderBytes = std::span<const unsigned char>;
+#ifdef YAIV_EMBED_SHADERS
+#include "yaiv_shaders.generated.h"
+constexpr ShaderBytes kEmbedded[] = {kVSMain, kPSMain, kPSSceneHalf, kPSBlurDown, kPSBlurUp};
+static_assert(std::size(kEmbedded) == std::size(kImagePrograms));
+#else
+constexpr ShaderBytes kEmbedded[std::size(kImagePrograms)]{};
+#endif
 
 // WinUI 3 (Microsoft.UI.Xaml) ISwapChainPanelNative. NOT the UWP
 // Windows.UI.Xaml interface {F92F19D2-3ADE-45A6-A20C-F6F1EA90554B}: a WinUI 3
@@ -292,9 +303,6 @@ public:
     yaiv_status Initialize(bool forceWarp, bool debugLayer, std::string& error) override {
         forceWarp_ = forceWarp;
         debug_ = debugLayer;
-        if (!CompileShaders(error)) {
-            return YAIV_E_FAILED;
-        }
         return CreateDeviceObjects(error) ? YAIV_OK : YAIV_E_FAILED;
     }
 
@@ -738,29 +746,30 @@ private:
         return featureLevel_ >= D3D_FEATURE_LEVEL_11_0 ? 16384u : 8192u;
     }
 
-    bool CompileShaders(std::string& error) {
-        std::string source(kImageShaderHlsl);
-        source += kImageShaderMainHlsl;
-        const auto compile = [&](const char* entry, const char* target, ComPtr<ID3DBlob>& blob) {
-            ComPtr<ID3DBlob> messages;
-            const HRESULT hr = ::D3DCompile(source.data(), source.size(), "yaiv_image.hlsl", nullptr,
-                                            nullptr, entry, target, D3DCOMPILE_OPTIMIZATION_LEVEL3 | D3DCOMPILE_ENABLE_STRICTNESS,
-                                            0, &blob, &messages);
-            if (FAILED(hr)) {
-                error = HrMessage("D3DCompile", hr);
-                if (messages) {
-                    error.append(": ");
-                    error.append(static_cast<const char*>(messages->GetBufferPointer()), messages->GetBufferSize());
-                    ::OutputDebugStringA(error.c_str());
-                }
-                return false;
+    template<class T>
+    static bool CreateShader(ID3D11Device* device, size_t index, ComPtr<T>& shader, std::string& error) {
+        const auto create = [&](const void* data, size_t bytes) {
+            if constexpr (std::is_same_v<T, ID3D11VertexShader>) {
+                return device->CreateVertexShader(data, bytes, nullptr, shader.ReleaseAndGetAddressOf());
+            } else {
+                return device->CreatePixelShader(data, bytes, nullptr, shader.ReleaseAndGetAddressOf());
             }
-            return true;
         };
-        return compile("VSMain", "vs_4_0", vsBlob_) && compile("PSMain", "ps_4_0", psBlob_) &&
-               compile("PSSceneHalf", "ps_4_0", psSceneHalfBlob_) &&
-               compile("PSBlurDown", "ps_4_0", psBlurDownBlob_) &&
-               compile("PSBlurUp", "ps_4_0", psBlurUpBlob_);
+        const auto code = kEmbedded[index];
+        if (!code.empty() && SUCCEEDED(create(code.data(), code.size()))) return true;
+
+        // Cross-build, or a driver rejecting the embedded bytecode. Compile
+        // only the affected program and keep the original rendering path.
+        ComPtr<ID3DBlob> local;
+        std::string detail;
+        HRESULT hr = CompileImageProgram(kImagePrograms[index], &local, detail);
+        if (FAILED(hr)) {
+            error = HrMessage("D3DCompile", hr) + " " + detail;
+            return false;
+        }
+        hr = create(local->GetBufferPointer(), local->GetBufferSize());
+        if (FAILED(hr)) error = HrMessage("Create*Shader", hr);
+        return SUCCEEDED(hr);
     }
 
     bool CreateDeviceObjects(std::string& error) {
@@ -802,24 +811,9 @@ private:
         ComPtr<ID3D11PixelShader> psSceneHalf;
         ComPtr<ID3D11PixelShader> psBlurDown;
         ComPtr<ID3D11PixelShader> psBlurUp;
-        hr = device->CreateVertexShader(vsBlob_->GetBufferPointer(), vsBlob_->GetBufferSize(), nullptr, &vs);
-        if (SUCCEEDED(hr)) {
-            hr = device->CreatePixelShader(psBlob_->GetBufferPointer(), psBlob_->GetBufferSize(), nullptr, &ps);
-        }
-        if (SUCCEEDED(hr)) {
-            hr = device->CreatePixelShader(psSceneHalfBlob_->GetBufferPointer(), psSceneHalfBlob_->GetBufferSize(), nullptr,
-                                           &psSceneHalf);
-        }
-        if (SUCCEEDED(hr)) {
-            hr = device->CreatePixelShader(psBlurDownBlob_->GetBufferPointer(), psBlurDownBlob_->GetBufferSize(), nullptr,
-                                           &psBlurDown);
-        }
-        if (SUCCEEDED(hr)) {
-            hr = device->CreatePixelShader(psBlurUpBlob_->GetBufferPointer(), psBlurUpBlob_->GetBufferSize(), nullptr,
-                                           &psBlurUp);
-        }
-        if (FAILED(hr)) {
-            error = HrMessage("Create*Shader", hr);
+        if (!CreateShader(device.Get(), 0, vs, error) || !CreateShader(device.Get(), 1, ps, error) ||
+            !CreateShader(device.Get(), 2, psSceneHalf, error) || !CreateShader(device.Get(), 3, psBlurDown, error) ||
+            !CreateShader(device.Get(), 4, psBlurUp, error)) {
             return false;
         }
 
@@ -1377,11 +1371,6 @@ private:
     bool forceWarp_ = false;
     bool debug_ = false;
     std::uint32_t resets_ = 0;
-    ComPtr<ID3DBlob> vsBlob_;
-    ComPtr<ID3DBlob> psBlob_;
-    ComPtr<ID3DBlob> psSceneHalfBlob_;
-    ComPtr<ID3DBlob> psBlurDownBlob_;
-    ComPtr<ID3DBlob> psBlurUpBlob_;
     ComPtr<ID3D11VertexShader> vs_;
     ComPtr<ID3D11PixelShader> ps_;
     ComPtr<ID3D11PixelShader> psSceneHalf_;

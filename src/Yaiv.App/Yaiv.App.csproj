@@ -18,6 +18,7 @@
     <PlatformTarget>x64</PlatformTarget>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <UseWinUI>true</UseWinUI>
+    <DefineConstants>$(DefineConstants);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
     <!-- Unpackaged app, distributed through a classic setup.exe (decision Q7). -->
     <WindowsPackageType>None</WindowsPackageType>
     <!-- Ship the Windows App SDK runtime next to the exe: no separate runtime installer. -->
@@ -97,4 +98,25 @@
     <Warning Text="Yaiv.Native.dll not found in '$(_YaivNativeBinDir)'. Run scripts\build-windows.ps1 (or build the CMake project) first; the app cannot decode images without it." />
   </Target>
 
+  <!-- The Windows SDK supplies WinRT.Runtime via its runtime pack, outside
+       the framework-dependent publish's usual list of managed inputs. -->
+  <Target Name="YaivPrecompileWinRT" AfterTargets="_ComputeAssembliesToPostprocessOnPublish" Condition="'$(PublishReadyToRun)' == 'true'">
+    <ItemGroup>
+      <ResolvedFileToPublish Condition="'%(RelativePath)' == 'WinRT.Runtime.dll'">
+        <PostprocessAssembly>true</PostprocessAssembly>
+      </ResolvedFileToPublish>
+    </ItemGroup>
+  </Target>
+
+  <!-- The unpackaged WinUI build writes its compiled views and resource
+       index into TargetDir. Keep their relative paths in a ReadyToRun build. -->
+  <Target Name="PublishReadyToRunViews" AfterTargets="Publish" Condition="'$(PublishReadyToRun)' == 'true'">
+    <ItemGroup>
+      <_YaivView Include="*.xaml;Controls\*.xaml" />
+      <_YaivCompiledView Include="@(_YaivView->'$(TargetDir)%(RelativeDir)%(Filename).xbf')" />
+    </ItemGroup>
+    <Copy SourceFiles="@(_YaivCompiledView)"
+          DestinationFiles="@(_YaivView->'$(PublishDir)%(RelativeDir)%(Filename).xbf')" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="$(TargetDir)$(TargetName).pri" DestinationFolder="$(PublishDir)" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

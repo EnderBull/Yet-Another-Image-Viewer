@@ -478,8 +478,7 @@ public sealed partial class MainWindow
             ApplyDockedTreeLayout();
         }
         SetDropFeedback(false);
-        WelcomePanel.Visibility = Visibility.Collapsed;
-        WelcomeError.Visibility = Visibility.Collapsed;
+        HideWelcomePanel();
         _gallery!.Visibility = Visibility.Visible;
         GalleryHost.Visibility = Visibility.Visible;
         TreeGlassButton.Visibility = Visibility.Collapsed;
@@ -544,14 +543,25 @@ public sealed partial class MainWindow
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _galleryIdle;
     private bool _trimmedPreviews;
 
-    // Keep the current and nearby previews warm for short round trips.
-    // Only trim distant full-size previews while the grid owns the window.
+    // Preserve the old ceiling for short lists and expensive previews. Long
+    // sessions with small previews need less space for the current photo
+    // and its normal browsing neighbours (8 ahead, 3 behind).
+    internal static ulong GalleryIdleBudget(ulong used, uint count)
+    {
+        const ulong ceiling = 256UL << 20;
+        const ulong floor = 144UL << 20;
+        const uint nearby = 12;
+        if (count <= nearby) return ceiling;
+        return Math.Clamp(used / count * nearby, floor, ceiling);
+    }
+
     private void TrimGalleryPreviews()
     {
         if (!_galleryMode || _viewerMode || _closing || _cache == null) return;
-        const ulong idleLimit = 256UL << 20;
+        var stats = _cache.GetStats();
+        ulong idleLimit = GalleryIdleBudget(stats.UsedBytes, stats.FrameCount);
         var policy = AppConfig.Cache.ToSnapshot();
-        if (policy.NormalBudgetBytes <= idleLimit || _cache.GetStats().UsedBytes <= idleLimit) return;
+        if (policy.NormalBudgetBytes <= idleLimit || stats.UsedBytes <= idleLimit) return;
         _cache.Configure(policy with { NormalBudgetBytes = idleLimit });
         _cache.ReleaseBurst();
         _trimmedPreviews = true;

@@ -32,6 +32,11 @@ endforeach()
 
 # Exercise the real Windows renderer rather than the ABI test's fake vector decoder.
 if(TARGET Yaiv.Native)
+    if(TARGET yaiv_compile_shaders)
+        add_test(NAME yaiv_shader_bytecode COMMAND yaiv_compile_shaders yaiv_shaders.generated.h --verify)
+        set_tests_properties(yaiv_shader_bytecode PROPERTIES
+            WORKING_DIRECTORY "${PROJECT_BINARY_DIR}/src/Yaiv.Native")
+    endif()
     get_target_property(native_definitions Yaiv.Native COMPILE_DEFINITIONS)
     if("YAIV_HAVE_SVG_TEXT=1" IN_LIST native_definitions)
         add_executable(yaiv_svg_text_tests svg_text_tests.cpp)

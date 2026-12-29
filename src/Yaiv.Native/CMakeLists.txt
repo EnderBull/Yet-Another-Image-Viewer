@@ -83,7 +83,21 @@ target_include_directories(Yaiv.Native
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 target_compile_definitions(Yaiv.Native PRIVATE YAIV_NATIVE_BUILD)
-# Phase 3A: Direct3D 11 / DXGI renderer (runtime HLSL compile via d3dcompiler_47),
+# Never execute a target binary on a cross-compiling host.
+if(NOT CMAKE_CROSSCOMPILING)
+    add_executable(yaiv_compile_shaders tools/compile_shaders.cpp)
+    target_include_directories(yaiv_compile_shaders PRIVATE src)
+    target_link_libraries(yaiv_compile_shaders PRIVATE d3dcompiler)
+    set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/yaiv_shaders.generated.h")
+    add_custom_command(OUTPUT "${shader_header}"
+        COMMAND yaiv_compile_shaders yaiv_shaders.generated.h
+        DEPENDS yaiv_compile_shaders src/render/d3d11_shaders.h src/render/shader_compiler.h
+        VERBATIM)
+    target_sources(Yaiv.Native PRIVATE "${shader_header}")
+    target_include_directories(Yaiv.Native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_EMBED_SHADERS=1)
+endif()
+# Direct3D 11 / DXGI renderer (local compiler fallback via d3dcompiler_47),
 # Direct2D SVG, QueryDisplayConfig / MonitorFromWindow (user32), SHCreateMemStream.
 target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler dcomp d2d1 shlwapi user32 mscms)
 # Phase 5: DirectWrite text annotations (rendered through Direct2D into WIC bitmaps).

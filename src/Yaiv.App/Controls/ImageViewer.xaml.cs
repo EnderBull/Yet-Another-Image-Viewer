@@ -1290,27 +1290,64 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
-    internal void EnsureRenderer()
+    // A command-line photo can start device creation in parallel with the
+    // window's XAML. Only a verified file open may take ownership. Missing
+    // paths, directories and early errors must not pin an unused device.
+    internal sealed class StartupDevice : IDisposable
+    {
+        private Task<D3DRenderer?>? _pending;
+
+        internal StartupDevice(string? path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !Path.HasExtension(path)) return;
+            _pending = Task.Run(() =>
+            {
+                try
+                {
+                    if (NativeMethods.AbiVersion() == NativeMethods.ExpectedAbiVersion &&
+                        NativeMethods.IsSupportedPath(path) != 0)
+                        return D3DRenderer.TryCreate(forceWarp: false, out _);
+                }
+                catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+                {
+                    // The normal open path reports the precise native error.
+                }
+                return null;
+            });
+        }
+
+        internal Task<D3DRenderer?>? Take() => Interlocked.Exchange(ref _pending, null);
+
+        public void Dispose()
+        {
+            if (Take() is { } unused)
+                _ = unused.ContinueWith(t => t.Result?.Dispose(), TaskScheduler.Default);
+        }
+    }
+
+    internal void EnsureRenderer(StartupDevice? startup = null)
     {
         if (_renderer is not null || _rendererStarting || _useFallback || _unloaded)
         {
             return;
         }
         _rendererStarting = true;
-        _ = Task.Run(() =>
+        var pending = startup?.Take();
+        var queue = DispatcherQueue;
+        _ = Task.Run(async () =>
         {
             D3DRenderer? renderer = null;
             string? error = null;
             try
             {
-                // Device creation + HLSL compile (tens of ms) never touch the UI thread.
-                renderer = D3DRenderer.TryCreate(forceWarp: false, out error);
+                if (pending != null) renderer = await pending.ConfigureAwait(false);
+                renderer ??= D3DRenderer.TryCreate(forceWarp: false, out error);
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
             {
                 error = ex.Message;
             }
-            if (!DispatcherQueue.TryEnqueue(() => OnRendererCreated(renderer, error)))
+            if (!queue.TryEnqueue(() => OnRendererCreated(renderer, error)))
             {
                 renderer?.Dispose();
             }

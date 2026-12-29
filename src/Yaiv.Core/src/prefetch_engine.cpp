@@ -708,7 +708,17 @@ bool PrefetchEngine::RapidJpegLocked() const {
 
 bool PrefetchEngine::CanPrefetchLocked() const {
     const int workers = config_.workerThreads;
-    int limit = std::min(RapidJpegLocked() ? 6 : 2, std::max(1, workers - 1));
+    const bool rapid = RapidJpegLocked();
+    int limit = std::min(rapid ? 6 : 2, std::max(1, workers - 1));
+    // Three taps can leave all three prior foreground decodes in flight.
+    // Allow the third forward JPEG in that case, without cancelling a useful
+    // reverse preview or taking the last worker reserved for explicit requests.
+    if (rapid && workers >= 8 && inflight_.size() == 6) {
+        const auto behind = std::count_if(inflight_.begin(), inflight_.end(), [this](const auto& job) {
+            return job->key.tier == QualityTier::Preview && (job->key.index - current_) * direction_ < 0;
+        });
+        if (behind >= 3) ++limit;
+    }
     if (burst_) {
         int ready = 0;
         const int target = config_.burstMaxLookahead;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// HLSL source of the image renderer, compiled at start-up with D3DCompile
+// HLSL source of the image renderer, compiled at build time with D3DCompile
 // (d3dcompiler_47.dll ships with Windows 10 / 11), shader model 4.0 so that
 // feature level 10_0 hardware and WARP both run it.
 //

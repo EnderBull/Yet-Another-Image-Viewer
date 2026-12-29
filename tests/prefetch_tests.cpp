@@ -345,9 +345,16 @@ TEST_CASE("prefetch engine: rapid JPEG taps overlap adjacent previews without cr
     for (int i = 0; i <= 6; ++i) paths[i].replace(paths[i].size() - 3, 3, "JpG");
     h.decoder.block = true;
     h.engine->SetList(paths, 0);
-    for (int i = 1; i <= 3; ++i) REQUIRE(h.engine->SetCurrent(i));
+    // Make the slow-decoder case deterministic. Each prior foreground
+    // decode is still busy when the third tap starts the JPEG pipeline.
+    REQUIRE(Eventually([&] { return h.decoder.CallsFor(0) > 0; }));
+    for (int i = 1; i <= 3; ++i) {
+        REQUIRE(h.engine->SetCurrent(i));
+        REQUIRE(Eventually([&] { return h.decoder.CallsFor(i) > 0; }));
+    }
     const bool overlapped = Eventually([&] { return h.decoder.CallsFor(6) > 0; });
     CHECK(h.decoder.CallsFor(7) == 0);
+    CHECK(h.engine->Stats().inflightCount < 8);  // foreground capacity stays reserved
     h.decoder.block = false;
     CHECK(overlapped);
     REQUIRE(h.engine->SetCurrent(2));

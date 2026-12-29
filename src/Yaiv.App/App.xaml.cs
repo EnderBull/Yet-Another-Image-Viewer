@@ -5,6 +5,23 @@ using Yaiv.App.Settings;
 
 namespace Yaiv.App;
 
+internal static class Program
+{
+    private static Task<AppSettings>? _initialSettings;
+
+    [STAThread]
+    private static void Main()
+    {
+        // File IO, JSON initialization and the multi-window merge snapshot do
+        // not need WinUI. Keep the generated STA/dispatcher setup unchanged.
+        _initialSettings = Task.Run(AppSettings.Load);
+        XamlGeneratedProgram.XamlGeneratedMain();
+    }
+
+    internal static AppSettings TakeSettings() =>
+        Interlocked.Exchange(ref _initialSettings, null)?.GetAwaiter().GetResult() ?? AppSettings.Load();
+}
+
 public partial class App : Application
 {
     private MainWindow? _window;
@@ -21,7 +38,7 @@ public partial class App : Application
             .Skip(1)
             .FirstOrDefault(a => !string.IsNullOrWhiteSpace(a) && !a.StartsWith("--", StringComparison.Ordinal));
 
-        AppSettings settings = AppSettings.Load();
+        AppSettings settings = Program.TakeSettings();
         SingleInstanceHost? host = null;
         if (settings.Browse.SingleInstance)
         {
