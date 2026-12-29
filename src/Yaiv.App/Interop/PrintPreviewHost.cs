@@ -14,7 +14,7 @@ using WinRT.Interop;
 
 namespace Yaiv.App.Interop;
 
-// Only Unavailable permits another UI. An unexpected exit must never trigger a retry.
+// The preview process reports status only. No failure should trigger a second print.
 internal enum PrintResult { Finished = 0, Unavailable = 20, Failed = 21 }
 
 /// <summary>
@@ -44,7 +44,6 @@ internal static class PrintPreviewHost
 
     internal static async Task<PrintResult> ShowAsync(Window owner, string title, WriteableBitmap image)
     {
-        var hwnd = WindowNative.GetWindowHandle(owner);
         var id = Guid.NewGuid();
         int bytes = checked(image.PixelWidth * image.PixelHeight * 4);
         // Share only the selected, already rotated BGRA frame. No file path, temporary
@@ -70,21 +69,12 @@ internal static class PrintPreviewHost
         catch (Win32Exception) { return PrintResult.Unavailable; }
         using (process)
         {
-            WindowChrome.SetEnabled(hwnd, false);
-            try
+            return await Task.Run(() =>
             {
-                return await Task.Run(() =>
-                {
-                    if (WaitForSingleObject(process, uint.MaxValue) != 0 ||
-                        !GetExitCodeProcess(process, out int code)) return PrintResult.Failed;
-                    return (PrintResult)code;
-                });
-            }
-            finally
-            {
-                WindowChrome.SetEnabled(hwnd, true);
-                WindowChrome.BringToForeground(hwnd);
-            }
+                if (WaitForSingleObject(process, uint.MaxValue) != 0 ||
+                    !GetExitCodeProcess(process, out int code)) return PrintResult.Failed;
+                return (PrintResult)code;
+            });
         }
     }
 

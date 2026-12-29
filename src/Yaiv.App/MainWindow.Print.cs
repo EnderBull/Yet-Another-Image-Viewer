@@ -15,12 +15,13 @@ namespace Yaiv.App;
 public sealed partial class MainWindow
 {
     private PhotoPrintJob? _printJob;
+    private bool _printPreviewPending;
 
     private async Task PrintCurrentAsync()
     {
         int sequence = _sequence;
         if (AnyDialogOpen || _currentPath is not { } path || !IsShownFile(path, sequence)) return;
-        if (_printJob is not null)
+        if (_printPreviewPending || _printJob is not null)
         {
             ShowHint("请先完成当前打印任务");
             return;
@@ -69,12 +70,31 @@ public sealed partial class MainWindow
 
         var hwnd = WindowNative.GetWindowHandle(this);
         string title = Path.GetFileName(path);
-        _galleryDialogOpen = true;
+        _printPreviewPending = true;
         try
         {
-            var result = PrintPreviewHost.IsHighIntegrity()
-                ? await PrintPreviewHost.ShowAsync(this, title, bitmap)
-                : await ShowWindowsPrintAsync(hwnd, title, bitmap, this);
+            bool separateWindow = PrintPreviewHost.IsHighIntegrity();
+            var preview = separateWindow
+                ? PrintPreviewHost.ShowAsync(this, title, bitmap)
+                : ShowWindowsPrintAsync(hwnd, title, bitmap, this);
+            if (separateWindow && !preview.IsCompleted)
+            {
+                // The child owns a snapshot. A stalled driver must not lock the viewer
+                // indefinitely. Only release our own modal state, never cancel or retry.
+                _galleryDialogOpen = true;
+                try
+                {
+                    WindowChrome.SetEnabled(hwnd, false);
+                    await Task.WhenAny(preview, Task.Delay(TimeSpan.FromSeconds(30)));
+                }
+                finally
+                {
+                    _galleryDialogOpen = false;
+                    WindowChrome.SetEnabled(hwnd, true);
+                    if (preview.IsCompleted && !_closing) WindowChrome.BringToForeground(hwnd);
+                }
+            }
+            var result = await preview;
             if (_closing || result == PrintResult.Finished) return;
             ShowHint(result == PrintResult.Unavailable
                 ? "无法打开打印，请检查 Windows 打印服务和可用打印机"
@@ -86,7 +106,7 @@ public sealed partial class MainWindow
         }
         finally
         {
-            _galleryDialogOpen = false;
+            _printPreviewPending = false;
         }
     }
 
