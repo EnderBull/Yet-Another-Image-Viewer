@@ -200,6 +200,9 @@ public sealed partial class MainWindow : Window
         }
         RootGrid.Loaded += (_, _) =>
         {
+            // Start the slow-file fallback when the window can actually draw.
+            // Startup and presenter setup can take longer than the grace period.
+            _initialReveal?.Start();
             ScheduleUpdateCheck();
             if (IsWelcomeMode)
             {
@@ -284,6 +287,7 @@ public sealed partial class MainWindow : Window
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
+                CancelPictureClick();
                 _barPressed = false;
                 HideFloatingBars();
                 ReleaseHeldKey();  // a key-up may never arrive while another window has focus
@@ -295,6 +299,9 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            _galleryIdle?.Stop();
+            ResetGalleryDisplay();
+            RevealInitialWindow();
             _edgeTimer?.Stop();
             _vectorRequest?.Cancel();
             if (AppConfig.Browse.RememberWindow && _lastWindow is { } last)
@@ -325,7 +332,6 @@ public sealed partial class MainWindow : Window
             _infoImage?.Dispose();
             _infoImage = null;
             _thumbnails?.Dispose();
-            FinishGalleryLayout();
             _galleryThumbs?.Dispose();
             _transfers?.Dispose();  // cancels running copies (their partial files are removed)
             _loader.Dispose();
@@ -341,6 +347,31 @@ public sealed partial class MainWindow : Window
         {
             OpenPath(initialPath);
         }
+    }
+
+    // Activate normally so WinUI can lay out and attach the swap chain. Keep
+    // only the initial fullscreen surface off the desktop until it has content.
+    private DispatcherQueueTimer? _initialReveal;
+    private void HoldInitialWindow()
+    {
+        var hwnd = WindowNative.GetWindowHandle(this);
+        if (!WindowChrome.Cloak(hwnd, true)) return;
+        _initialReveal = CreateTimer(TimeSpan.FromMilliseconds(450), RevealInitialWindow);
+    }
+
+    private void OnFirstComposition(object? sender, object args)
+    {
+        WindowChrome.DwmFlush();
+        RevealInitialWindow();
+    }
+
+    private void RevealInitialWindow()
+    {
+        if (_initialReveal == null) return;
+        CompositionTarget.Rendered -= OnFirstComposition;
+        _initialReveal.Stop();
+        _initialReveal = null;
+        if (!_closing) WindowChrome.Cloak(WindowNative.GetWindowHandle(this), false);
     }
 
     private void SyncSingleInstanceHost()
@@ -1042,6 +1073,9 @@ public sealed partial class MainWindow : Window
                 }
                 // Show the requested image right away; the folder is indexed in parallel.
                 HideGalleryVisuals();
+                bool startFull = !RootGrid.IsLoaded && AppConfig.Browse.WindowDisplay == 2;
+                if (startFull) HoldInitialWindow();
+                if (!RootGrid.IsLoaded) Viewer.EnsureRenderer();
                 EnterViewerMode();
                 _list?.Dispose();
                 _list = null;
@@ -1211,6 +1245,12 @@ public sealed partial class MainWindow : Window
 
     private void EnterViewerMode(int? requestedDisplay = null)
     {
+        _galleryIdle?.Stop();
+        if (_trimmedPreviews)
+        {
+            _cache?.Configure(AppConfig.Cache.ToSnapshot());
+            _trimmedPreviews = false;
+        }
         if (_viewerMode)
         {
             return;
@@ -1227,18 +1267,18 @@ public sealed partial class MainWindow : Window
         TreeGlassButton.Visibility = Visibility.Visible;
         Viewer.Visibility = Visibility.Visible;
         Viewer.WarmUpRenderer();
-        StatusBar.Visibility = Visibility.Visible;
+        StatusBar.Visibility = requestedDisplay is 1 or 2 ? Visibility.Collapsed : Visibility.Visible;
         EditButton.Visibility = _editing ? Visibility.Collapsed : Visibility.Visible;
         PrevGlassButton.Visibility = Visibility.Visible;
         NextGlassButton.Visibility = Visibility.Visible;
         InfoGlassButton.Visibility = Visibility.Visible;
         UpdateBackButton();
         UpdateFloatingBackdropMode();
-        // Start the presenter change before requesting the first frame.
+        // Prepare the target canvas without resizing the gallery first.
         if (requestedDisplay is 1 or 2)
         {
-            SetDisplay(display);
-            RootGrid.UpdateLayout();
+            PrepareGalleryDisplay(display);
+            if (_pendingGalleryDisplay == 0) SetDisplay(display);
             return;
         }
         DispatcherQueue.TryEnqueue(() =>
@@ -2015,6 +2055,13 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void OnImageShown(string path, NativeImage? image, bool playback)
     {
+        // Fit before the first Present, while the gallery is still covering
+        // the viewer. Fitting in FirstFramePresented shows the wrong scale once.
+        if (_pendingGalleryDisplay == 1 && image != null && Viewer.FrameReference is { } box)
+        {
+            double dpi = RootGrid.XamlRoot.RasterizationScale;
+            FitFrameScale(box, Viewer.Width * dpi, Viewer.Height * dpi);
+        }
         if (_displayMode == 1 && image != null) FitBorderless();
         QueuePhotoInfo();
         if (!Viewer.HasImage || Viewer.HasPresentedImage) CompleteGalleryHandoff();
@@ -2955,6 +3002,15 @@ public sealed partial class MainWindow : Window
             {
                 return;
             }
+            if (updated.Browse.AllowSmbDelete && (!AppConfig.Browse.AllowSmbDelete ||
+                updated.Browse.QuickSmbDelete && !AppConfig.Browse.QuickSmbDelete) &&
+                !await ConfirmSmbAsync("允许直接删除网络文件？",
+                    updated.Browse.QuickSmbDelete ? "单图按一次 Delete 即删除，不再确认。此设置适用于所有 SMB 共享。" :
+                    "此设置适用于所有 SMB 共享，每次删除前都会确认。", "确认开启"))
+            {
+                updated.Browse.AllowSmbDelete = AppConfig.Browse.AllowSmbDelete;
+                updated.Browse.QuickSmbDelete = AppConfig.Browse.QuickSmbDelete;
+            }
             bool displayChanged = AppConfig.Browse.WindowDisplay != updated.Browse.WindowDisplay;
             bool scrollChanged = AppConfig.Browse.Wheel != updated.Browse.Wheel || AppConfig.Browse.AutoWidth != updated.Browse.AutoWidth;
             if (AppConfig.Browse.FolderBrowse != updated.Browse.FolderBrowse) CancelFolderStep(resetStart: true);
@@ -2967,6 +3023,7 @@ public sealed partial class MainWindow : Window
             if (!AppConfig.TrySave(out string? error))
             {
                 AppConfig.Browse.SingleInstance = windowMode;
+                AppConfig.Browse.AllowSmbDelete = AppConfig.Browse.QuickSmbDelete = false;
                 ShowHint($"设置保存失败：{error}");
             }
             ScheduleUpdateCheck();
@@ -3945,6 +4002,13 @@ public sealed partial class MainWindow : Window
         {
             return;
         }
+        if (AppConfig.Browse.AllowSmbDelete && Transfers.FileTransferManager.NetworkCandidate(_currentPath))
+        {
+            CancelPendingDeleteDoubleTap();
+            ReleaseHeldKey();
+            _ = DeleteNetworkAsync([_currentPath], fromKey, _currentIndex, _sequence);
+            return;
+        }
         if (fromKey && AppConfig.Browse.QuickRecycle)
         {
             CancelPendingDeleteDoubleTap();
@@ -4117,6 +4181,11 @@ public sealed partial class MainWindow : Window
             RememberFiles(new("删除", [deleted], [], FromViewer: true));
             ShowUndoToast(Path.GetFileName(path));
         }
+        await RemoveShownEntryAsync(path, index, sequence);
+    }
+
+    private async Task RemoveShownEntryAsync(string path, int index, int sequence)
+    {
         if (_list is null)
         {
             return;

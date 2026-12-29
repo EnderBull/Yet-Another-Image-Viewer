@@ -79,6 +79,7 @@ internal static partial class SettingsDialog
             mouse.Add(Choice(pointer, ViewerBindings.MouseNames[i], ViewerBindings.Names,
                 (int)bindings.Mouse[i], (int)defaults.Mouse[i], value => bindings.Mouse[slot] = (ViewAction)value));
         }
+        pointer.Children.Add(WrappedText("单击和双击动作不同时，单击会等待双击判定。只用单击时可将双击设为「无操作」。拖动图片不会触发单击。"));
         pointer.Children.Add(WrappedText("侧键设为「无操作」时，后退返回图库，前进重开原图。"));
 
         void Refresh(Button? capture = null, TextBlock? error = null, string? text = null)

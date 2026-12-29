@@ -25,6 +25,8 @@ public sealed partial class MainWindow
     private int _displayMode;
     private RectInt32? _normalBounds;
     private bool _maximized;
+    private OverlappedPresenter? _priorPresenter;
+    private WindowChrome.Placement? _beforeMaximized;
     private readonly RotateTransform _angle = new();
     private Storyboard? _turnAnimation;
     private Brush? _titleBackground;
@@ -333,12 +335,28 @@ public sealed partial class MainWindow
 
     private void SetDisplay(int mode)
     {
+        ResetGalleryDisplay();
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
+        var hwnd = WindowNative.GetWindowHandle(this);
+        bool protect = (mode != 0 && _displayMode == 0 &&
+            AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized })
+            || (mode == 0 && _displayMode != 0 && _maximized);
+        var area = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest);
+        if (area != null) WindowChrome.GuardSize(hwnd, area.OuterBounds.Width, area.WorkArea.Height, protect);
+        try { ChangeDisplay(mode); }
+        finally { if (area != null) WindowChrome.EndGuard(hwnd); }
+    }
+
+    private void ChangeDisplay(int mode)
+    {
         _beforeFullscreen = null;
         _barHideTimer?.Stop();
         _barPressed = false;
         _pointerInFilmstripZone = false;
         HideFilmstrip();
+        var hwnd = WindowNative.GetWindowHandle(this);
+        bool leavingFull = _displayMode == 2;
+        WindowChrome.SuppressTransitions(hwnd, true);
         if (_displayMode != 0)
         {
             if (_displayMode == 1)
@@ -347,36 +365,56 @@ public sealed partial class MainWindow
                 UnclipZoom();
                 Viewer.FrameReference = null;
                 SetMaximizedFrame(null);
-                WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), false);
+                // Restore the custom title area before re-enabling the frame.
+                ExtendsContentIntoTitleBar = true;
+                if (AppWindow.Presenter is OverlappedPresenter old) old.SetBorderAndTitleBar(true, true);
+                WindowChrome.SetBorderless(hwnd, false);
             }
-            if (_displayMode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+            if (leavingFull)
+            {
+                if (_priorPresenter is { } saved) AppWindow.SetPresenter(saved);
+                else AppWindow.SetPresenter(AppWindowPresenterKind.Default);
+                _priorPresenter = null;
+            }
             _displayMode = 0;
-            if (AppWindow.Presenter is OverlappedPresenter old) old.SetBorderAndTitleBar(true, true);
-            ExtendsContentIntoTitleBar = true;
+            if (leavingFull) ExtendsContentIntoTitleBar = true;
             SetTitleBar(TitleDragArea);
             UpdateMinimumWindowSize();
-            if (_normalBounds is { } rect) AppWindow.MoveAndResize(rect);
-            if (_maximized && AppWindow.Presenter is OverlappedPresenter restored) restored.Maximize();
+            if (!_maximized && _normalBounds is { } rect &&
+                (AppWindow.Position.X != rect.X || AppWindow.Position.Y != rect.Y ||
+                 AppWindow.Size.Width != rect.Width || AppWindow.Size.Height != rect.Height))
+                AppWindow.MoveAndResize(rect);
+            if (_maximized && AppWindow.Presenter is OverlappedPresenter restored &&
+                restored.State != OverlappedPresenterState.Maximized) restored.Maximize();
+            if (_beforeMaximized is { } placement)
+                WindowChrome.RestoreMaximizedPlacement(hwnd, placement);
+            _beforeMaximized = null;
         }
         if (mode != 0 && AppWindow.Presenter is OverlappedPresenter presenter)
         {
             _maximized = presenter.State == OverlappedPresenterState.Maximized;
+            if (_maximized) _beforeMaximized = WindowChrome.ReadPlacement(hwnd);
             // Restore() raises Changed synchronously. Keep this internal resize out of
             // the persisted placement when the user closes the alternate view directly.
             var prior = _lastWindow;
-            if (_maximized) presenter.Restore();
             var pos = AppWindow.Position;
             _normalBounds = new RectInt32(pos.X, pos.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+            if (mode == 2) _priorPresenter = presenter;
+            if (_maximized && DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest) is { } display)
+                WindowChrome.AlignMaximizedClient(hwnd, mode == 2 ? display.OuterBounds : display.WorkArea);
+            if (mode == 1 && _maximized) presenter.Restore();
             SetTitleBar(null);
-            if (mode == 1) ExtendsContentIntoTitleBar = false;
             _displayMode = mode;
             if (prior != null) _lastWindow = prior with { Maximized = _maximized };
             if (mode == 2) AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
             else
             {
                 UpdateMinimumWindowSize();
+                // Remove the native caption before releasing the XAML title
+                // area, otherwise the client briefly drops by a caption height.
                 presenter.SetBorderAndTitleBar(false, false);
-                WindowChrome.SetBorderless(WindowNative.GetWindowHandle(this), true);
+                WindowChrome.SetBorderless(hwnd, true);
+                ExtendsContentIntoTitleBar = false;
                 Viewer.FrameReference = new SizeInt32(_normalBounds.Value.Width, _normalBounds.Value.Height);
                 FitBorderless();
             }
@@ -400,6 +438,11 @@ public sealed partial class MainWindow
         UpdateOverlayBounds();
         UpdateTitleBarInsets();
         Viewer.Focus(FocusState.Programmatic);
+        if (mode == 0)
+            DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_closing && _displayMode == 0) WindowChrome.SuppressTransitions(hwnd, false);
+            });
     }
 
     private sealed record FrameRestore(RectInt32 Bounds, double Scale, bool Fit);
@@ -476,12 +519,18 @@ public sealed partial class MainWindow
             SizeFrame(work, work);
             return;
         }
-        if (!Viewer.FittingWidth && !Viewer.ViewLocked && Viewer.Mode == Interop.ZoomMode.Fit)
-        {
-            double scale = Math.Min(Math.Min(rect.Width, work.Width) / width, Math.Min(rect.Height, work.Height) / height);
-            Viewer.SetFrameScale(Viewer.EnlargeSmall ? scale : Math.Min(1, scale), fit: true);
-        }
+        FitFrameScale(new(rect.Width, rect.Height), work.Width, work.Height);
         SizeFrame(work);
+    }
+
+    private void FitFrameScale(SizeInt32 box, double availableWidth, double availableHeight)
+    {
+        if (Viewer.FittingWidth || Viewer.ViewLocked || Viewer.Mode != Interop.ZoomMode.Fit) return;
+        var (width, height) = FrameSource;
+        if (width <= 0 || height <= 0) return;
+        double fit = Math.Min(Math.Min(box.Width, availableWidth) / width,
+            Math.Min(box.Height, availableHeight) / height);
+        Viewer.SetFrameScale(Viewer.EnlargeSmall ? fit : Math.Min(1, fit), fit: true);
     }
 
     private void FollowFrameZoom()
@@ -611,8 +660,11 @@ public sealed partial class MainWindow
         int dx = point.X - drag.Start.X, dy = point.Y - drag.Start.Y;
         var r = drag.Bounds;
         if (drag.Horizontal == 0 && drag.Vertical == 0)
+        {
+            if (_picturePress != null) return;
             AppWindow.Move(new PointInt32(r.X + dx - (_frameRegion?.Visible.X ?? 0),
                 r.Y + dy - (_frameRegion?.Visible.Y ?? 0)));
+        }
         else
         {
             int w = Math.Max(drag.Minimum.Width, r.Width + dx * drag.Horizontal);
@@ -673,8 +725,10 @@ public sealed partial class MainWindow
         Viewer.RenderTransformOrigin = new Windows.Foundation.Point(.5,.5);
         Viewer.RenderTransform = _angle;
         ContentHost.SizeChanged += (_,_) => { if (!_editing && Viewer.Turns % 2 != 0) SizeTurn(); };
+        Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(StartPictureClick), true);
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {
+            CheckPictureDrag(e);
             if (_frameDrag != null) { ContinueFrameDrag(e); return; }
             if (_displayMode != 0) UpdateOverlayPointer(e);
         }), true);
@@ -683,6 +737,7 @@ public sealed partial class MainWindow
         RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) =>
         {
             _barPressed = false;
+            FinishPictureClick(e);
             if (_frameDrag?.PointerId == e.Pointer.PointerId) EndFrameDrag();
             if (_displayMode != 0 && !AnyDialogOpen && !HasViewerPopup)
             {

@@ -501,6 +501,13 @@ public sealed partial class ImageViewer : UserControl
     }
     internal void ReleasePan() { _panning = false; Host.ReleasePointerCaptures(); }
     internal bool Pannable => _hasImage && NativeMethods.ViewportCanPan(in _viewport) != 0;
+    internal bool ContainsImagePoint(Point p)
+    {
+        double x = p.X * RasterScale - _viewport.OffsetX;
+        double y = p.Y * RasterScale - _viewport.OffsetY;
+        return _hasImage && x >= 0 && y >= 0 && x < _viewport.ImageWidth * _viewport.Scale &&
+            y < _viewport.ImageHeight * _viewport.Scale;
+    }
     internal void FitWidth(bool animate = true, bool top = true)
     {
         if (!_hasImage || _astroGrid) return;
@@ -1283,7 +1290,7 @@ public sealed partial class ImageViewer : UserControl
         }
     }
 
-    private void EnsureRenderer()
+    internal void EnsureRenderer()
     {
         if (_renderer is not null || _rendererStarting || _useFallback || _unloaded)
         {
@@ -1899,7 +1906,8 @@ public sealed partial class ImageViewer : UserControl
     {
         if (!_hasImage) return;
         if (e.PointerDeviceType != PointerDeviceType.Mouse) ToggleZoom(e.GetPosition(Host));
-        else if (_leftMouse) RunMouse(0, e.GetPosition(Host));
+        else if (_leftMouse && Bindings.Mouse[ViewerBindings.SingleClick] == ViewAction.None)
+            RunMouse(0, e.GetPosition(Host));
         e.Handled = true;
     }
 

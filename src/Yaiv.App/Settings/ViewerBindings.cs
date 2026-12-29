@@ -31,7 +31,8 @@ internal sealed class ViewerBindings
         ("动图播放", [ViewAction.PlayPause, ViewAction.PreviousFrame, ViewAction.NextFrame])
     ];
     internal static readonly string[] EscapeNames = ["返回缩略图库（默认）", "直接关闭当前窗口", "无操作"];
-    internal static readonly string[] MouseNames = ["左键双击图片", "中键", "后退侧键", "前进侧键"];
+    internal const int SingleClick = 4;
+    internal static readonly string[] MouseNames = ["左键双击图片", "中键", "后退侧键", "前进侧键", "左键单击图片"];
     private const int Ctrl = 256, Shift = 512;
     public int[] Keys { get; set; } = [0, 0, (int)VirtualKey.Left, (int)VirtualKey.Right, 'I', 0, 0, 'W',
         'R', Shift + 'R', (int)VirtualKey.F10, (int)VirtualKey.F11, 'E', Ctrl + 'W',
@@ -47,7 +48,7 @@ internal sealed class ViewerBindings
         return result;
     }
     public EscapeAction Escape { get; set; }
-    public ViewAction[] Mouse { get; set; } = [ViewAction.ToggleZoom, ViewAction.None, ViewAction.Previous, ViewAction.Next];
+    public ViewAction[] Mouse { get; set; } = [ViewAction.ToggleZoom, ViewAction.None, ViewAction.Previous, ViewAction.Next, ViewAction.None];
 
     internal ViewerBindings Clone() => new() { Keys = [.. Keys], AlternateKeys = [.. AlternateKeys], Mouse = [.. Mouse], Escape = Escape };
     internal static int Chord(VirtualKey key, bool ctrl, bool shift) =>
@@ -156,6 +157,7 @@ internal sealed class ViewerBindings
         foreach (var (target, index, key) in missing)
             if (key != 0 && used.Add(key)) target[index] = key;
         if (!Enum.IsDefined(Escape)) Escape = EscapeAction.Back;
+        if (Mouse?.Length == SingleClick) Mouse = [.. Mouse, ViewAction.None];
         if (Mouse == null || Mouse.Length != MouseNames.Length || Mouse.Any(m => !Enum.IsDefined(m)))
             Mouse = defaults.Mouse;
     }

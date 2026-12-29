@@ -84,6 +84,25 @@ internal static partial class WindowChrome
     [LibraryImport("dwmapi.dll")]
     private static partial int DwmSetWindowAttribute(nint hwnd, int attribute, ref int value, int size);
 
+    [LibraryImport("dwmapi.dll")]
+    internal static partial int DwmFlush();
+
+    // Per-window DWM policy only. Fullscreen changes must not animate the
+    // intermediate overlapped window on the way back to the grid.
+    internal static void SuppressTransitions(nint hwnd, bool suppress)
+    {
+        const int DWMWA_TRANSITIONS_FORCEDISABLED = 3;
+        int flag = suppress ? 1 : 0;
+        DwmSetWindowAttribute(hwnd, DWMWA_TRANSITIONS_FORCEDISABLED, ref flag, sizeof(int));
+    }
+
+    internal static bool Cloak(nint hwnd, bool hide)
+    {
+        const int DWMWA_CLOAK = 13;
+        int flag = hide ? 1 : 0;
+        return DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, ref flag, sizeof(int)) >= 0;
+    }
+
     private const int DWMWA_WINDOW_CORNER_PREFERENCE = 33;
     private const int DWMWA_BORDER_COLOR = 34;
     private const int DWMWA_COLOR_NONE = -2, DWMWA_COLOR_DEFAULT = -1;
@@ -106,6 +125,83 @@ internal static partial class WindowChrome
 
     private static unsafe nint FrameCallback =>
         (nint)(delegate* unmanaged<nint, uint, nuint, nint, nuint, nuint, nint>)&BorderlessProc;
+
+    // Switching presenters makes WinAppSDK restore the overlapped window
+    // internally, even if our code never calls Restore. Ignore only that
+    // transient shrink during the synchronous maximized/fullscreen exchange.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPos
+    {
+        public nint Window, After;
+        public int X, Y, Width, Height;
+        public uint Flags;
+    }
+
+    private static unsafe nint GuardCallback =>
+        (nint)(delegate* unmanaged<nint, uint, nuint, nint, nuint, nuint, nint>)&GuardMaximized;
+
+    [UnmanagedCallersOnly]
+    private static unsafe nint GuardMaximized(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    {
+        const uint WM_WINDOWPOSCHANGING = 0x0046;
+        // The old monitor-sized rectangle briefly acquires a resize border
+        // before maximization. Keep its client area unchanged for that step.
+        if (message == WM_NCCALCSIZE && lParam != 0)
+        {
+            int* rect = (int*)lParam;
+            if (rect[2] - rect[0] == (int)(data >> 32) && rect[3] - rect[1] >= (int)(data & 0xffffffff))
+                return 0;
+        }
+        nint result = DefSubclassProc(hwnd, message, wParam, lParam);
+        if (message == WM_WINDOWPOSCHANGING && lParam != 0 && id == 2)
+        {
+            WindowPos* pos = (WindowPos*)lParam;
+            if ((pos->Flags & SWP_NOSIZE) == 0 &&
+                (pos->Width < (int)(data >> 32) || pos->Height < (int)(data & 0xffffffff)))
+                pos->Flags |= SWP_NOMOVE | SWP_NOSIZE;
+        }
+        return result;
+    }
+
+    internal static void GuardSize(nint hwnd, int width, int height, bool maximized) =>
+        SetWindowSubclass(hwnd, GuardCallback, maximized ? 2u : 3u, ((nuint)width << 32) | (uint)height);
+
+    // The maximized HWND includes an invisible resize border above the
+    // monitor. Move that border off the client before the presenter removes
+    // the maximized style, or the old client jumps up by one frame thickness.
+    internal static void AlignMaximizedClient(nint hwnd, Windows.Graphics.RectInt32 rect) =>
+        SetWindowPos(hwnd, 0, rect.X, rect.Y, rect.Width, rect.Height,
+            SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+    internal static void EndGuard(nint hwnd)
+    {
+        RemoveWindowSubclass(hwnd, GuardCallback, 2);
+        RemoveWindowSubclass(hwnd, GuardCallback, 3);
+    }
+
+    // WINDOWPLACEMENT uses work-area coordinates. Round-trip them without
+    // converting to screen coordinates (taskbars may be on the left or top).
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct Placement
+    {
+        internal int Length, Flags, Show, MinX, MinY, MaxX, MaxY, Left, Top, Right, Bottom;
+    }
+
+    [LibraryImport("user32.dll")]
+    private static partial int GetWindowPlacement(nint hwnd, ref Placement placement);
+    [LibraryImport("user32.dll")]
+    private static partial int SetWindowPlacement(nint hwnd, ref Placement placement);
+
+    internal static Placement? ReadPlacement(nint hwnd)
+    {
+        Placement placement = new() { Length = Marshal.SizeOf<Placement>() };
+        return GetWindowPlacement(hwnd, ref placement) != 0 ? placement : null;
+    }
+
+    internal static void RestoreMaximizedPlacement(nint hwnd, Placement saved)
+    {
+        saved.Show = 3; // SW_SHOWMAXIMIZED
+        SetWindowPlacement(hwnd, ref saved);
+    }
 
     [UnmanagedCallersOnly]
     private static nint BorderlessProc(nint hwnd, uint message, nuint wParam, nint lParam, nuint id, nuint data)

@@ -77,6 +77,11 @@ internal static partial class SettingsDialog
         folderNote.Opacity = 0.75;
         var enlarge = new CheckBox { Content = "适应窗口时允许放大小图", IsChecked = browse.EnlargeSmall };
         var recycle = new CheckBox { Content = "单图查看时，按一次 Delete 直接移至回收站（Ctrl+Z 撤回）", IsChecked = browse.QuickRecycle };
+        var smb = new CheckBox { Content = "允许直接删除 NAS / SMB 网络共享中的文件", IsChecked = browse.AllowSmbDelete };
+        var quickSmb = new CheckBox { Content = "单图按一次 Delete 直接删除网络文件，不再确认",
+            IsEnabled = browse.AllowSmbDelete, IsChecked = browse.QuickSmbDelete };
+        smb.Checked += (_, _) => quickSmb.IsEnabled = true;
+        smb.Unchecked += (_, _) => { quickSmb.IsEnabled = false; quickSmb.IsChecked = false; };
         var display = new RadioButtons { Header = "默认看图模式" };
         foreach (var mode in new[] { "普通窗口", "无边框窗口", "全屏" }) AddRadioOption(display, mode);
         display.SelectedIndex = Math.Clamp(browse.WindowDisplay, 0, 2);
@@ -156,6 +161,8 @@ internal static partial class SettingsDialog
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
             ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, recycle, rawToggle, folders, folderNote),
+                CreateCard("网络文件删除", smb, quickSmb,
+                    WrappedText("不经过 Windows 回收站，无法用 Ctrl+Z 撤回，文件可能永久丢失。图库和右键删除始终确认。")),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
             ("快捷键与鼠标", "\uE765", CreateBindingsPage(browse.Bindings, wheelRadios, autoWidth)),
             ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
@@ -191,6 +198,8 @@ internal static partial class SettingsDialog
         browse.FolderBrowse = (FolderBrowseMode)Math.Max(0, folders.SelectedIndex);
         browse.EnlargeSmall = enlarge.IsChecked == true;
         browse.QuickRecycle = recycle.IsChecked == true;
+        browse.AllowSmbDelete = smb.IsChecked == true;
+        browse.QuickSmbDelete = quickSmb.IsChecked == true;
         browse.AutoWidth = autoWidth.IsChecked == true;
         browse.WindowDisplay = Math.Max(0, display.SelectedIndex);
         browse.FullScreenEdge = edge.IsChecked == true;

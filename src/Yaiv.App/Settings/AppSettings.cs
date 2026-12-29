@@ -305,6 +305,8 @@ internal sealed class BrowseSettings
     public bool EnlargeSmall { get; set; }
     public FolderBrowseMode FolderBrowse { get; set; }
     public bool QuickRecycle { get; set; }
+    public bool AllowSmbDelete { get; set; }
+    public bool QuickSmbDelete { get; set; }
     public ViewerBindings Bindings { get; set; } = new();
 
     public const double DefaultDockScale = 1.6;
@@ -378,6 +380,7 @@ internal sealed class BrowseSettings
     public void Normalize()
     {
         (Bindings ??= new()).Normalize();
+        if (!AllowSmbDelete) QuickSmbDelete = false;
         FullScreenFields &= PhotoFields.All;
         if (FullScreenFields == 0) FullScreenFields = PhotoFields.All;
         if (!Enum.IsDefined(Theme))

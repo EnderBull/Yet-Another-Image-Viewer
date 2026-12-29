@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Windows 11 / pwsh. Sends messages only to a separate viewer with a private profile.
 using namespace System.Windows.Automation
-param([Parameter(Mandatory)][string]$ViewerExe)
+param([Parameter(Mandatory)][string]$ViewerExe,
+      [ValidateRange(-1,2)][int]$GalleryMode = -1)
 $ErrorActionPreference = 'Stop'
 $exe = Get-Item -LiteralPath $ViewerExe
 $trialDir = (New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot "../.cache/phase28/test-$([guid]::NewGuid())")).FullName
@@ -11,7 +12,7 @@ $settings = "$profileDir/settings.json"
 @{ Browse = @{
     CheckForUpdates = $false
     SingleInstance = $false
-    WindowDisplay = 2
+    WindowDisplay = $(if ($GalleryMode -lt 0) { 2 } else { $GalleryMode })
     FullScreenInfo = $true
     FullScreenEdge = $true
     Bindings = @{ Keys = @(0,0,37,39,73,96,0,87,82,594,121,122,69,343,8,36,35,84,0,0,335,339,336,323,835,32,188,190,444,72) }
@@ -33,6 +34,19 @@ public static class ViewTrial {
     [DllImport("user32.dll")] static extern int MapVirtualKey(int key, int mode);
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
     [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
+    [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Rect rect);
+    // Sample the transition itself. A final bounds assertion alone misses
+    // the restore-to-small-window hop when leaving a maximized gallery.
+    public static void WatchMaximized(IntPtr h, int pid, int ms, double minWidth) {
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        while (clock.ElapsedMilliseconds < ms) {
+            GetWindowThreadProcessId(h,out int owner);
+            if (owner != pid || !GetWindowRect(h,out Rect r)) throw new Exception("lost test window");
+            if (r.right-r.left < minWidth) throw new Exception("transient shrink: "+(r.right-r.left));
+            System.Threading.Thread.Sleep(2);
+        }
+    }
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     static extern IntPtr FindWindowEx(IntPtr h, IntPtr c, string name, string title);
     [StructLayout(LayoutKind.Sequential)]
@@ -106,6 +120,38 @@ try {
     $root = [AutomationElement]::FromHandle($trial.MainWindowHandle)
     $fullBounds = $root.Current.BoundingRectangle
     Assert-Title 'b.ppm'
+    if ($GalleryMode -ge 0) {
+        Send-TrialKey 27 600
+        Assert-Title (Split-Path $trialDir -Leaf)
+        $h = $trial.MainWindowHandle
+        foreach ($box in @(@(63,92,920,600),@(10,10,1280,1320),@(77,76,2048,860),@(0,0,0,0))) {
+            $max = $box[2] -eq 0
+            if ($max) { $null = [ViewTrial]::ShowWindow($h,3) }
+            elseif (![ViewTrial]::SetWindowPos($h,[IntPtr]::Zero,$box[0],$box[1],$box[2],$box[3],20)) {
+                throw 'could not resize the gallery'
+            }
+            Start-Sleep -Milliseconds 480
+            $galleryBounds = $root.Current.BoundingRectangle
+            if ([ViewTrial]::IsZoomed($h) -ne $max) { throw 'wrong initial gallery state' }
+            foreach ($key in 13,27) {
+                [ViewTrial]::Key($h,$trial.Id,$key)
+                if ($max -and $GalleryMode -eq 2) {
+                    [ViewTrial]::WatchMaximized($h,$trial.Id,650,$fullBounds.Width-2)
+                } else { Start-Sleep -Milliseconds 650 }
+                if ($key -eq 13) {
+                    Assert-Title 'b.ppm'
+                    $bounds = $root.Current.BoundingRectangle
+                    if ($GalleryMode -eq 2 -and !$bounds.Equals($fullBounds)) { throw 'wrong fullscreen bounds' }
+                    if ($GalleryMode -eq 1 -and [ViewTrial]::VisibleRegion($h) -eq 'unclipped') { throw 'missing frame clip' }
+                    if ($GalleryMode -eq 0 -and !$bounds.Equals($galleryBounds)) { throw 'ordinary window moved' }
+                }
+            }
+            Assert-GalleryRestored
+            if ([ViewTrial]::IsZoomed($h) -ne $max) { throw 'gallery changed state' }
+            "PASS mode=$GalleryMode gallery=$galleryBounds maximized=$max"
+        }
+        return
+    }
     if ((Read-Resolution) -ne '180 × 120') { throw 'resolution missing' }
     Send-TrialKey 72
     if (Read-Resolution) { throw 'overlay did not hide' }

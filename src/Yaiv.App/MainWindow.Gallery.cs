@@ -60,11 +60,75 @@ public sealed partial class MainWindow
     private bool _cacheListBound;
     private bool _galleryDialogOpen;
     private GalleryTransitionOverlay? _galleryCover;
+    private int _pendingGalleryDisplay;
+
+    // Give the swap chain its final pixel dimensions while the native window
+    // and the gallery still occupy their original rectangle. Only the viewer
+    // is sized explicitly, never the gallery or its scroll viewport.
+    private void PrepareGalleryDisplay(int mode)
+    {
+        if (Microsoft.UI.Windowing.DisplayArea.GetFromWindowId(AppWindow.Id,
+            Microsoft.UI.Windowing.DisplayAreaFallback.Nearest) is not { } area) return;
+        var target = mode == 2 ? area.OuterBounds : area.WorkArea;
+        double scale = RootGrid.XamlRoot.RasterizationScale;
+        _pendingGalleryDisplay = mode;
+        if (mode == 1) Viewer.FrameReference = AppWindow.Size;
+        Viewer.Width = target.Width / scale;
+        Viewer.Height = target.Height / scale;
+        RootGrid.UpdateLayout();
+    }
+
+    private void ResetGalleryDisplay()
+    {
+        if (_pendingGalleryDisplay == 0) return;
+        CompositionTarget.Rendered -= PresentPreparedViewer;
+        Viewer.FrameReference = null;
+        _pendingGalleryDisplay = 0;
+        Viewer.Width = Viewer.Height = double.NaN;
+    }
+
+    private void PresentPreparedViewer(object? sender, object args)
+    {
+        // Rendered means WinUI has submitted the scene. Wait for the desktop
+        // compositor to consume it before changing the native window origin.
+        // This fence is only for a grid -> alternate window handoff.
+        CompositionTarget.Rendered -= PresentPreparedViewer;
+        WindowChrome.DwmFlush();
+        int target = _pendingGalleryDisplay;
+        if (_closing || !_viewerMode || target == 0)
+        {
+            ResetGalleryDisplay();
+            return;
+        }
+        // Resizing a presenter can synchronously arrange XAML at the old
+        // client size. Keep the prepared surface fixed through that call.
+        _pendingGalleryDisplay = 0;
+        try { SetDisplay(target); }
+        finally
+        {
+            Viewer.Width = Viewer.Height = double.NaN;
+            if (_displayMode != 1) Viewer.FrameReference = null;
+        }
+        RootGrid.UpdateLayout();
+        Viewer.Focus(FocusState.Programmatic);
+    }
 
     private void CompleteGalleryHandoff()
     {
-        if (_galleryCover?.Reveal() == true)
-            ReleaseGalleryImages(_currentPath);
+        if (_initialReveal != null)
+        {
+            CompositionTarget.Rendered -= OnFirstComposition;
+            CompositionTarget.Rendered += OnFirstComposition;
+        }
+        if (_galleryCover?.Reveal() != true) return;
+        if (_pendingGalleryDisplay != 0)
+        {
+            // Commit removal of the gallery before changing the HWND. Otherwise
+            // the compositor can move the old grid to the new window origin.
+            AppTitleBar.Visibility = StatusBar.Visibility = Visibility.Collapsed;
+            CompositionTarget.Rendered += PresentPreparedViewer;
+        }
+        ReleaseGalleryImages(_currentPath);
     }
 
     private double _treeWidthAtDragStart;
@@ -384,6 +448,7 @@ public sealed partial class MainWindow
     /// <summary>Leaves the viewer (if shown) and makes the grid + docked tree visible.</summary>
     private void ShowGalleryVisuals()
     {
+        ResetGalleryDisplay();
         _galleryCover?.Cancel();
         bool wasWelcome = IsWelcomeMode;
         bool previousTreeCollapsed = DockedTreeCollapsed;
@@ -444,14 +509,9 @@ public sealed partial class MainWindow
         AdvanceViewSequence();
         _shownIndex = -1;
         Viewer.Visibility = Visibility.Collapsed;
-        // Restoring a smaller native window immediately can crop the last
-        // photo into it. Submit the grid first, with no intermediate photo.
-        if (_displayMode == 2)
-        {
-            _restoreAfterGrid = true;
-            CompositionTarget.Rendered += OnGalleryRendered;
-        }
-        else ExitViewing();
+        // Never arrange or submit a grid at the size of the outgoing canvas.
+        ExitViewing();
+        AppTitleBar.Visibility = Visibility.Visible;
         _viewerMode = false;
         ToolTipService.SetToolTip(CacheSettingsButton, "设置 (Ctrl+,)");
         ResetDds(null);
@@ -462,30 +522,35 @@ public sealed partial class MainWindow
         NextGlassButton.Visibility = Visibility.Collapsed;
         InfoGlassButton.Visibility = Visibility.Collapsed;
         _cache?.ReleaseBurst();
+        if (_cache != null)
+        {
+            _galleryIdle ??= CreateTimer(TimeSpan.FromSeconds(10), TrimGalleryPreviews);
+            _galleryIdle.Start();
+        }
         UpdateFloatingBackdropMode();
     }
 
-    private bool _restoreAfterGrid;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _galleryIdle;
+    private bool _trimmedPreviews;
 
-    private void OnGalleryRendered(object? sender, object args) => FinishGalleryLayout();
-
-    private void FinishGalleryLayout()
+    // Keep the current and nearby previews warm for short round trips.
+    // Only trim distant full-size previews while the grid owns the window.
+    private void TrimGalleryPreviews()
     {
-        if (!_restoreAfterGrid) return;
-        _restoreAfterGrid = false;
-        CompositionTarget.Rendered -= OnGalleryRendered;
-        if (_closing) return;
-        ExitViewing();
-        StatusBar.Visibility = Visibility.Collapsed;
-        RootGrid.UpdateLayout();
-        if (_galleryMode && _gallery != null && _galleryReturn is { } last)
-            _gallery.ScrollIntoView(_gallery.IndexOfPath(last.Path), center: false);
+        if (!_galleryMode || _viewerMode || _closing || _cache == null) return;
+        const ulong idleLimit = 256UL << 20;
+        var policy = AppConfig.Cache.ToSnapshot();
+        if (policy.NormalBudgetBytes <= idleLimit || _cache.GetStats().UsedBytes <= idleLimit) return;
+        _cache.Configure(policy with { NormalBudgetBytes = idleLimit });
+        _cache.ReleaseBurst();
+        _trimmedPreviews = true;
     }
+
 
     /// <summary>Hides the grid (a single picture was opened, or back to the welcome canvas).</summary>
     private void HideGalleryVisuals()
     {
-        FinishGalleryLayout();
+        ResetGalleryDisplay();
         _galleryCover?.Cancel();
         _galleryReturn = null;
         _galleryMode = false;
@@ -609,7 +674,6 @@ public sealed partial class MainWindow
 
     private void OpenFromGallery(GalleryEntry entry, string? resumePath = null)
     {
-        FinishGalleryLayout();
         if (_list is null || _gallery is null || _editing || AnyDialogOpen)
         {
             return;
@@ -631,13 +695,13 @@ public sealed partial class MainWindow
             _cacheListBound = true;
         }
         RefreshFilmstripSource();
+        (_galleryCover ??= new GalleryTransitionOverlay(GalleryHost, Viewer)).Hold();
         EnterViewerMode(display);
         RememberBrowseFolder(Path.GetDirectoryName(path));
         UpdateBackButton();
         _shownIndex = -1;
         // EnterViewerMode lays out the final viewport before the first decode.
         // Keep the existing grid visible until a photo or error is ready.
-        (_galleryCover ??= new GalleryTransitionOverlay(GalleryHost, Viewer)).Hold();
         ShowIndex(listIndex);
     }
 
@@ -652,7 +716,7 @@ public sealed partial class MainWindow
             return;
         }
         string? current = _currentPath;
-        _galleryReturn = current is null ? null : new(current, _displayMode);
+        _galleryReturn = current is null ? null : new(current, _pendingGalleryDisplay != 0 ? _pendingGalleryDisplay : _displayMode);
         bool galleryExisted = _gallery is not null;
         ThumbnailGalleryView gallery = EnsureGallery();
         if (_galleryThumbs is not null && BrowseDirectory is string dir)
@@ -1551,6 +1615,11 @@ public sealed partial class MainWindow
         }
         string[] files = selected.SelectMany(e => e.Files).ToArray();
         int pairs = selected.Count(e => e.IsPair);
+        if (AppConfig.Browse.AllowSmbDelete && files.Any(FileTransferManager.NetworkCandidate))
+        {
+            await DeleteNetworkAsync(files, false, -1, _sequence);
+            return;
+        }
 
         var panel = new StackPanel { Spacing = 8, MinWidth = 360 };
         panel.Children.Add(new TextBlock
