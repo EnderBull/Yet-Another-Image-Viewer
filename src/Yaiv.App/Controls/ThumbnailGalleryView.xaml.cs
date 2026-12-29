@@ -31,7 +31,7 @@ internal enum GalleryAction
 internal sealed record GalleryContextMenuArgs(UIElement Target, Point Position, int EntryIndex);
 
 /// <summary>
-/// Phase 6: photos dragged out of the grid. Drop targets inside the app (the folder tree)
+/// Photos dragged out of the grid or the single-image viewer. Drop targets inside the app (the folder tree)
 /// recognise the drag by <see cref="FormatId"/> and read the paths from here; the same drag
 /// also offers real StorageItems, so dropping onto Explorer works too.
 /// </summary>
@@ -48,8 +48,12 @@ internal static class GalleryDragContext
     /// <summary>Card groups (pair files together) for transfers that keep pairs together.</summary>
     public static IReadOnlyList<IReadOnlyList<string>> Groups { get; private set; } = Array.Empty<IReadOnlyList<string>>();
 
-    public static void Begin(IReadOnlyList<IReadOnlyList<string>> groups)
+    // A single displayed file is copy-only and carries the same version check as "Copy to".
+    public static Func<string, bool>? DisplayedFileCheck { get; private set; }
+
+    public static void Begin(IReadOnlyList<IReadOnlyList<string>> groups, Func<string, bool>? displayedFileCheck = null)
     {
+        DisplayedFileCheck = displayedFileCheck;
         Groups = groups;
         _paths = groups.SelectMany(g => g).ToArray();
         IsActive = true;
@@ -58,6 +62,7 @@ internal static class GalleryDragContext
     public static void End()
     {
         IsActive = false;
+        DisplayedFileCheck = null;
     }
 
     public static bool Matches(DataPackageView view) => IsActive && view.Contains(FormatId);

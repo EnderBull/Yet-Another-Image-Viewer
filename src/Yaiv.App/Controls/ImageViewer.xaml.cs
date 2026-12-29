@@ -505,6 +505,7 @@ public sealed partial class ImageViewer : UserControl
         target.Mode = Interop.ZoomMode.Fit;
     }
     internal void ReleasePan() { _panning = false; Host.ReleasePointerCaptures(); }
+    internal UIElement PictureSurface => Host;
     internal bool Pannable => _hasImage && NativeMethods.ViewportCanPan(in _viewport) != 0;
     internal bool ContainsImagePoint(Point p)
     {

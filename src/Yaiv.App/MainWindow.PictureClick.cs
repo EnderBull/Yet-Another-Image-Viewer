@@ -20,7 +20,7 @@ public sealed partial class MainWindow
 
     private bool ClickAllowed => _viewerMode && !_editing && !_editorStarting && !_closing &&
         !AnyDialogOpen && !HasViewerPopup && Viewer.HasPresentedImage &&
-        Viewer.Bindings.Mouse[ViewerBindings.SingleClick] != ViewAction.None;
+        (Viewer.Bindings.Mouse[ViewerBindings.SingleClick] != ViewAction.None || Viewer.Bindings.DragPictureOut);
 
     private void StartPictureClick(object sender, PointerRoutedEventArgs e)
     {
@@ -33,6 +33,11 @@ public sealed partial class MainWindow
         var root = e.GetCurrentPoint(RootGrid).Position;
         if (_displayMode == 1 && (root.X < 6 || root.Y < 6 ||
             root.X >= RootGrid.ActualWidth - 6 || root.Y >= RootGrid.ActualHeight - 6)) return;
+        if (Viewer.Bindings.DragPictureOut)
+        {
+            ArmPictureDrag(e, pt.Position);
+            return;
+        }
         if (Viewer.Bindings.HoldZoom)
         {
             CancelPictureClick();
@@ -58,6 +63,7 @@ public sealed partial class MainWindow
 
     private void CancelPictureClick()
     {
+        CancelPictureDrag();
         _picturePress = _firstClick = null;
         _clickTimer?.Stop();
     }

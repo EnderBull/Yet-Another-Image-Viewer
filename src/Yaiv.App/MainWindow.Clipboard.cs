@@ -29,10 +29,6 @@ public sealed partial class MainWindow
             // Capture the displayed sub-image now. Decode static images independently
             // of the current preview, zoom, window resolution or docked panels.
             uint clipboard = GetClipboardSequenceNumber();
-            bool selected = _animation is not null || _shownMultiSize || _ddsCurrent is not null;
-            using var snapshot = _animation is not null ? _animation.RenderFrame()
-                : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain();
-            int turns = CurrentTurns;
             int face = _ddsIndex;
             bool linear = ImageIsAstronomical && _fitsLinear;
             if (Viewer.SourceWidth * (double)Viewer.SourceHeight > MaxCopyPixels)
@@ -41,22 +37,8 @@ public sealed partial class MainWindow
                 return;
             }
             ShowHint("正在复制图片…");
-            using var stream = await Task.Run(async () =>
-            {
-                NativeImage? decoded = null;
-                if (!selected)
-                {
-                    var flags = NativeDecodeFlags.NoHdrPromotion;
-                    if (linear) flags |= NativeDecodeFlags.FitsLinear;
-                    NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null,
-                                       out decoded, decodeFlags: flags);
-                }
-                using var owned = decoded;
-                var source = selected ? snapshot : decoded;
-                if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels) return null;
-                using var pixels = RotatedBitmap(source, turns);
-                return pixels is null ? null : await EncodeClipboardPngAsync(pixels);
-            });
+            using var picture = CapturePicture(path);
+            using var stream = await picture.EncodeAsync();
             if (!IsShownFile(path, sequence) || face != _ddsIndex || linear != (ImageIsAstronomical && _fitsLinear)) return;
             if (stream is null)
             {
@@ -86,6 +68,33 @@ public sealed partial class MainWindow
 
     // Bound working memory for the raw pixels, encoded image and system clipboard.
     private const ulong MaxCopyPixels = 128UL * 1024 * 1024;
+
+    private PictureSource CapturePicture(string path) => new(path, CurrentTurns, ImageIsAstronomical && _fitsLinear,
+        _animation is not null || _shownMultiSize || _ddsCurrent is not null,
+        _animation is not null ? _animation.RenderFrame() : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain());
+
+    // Freeze the selected frame, but defer full-resolution decoding until a client requests pixels.
+    private sealed record PictureSource(string Path, int Turns, bool Linear, bool Selected, NativeImage? Snapshot) : IDisposable
+    {
+        public void Dispose() => Snapshot?.Dispose();
+
+        public Task<InMemoryRandomAccessStream?> EncodeAsync() => Task.Run(async () =>
+        {
+            NativeImage? decoded = null;
+            if (!Selected)
+            {
+                var flags = NativeDecodeFlags.NoHdrPromotion;
+                if (Linear) flags |= NativeDecodeFlags.FitsLinear;
+                NativeImage.Decode(Path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null,
+                                   out decoded, decodeFlags: flags);
+            }
+            using var owned = decoded;
+            var source = Selected ? Snapshot : decoded;
+            if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels) return null;
+            using var pixels = RotatedBitmap(source, Turns);
+            return pixels is null ? null : await EncodeClipboardPngAsync(pixels);
+        });
+    }
 
     private static unsafe byte[] CopyRows(NativeImage pixels)
     {

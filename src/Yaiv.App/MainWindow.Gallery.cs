@@ -298,7 +298,7 @@ public sealed partial class MainWindow
         tree.SetPinnedFolders(AppConfig.Gallery.PinnedFolders);
         tree.PinRequested += (_, request) => SetPinned(request.Path, request.Pin);
         tree.FilesDropped += (_, drop) => StartTransfer(drop.Copy ? TransferKind.Copy : TransferKind.Move, drop.Groups,
-                                                        drop.Folder, remember: false);
+                                                        drop.Folder, remember: false, matchesShownFile: drop.DisplayedFileCheck);
         if (tree.IsDocked)
         {
             tree.FolderInvoked += (_, folder) => _ = OpenPathAsync(folder, fromTree: true);

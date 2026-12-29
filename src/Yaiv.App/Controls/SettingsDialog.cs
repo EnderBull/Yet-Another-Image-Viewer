@@ -397,7 +397,9 @@ internal static partial class SettingsDialog
         for (int i = 0; i < bindings.Mouse.Length; i++)
         {
             var action = bindings.Mouse[i];
-            string label = i == ViewerBindings.SingleClick && bindings.HoldZoom
+            string label = i == ViewerBindings.SingleClick && bindings.DragPictureOut
+                ? "拖出图片（复制），放大后拖动平移"
+                : i == ViewerBindings.SingleClick && bindings.HoldZoom
                 ? $"按住临时放大（{ViewerBindings.HoldFactorNames[Array.IndexOf(ViewerBindings.HoldFactors, bindings.HoldZoomFactor)]}），松开恢复"
                 : i == 0 && bindings.HoldZoom ? "已启用按住临时放大，双击暂停"
                 : action == ViewAction.None && i is 2 or 3 ? (i == 2 ? "返回图库" : "重开原图")

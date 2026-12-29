@@ -49,6 +49,47 @@ foreach ($factor in 0, 2, 3, 4, 6, 8) {
 }
 'PASS defaults, legacy left button, independent double click, overview opacity bounds, save and clone'
 
+$left = $binding.GetType().GetProperty('LeftButtonIndex', $instance)
+$choices = $binding.GetType().GetField('LeftButtonNames', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+$actions = [Enum]::GetValues($binding.Mouse[0].GetType())
+if ($choices.Length -ne $actions.Length+1) { throw 'left button options' }
+foreach ($action in $actions) {
+    $binding.Mouse[4] = $action
+    $index = $left.GetValue($binding)
+    $copy = $binding.GetType().GetMethod('Clone', $instance).Invoke($binding, @())
+    $copy.Mouse[4] = 'None'
+    $left.SetValue($copy, $index)
+    if ($copy.Mouse[4] -ne $action -or $copy.DragPictureOut) { throw "left button remap: $action" }
+}
+$dragIndex = [Array]::IndexOf($choices, '拖出图片（复制）')
+if ($dragIndex -lt 0) { throw 'new drag choice missing' }
+$left.SetValue($binding, $dragIndex)
+if (!$settings.TrySave([ref]$errorMessage)) { throw $errorMessage }
+$reloaded = $load.Invoke($null, @()).Browse.Clone().Bindings
+if (!$reloaded.DragPictureOut -or $hold.GetValue($reloaded) -or $left.GetValue($reloaded) -ne $dragIndex -or
+    $reloaded.Mouse[4] -ne 'None' -or $reloaded.Mouse[0] -ne 'Info') { throw 'drag mode persistence' }
+$left.SetValue($reloaded, 0)
+if ($reloaded.DragPictureOut -or $reloaded.Mouse[4] -ne 'None') { throw 'reset drag mode' }
+'PASS all previous left actions, drag opt-in, independent double click, clone, save, reload and reset'
+
+# A viewer drag must short-circuit the gallery's modifier and volume rules.
+# A null event here ensures the decision never reads a modifier from the event.
+$context = $app.GetType('Yaiv.App.Controls.GalleryDragContext', $true)
+$tree = $app.GetType('Yaiv.App.Controls.FolderTreePanel', $true)
+$policy = $tree.GetMethod('IsCopyDrop', [Reflection.BindingFlags]'NonPublic,Static')
+$guard = [Func[string,bool]]{ param($path) $path -eq 'shown.png' }
+$group = [System.Collections.Generic.IReadOnlyList[string][]]::new(1)
+$group[0] = [string[]]@('shown.png')
+$context::Begin($group, $guard)
+try {
+    if (!$policy.Invoke($null, @($null, 'test')) -or $context::Paths.Count -ne 1 -or
+        !$context::DisplayedFileCheck.Invoke('shown.png') -or $context::DisplayedFileCheck.Invoke('other.png')) {
+        throw 'viewer drag must only copy the displayed file'
+    }
+} finally { $context::End() }
+if ($context::IsActive -or $null -ne $context::DisplayedFileCheck) { throw 'stale viewer drag' }
+'PASS folder tree copy-only policy, displayed file check and drag cleanup'
+
 $native = $app.GetType('Yaiv.App.Interop.NativeMethods', $true)
 $type = $app.GetType('Yaiv.App.Interop.NativeViewport', $true)
 $zoom = $type.GetMethod('MagnifiedAt', $instance)

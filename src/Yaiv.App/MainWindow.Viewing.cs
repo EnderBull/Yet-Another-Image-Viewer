@@ -349,6 +349,7 @@ public sealed partial class MainWindow
 
     private void SetDisplay(int mode, bool fromGallery = false)
     {
+        CancelPictureDrag();
         Viewer.EndHoldZoom();
         ResetGalleryDisplay();
         if (mode == _displayMode || mode is < 0 or > 2 || _closing) return;
@@ -663,7 +664,7 @@ public sealed partial class MainWindow
 
     private void BeginFrameDrag(object sender, PointerRoutedEventArgs e)
     {
-        if (_displayMode != 1 || AnyDialogOpen || _frameDrag != null || Viewer.HoldingZoom ||
+        if (_displayMode != 1 || AnyDialogOpen || _frameDrag != null || Viewer.HoldingZoom || _pictureDrag != null ||
             e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
         if (e.OriginalSource is DependencyObject origin)
         {
@@ -780,8 +781,12 @@ public sealed partial class MainWindow
             UpdateZoomMap();
         };
         Viewer.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(StartPictureClick), true);
+        Viewer.PictureSurface.DragStarting += OnPictureDragStarting;
+        Viewer.PictureSurface.PointerCaptureLost += OnPictureDragLost;
+        Viewer.PictureSurface.PointerCanceled += OnPictureDragLost;
         RootGrid.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler((_,e) =>
         {
+            if (ContinuePictureDrag(e)) return;
             CheckPictureDrag(e);
             if (_frameDrag != null) { ContinueFrameDrag(e); return; }
             if (_displayMode != 0) UpdateOverlayPointer(e);
@@ -791,6 +796,7 @@ public sealed partial class MainWindow
         RootGrid.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler((_, e) =>
         {
             _barPressed = false;
+            if (_pictureDrag?.Pointer.PointerId == e.Pointer.PointerId) CancelPictureDrag();
             FinishPictureClick(e);
             if (_frameDrag?.PointerId == e.Pointer.PointerId) EndFrameDrag();
             if (_displayMode != 0 && !AnyDialogOpen && !HasViewerPopup)

@@ -34,8 +34,24 @@ internal sealed class ViewerBindings
     internal const int SingleClick = 4;
     internal static readonly string[] MouseNames = ["左键双击图片", "中键", "后退侧键", "前进侧键", "左键操作"];
     // Keep the saved action ID in slot 4. Only the left-button binding changes semantics.
-    internal static readonly string[] LeftButtonNames = Names.Select((name, i) =>
-        i == (int)ViewAction.ToggleZoom ? "按住临时放大" : name).ToArray();
+    // Drag is a gesture, not an action that a key, middle button or side button can run.
+    private const int DragIndex = 2;
+    internal static readonly string[] LeftButtonNames =
+        [Names[0], "按住临时放大", "拖出图片（复制）", .. Names.Skip(2)];
+    public bool DragPictureOut { get; set; }
+    internal int LeftButtonIndex
+    {
+        get
+        {
+            int action = (int)Mouse[SingleClick];
+            return DragPictureOut ? DragIndex : action >= DragIndex ? action + 1 : action;
+        }
+        set
+        {
+            DragPictureOut = value == DragIndex;
+            Mouse[SingleClick] = DragPictureOut ? ViewAction.None : (ViewAction)(value > DragIndex ? value - 1 : value);
+        }
+    }
     internal static readonly int[] HoldFactors = [2, 3, 4, 6, 8, 0];
     internal static readonly string[] HoldFactorNames = HoldFactors.Select(f => f == 0 ? "原始尺寸 1:1" : $"当前画面的 {f} 倍").ToArray();
     internal bool HoldZoom => Mouse[SingleClick] == ViewAction.ToggleZoom;
@@ -61,7 +77,7 @@ internal sealed class ViewerBindings
     internal ViewerBindings Clone() => new()
     {
         Keys = [.. Keys], AlternateKeys = [.. AlternateKeys], Mouse = [.. Mouse], Escape = Escape,
-        HoldZoomFactor = HoldZoomFactor, HideCursorOnHold = HideCursorOnHold
+        HoldZoomFactor = HoldZoomFactor, HideCursorOnHold = HideCursorOnHold, DragPictureOut = DragPictureOut
     };
     internal static int Chord(VirtualKey key, bool ctrl, bool shift) =>
         (int)key | (ctrl ? Ctrl : 0) | (shift ? Shift : 0);
@@ -173,5 +189,6 @@ internal sealed class ViewerBindings
         if (Mouse?.Length == SingleClick) Mouse = [.. Mouse, ViewAction.None];
         if (Mouse == null || Mouse.Length != MouseNames.Length || Mouse.Any(m => !Enum.IsDefined(m)))
             Mouse = defaults.Mouse;
+        if (Mouse[SingleClick] != ViewAction.None) DragPictureOut = false;
     }
 }

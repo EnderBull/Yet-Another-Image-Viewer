@@ -1803,6 +1803,12 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_pictureDrag != null && e.Key == VirtualKey.Escape)
+        {
+            CancelPictureDrag();
+            e.Handled = true;
+            return;
+        }
         if (Viewer.HoldingZoom)
         {
             Viewer.EndHoldZoom();
@@ -2615,6 +2621,7 @@ public sealed partial class MainWindow : Window
 
     private void AdvanceViewSequence()
     {
+        CancelPictureDrag();
         Viewer.EndHoldZoom();
         _vectorRequest?.Cancel();
         _sequence++;
@@ -3070,7 +3077,7 @@ public sealed partial class MainWindow : Window
     {
         // Only files / folders from outside the app light the glow. The gallery's own photo drags
         // (to the docked folder tree) and drags while editing (the drop is ignored) are refused.
-        if (_editing || _editorStarting || GalleryDragContext.Matches(e.DataView) ||
+        if (_editing || _editorStarting || _outgoingPicture != null || GalleryDragContext.Matches(e.DataView) ||
             !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             SetDropFeedback(false);
@@ -3103,7 +3110,7 @@ public sealed partial class MainWindow : Window
     private async void OnDrop(object sender, DragEventArgs e)
     {
         SetDropFeedback(false);
-        if (_editing || _editorStarting || GalleryDragContext.Matches(e.DataView) ||
+        if (_editing || _editorStarting || _outgoingPicture != null || GalleryDragContext.Matches(e.DataView) ||
             !e.DataView.Contains(StandardDataFormats.StorageItems))
         {
             return;

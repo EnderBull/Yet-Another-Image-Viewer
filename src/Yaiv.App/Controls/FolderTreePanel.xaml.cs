@@ -1037,6 +1037,7 @@ public sealed partial class FolderTreePanel : UserControl
 
     private static bool IsCopyDrop(DragEventArgs e, string target)
     {
+        if (GalleryDragContext.DisplayedFileCheck != null) return true;
         var modifiers = e.Modifiers;
         if ((modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) != 0)
         {
@@ -1085,12 +1086,13 @@ public sealed partial class FolderTreePanel : UserControl
         }
         row.DropHighlight = false;
         bool copy = IsCopyDrop(e, row.Path);
-        IReadOnlyList<IReadOnlyList<string>> groups = GalleryDragContext.Groups;
+        var drop = new FolderDropArgs(row.Path, GalleryDragContext.Groups, copy, GalleryDragContext.DisplayedFileCheck);
         GalleryDragContext.End();
         e.Handled = true;
-        FilesDropped?.Invoke(this, new FolderDropArgs(row.Path, groups, copy));
+        FilesDropped?.Invoke(this, drop);
     }
 }
 
 /// <summary>Phase 6: photos (card groups) dropped on a folder of the tree.</summary>
-internal sealed record FolderDropArgs(string Folder, IReadOnlyList<IReadOnlyList<string>> Groups, bool Copy);
+internal sealed record FolderDropArgs(string Folder, IReadOnlyList<IReadOnlyList<string>> Groups, bool Copy,
+                                      Func<string, bool>? DisplayedFileCheck);
