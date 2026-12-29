@@ -10,7 +10,7 @@ $config = $app.GetType('Yaiv.App.Settings.AppSettings', $true)
 $load = $config.GetMethod('Load')
 $instance = [Reflection.BindingFlags]'Instance,NonPublic,Public'
 $settings = $load.Invoke($null, @())
-if (!$settings.Browse.ShowZoomMap) { throw 'overview should be enabled by default' }
+if (!$settings.Browse.ShowZoomMap -or $settings.Browse.ZoomMapOpacity -ne 1.0) { throw 'overview defaults' }
 $binding = $settings.Browse.Bindings
 $hold = $binding.GetType().GetProperty('HoldZoom', $instance)
 if ($hold.GetValue($binding) -or $binding.Mouse[0] -ne 'ToggleZoom' -or
@@ -20,12 +20,18 @@ foreach ($single in 'ToggleZoom', 'Next', 'None') {
     @{Browse=@{Bindings=@{Mouse=@('Info','None','Previous','Next',$single)}}} |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$dir/settings.json"
     $settings = $load.Invoke($null, @())
+    if ($settings.Browse.ZoomMapOpacity -ne 1.0) { throw 'legacy overview opacity' }
     $binding = $settings.Browse.Bindings
     if ($hold.GetValue($binding) -ne ($single -eq 'ToggleZoom') -or $binding.Mouse[0] -ne 'Info' -or
         $binding.Mouse[4] -ne $single -or $binding.HoldZoomFactor -ne 3) { throw "legacy $single" }
 }
 $binding.Mouse[4] = 'ToggleZoom'
 $settings.Browse.ShowZoomMap = $false
+foreach ($case in @(@(-0.5, 0.1), @(2.0, 1.0), @([double]::NaN, 1.0), @(0.374123456789, 0.374123456789))) {
+    $settings.Browse.ZoomMapOpacity = $case[0]
+    $settings.Browse.Normalize()
+    if ($settings.Browse.Clone().ZoomMapOpacity -ne $case[1]) { throw "overview opacity $case" }
+}
 $binding.HoldZoomFactor = -1
 $settings.Browse.Normalize()
 if ($binding.HoldZoomFactor -ne 3) { throw 'invalid multiplier' }
@@ -35,13 +41,13 @@ foreach ($factor in 0, 2, 3, 4, 6, 8) {
     $errorMessage = ''
     if (!$settings.TrySave([ref]$errorMessage)) { throw $errorMessage }
     $browse = $load.Invoke($null, @()).Browse
-    if ($browse.ShowZoomMap) { throw 'overview preference did not persist' }
+    if ($browse.ShowZoomMap -or $browse.ZoomMapOpacity -ne 0.374123456789) { throw 'overview preference did not persist' }
     $saved = $browse.Bindings
     $copy = $binding.GetType().GetMethod('Clone', $instance).Invoke($saved, @())
     if ($copy.HoldZoomFactor -ne $factor -or $copy.HideCursorOnHold -ne ($factor -ne 4) -or
         !$hold.GetValue($copy) -or $copy.Mouse[0] -ne 'Info') { throw "save/clone $factor" }
 }
-'PASS defaults, legacy left button, independent double click, normalization, save and clone'
+'PASS defaults, legacy left button, independent double click, overview opacity bounds, save and clone'
 
 $native = $app.GetType('Yaiv.App.Interop.NativeMethods', $true)
 $type = $app.GetType('Yaiv.App.Interop.NativeViewport', $true)

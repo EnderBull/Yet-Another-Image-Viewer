@@ -304,6 +304,9 @@ internal sealed class BrowseSettings
     public bool RememberWindow { get; set; } = true;
     public bool EnlargeSmall { get; set; }
     public bool ShowZoomMap { get; set; } = true;
+    public const double DefaultZoomMapOpacity = 1.0;
+    public const double MinZoomMapOpacity = 0.10;
+    public double ZoomMapOpacity { get; set; } = DefaultZoomMapOpacity;
     public FolderBrowseMode FolderBrowse { get; set; }
     public bool QuickRecycle { get; set; }
     public bool AllowSmbDelete { get; set; }
@@ -381,6 +384,9 @@ internal sealed class BrowseSettings
     public void Normalize()
     {
         (Bindings ??= new()).Normalize();
+        ZoomMapOpacity = double.IsFinite(ZoomMapOpacity)
+            ? Math.Clamp(ZoomMapOpacity, MinZoomMapOpacity, 1.0)
+            : DefaultZoomMapOpacity;
         if (!AllowSmbDelete) QuickSmbDelete = false;
         FullScreenFields &= PhotoFields.All;
         if (FullScreenFields == 0) FullScreenFields = PhotoFields.All;

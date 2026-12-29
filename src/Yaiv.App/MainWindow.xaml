@@ -23,29 +23,33 @@
 
             <controls:ImageViewer x:Name="Viewer" Visibility="Collapsed" />
 
-            <Border x:Name="ZoomMap" HorizontalAlignment="Right" VerticalAlignment="Bottom"
-                    Background="#DD15171B" BorderBrush="#88FFFFFF" BorderThickness="1"
-                    CornerRadius="5" Padding="3" IsHitTestVisible="False" Visibility="Collapsed">
-                <Canvas x:Name="MapBounds">
-                    <Canvas>
-                        <Canvas.RenderTransform>
-                            <MatrixTransform x:Name="MapRotation" />
-                        </Canvas.RenderTransform>
-                        <Image x:Name="MapImage" Stretch="Fill" />
-                        <Path Fill="#50000000">
-                            <Path.Data>
-                                <GeometryGroup FillRule="EvenOdd">
-                                    <RectangleGeometry x:Name="MapExtent" />
-                                    <RectangleGeometry x:Name="MapOpening" />
-                                </GeometryGroup>
-                            </Path.Data>
-                        </Path>
-                        <Border x:Name="MapBox" BorderBrush="#FBFFFFFF" BorderThickness="1.5">
-                            <Border BorderBrush="#99000000" BorderThickness="1" />
-                        </Border>
-                    </Canvas>
-                </Canvas>
-            </Border>
+            <Grid x:Name="ZoomMap" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                  IsHitTestVisible="False" Visibility="Collapsed">
+                <Grid x:Name="MapSource">
+                    <Border x:Name="MapCard" Background="#DD15171B" BorderBrush="#88FFFFFF"
+                            BorderThickness="1" CornerRadius="5" Padding="3">
+                        <Canvas x:Name="MapBounds">
+                            <Canvas>
+                                <Canvas.RenderTransform>
+                                    <MatrixTransform x:Name="MapRotation" />
+                                </Canvas.RenderTransform>
+                                <Image x:Name="MapImage" Stretch="Fill" />
+                                <Path Fill="#50000000">
+                                    <Path.Data>
+                                        <GeometryGroup FillRule="EvenOdd">
+                                            <RectangleGeometry x:Name="MapExtent" />
+                                            <RectangleGeometry x:Name="MapOpening" />
+                                        </GeometryGroup>
+                                    </Path.Data>
+                                </Path>
+                                <Border x:Name="MapBox" BorderBrush="#FBFFFFFF" BorderThickness="1.5">
+                                    <Border BorderBrush="#99000000" BorderThickness="1" />
+                                </Border>
+                            </Canvas>
+                        </Canvas>
+                    </Border>
+                </Grid>
+            </Grid>
 
             <!-- Shared Mica shell. The docked tree and thumbnail gallery are created on first use. -->
             <Grid x:Name="GalleryHost">

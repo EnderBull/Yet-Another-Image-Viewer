@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
+using System.Numerics;
 using Windows.Foundation;
 using Yaiv.App.Controls;
 using Yaiv.App.Imaging;
@@ -13,7 +15,39 @@ public sealed partial class MainWindow
 {
     private int _mapGeneration = -1;
     private bool _mapLoading;
+    private bool _zoomMapEnabled;
+    private bool _mapComposited;
     private (double Width, double Height, double Right, double Bottom, int Turns) _mapLayout;
+
+    // Preview the whole overlay without regenerating the image or changing the saved settings.
+    private void ApplyZoomMapStyle(bool enabled, double opacity)
+    {
+        ZoomMap.Opacity = opacity;
+        if (enabled && ZoomMap.Visibility == Visibility.Visible) EnsureMapComposition();
+        if (_zoomMapEnabled == enabled) return;
+        _zoomMapEnabled = enabled;
+        UpdateZoomMap();
+    }
+
+    // Opacity on a XAML subtree otherwise blends the card, image and mask separately.
+    // Sample only this small, live visual, leaving the photo and its render path alone.
+    private void EnsureMapComposition()
+    {
+        if (_mapComposited || ZoomMap.Opacity >= 1) return;
+        var source = ElementCompositionPreview.GetElementVisual(MapCard);
+        var compositor = source.Compositor;
+        var surface = compositor.CreateVisualSurface();
+        surface.SourceVisual = source;
+        surface.SourceSize = new Vector2((float)MapCard.ActualWidth, (float)MapCard.ActualHeight);
+        MapCard.SizeChanged += (_, e) =>
+            surface.SourceSize = new Vector2((float)e.NewSize.Width, (float)e.NewSize.Height);
+        var output = compositor.CreateSpriteVisual();
+        output.RelativeSizeAdjustment = Vector2.One;
+        output.Brush = compositor.CreateSurfaceBrush(surface);
+        ElementCompositionPreview.SetElementChildVisual(ZoomMap, output);
+        ElementCompositionPreview.GetElementVisual(MapSource).Opacity = 0;
+        _mapComposited = true;
+    }
 
     private NativeViewport VisibleImageView()
     {
@@ -28,12 +62,12 @@ public sealed partial class MainWindow
     {
         if (_closing || ZoomMap == null) return;
         int generation = Viewer.ImageGeneration;
-        if (generation != _mapGeneration || !AppConfig.Browse.ShowZoomMap)
+        if (generation != _mapGeneration || !_zoomMapEnabled)
         {
             _mapGeneration = generation;
             if (MapImage.Source != null) MapImage.Source = null;
         }
-        if (!AppConfig.Browse.ShowZoomMap || !_viewerMode || _editing || _editorStarting ||
+        if (!_zoomMapEnabled || !_viewerMode || _editing || _editorStarting ||
             !Viewer.HasImage || Viewer.ShowingAstroGrid || _turnAnimation != null)
         {
             ZoomMap.Visibility = Visibility.Collapsed;
@@ -100,7 +134,11 @@ public sealed partial class MainWindow
             MapBox.Width = bw;
             MapBox.Height = bh;
         }
-        if (ZoomMap.Visibility != Visibility.Visible) ZoomMap.Visibility = Visibility.Visible;
+        if (ZoomMap.Visibility != Visibility.Visible)
+        {
+            EnsureMapComposition();
+            ZoomMap.Visibility = Visibility.Visible;
+        }
     }
 
     // One bounded overview per image, including a representative frame for animations.
@@ -115,7 +153,7 @@ public sealed partial class MainWindow
                 NativeMethods.ImageOverview(source, out nint raw) == NativeStatus.Ok &&
                 NativeImage.Adopt(raw, out var result) == NativeStatus.Ok ? result : null))
             {
-                if (!_closing && small != null && AppConfig.Browse.ShowZoomMap && generation == Viewer.ImageGeneration)
+                if (!_closing && small != null && _zoomMapEnabled && generation == Viewer.ImageGeneration)
                 {
                     MapImage.Source = BitmapBridge.ToWriteableBitmap(small, null);
                     UpdateZoomMap();

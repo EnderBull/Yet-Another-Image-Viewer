@@ -28,7 +28,8 @@ internal sealed record SettingsResult(CacheSettings Cache, BrowseSettings Browse
 internal static partial class SettingsDialog
 {
     public static async Task<SettingsResult?> ShowAsync(Window owner, ElementTheme theme, AppSettings current,
-                                                        NativeFrameCache? cache, DispatcherQueue dispatcher)
+                                                        NativeFrameCache? cache, DispatcherQueue dispatcher,
+                                                        Action<bool, double> previewZoomMap)
     {
         BrowseSettings browse = current.Browse.Clone();
         browse.Normalize();
@@ -77,6 +78,19 @@ internal static partial class SettingsDialog
         folderNote.Opacity = 0.75;
         var enlarge = new CheckBox { Content = "适应窗口时允许放大小图", IsChecked = browse.EnlargeSmall };
         var zoomMap = new CheckBox { Content = "放大时显示缩略导航图", IsChecked = browse.ShowZoomMap };
+        var mapOpacityRow = CreatePercentSliderRow("", "缩略导航图不透明度", browse.ZoomMapOpacity * 100,
+            BrowseSettings.DefaultZoomMapOpacity * 100, BrowseSettings.MinZoomMapOpacity * 100, 100, null, out var mapOpacity);
+        mapOpacityRow.Margin = new Thickness(28, 0, 0, 0);
+        void UpdateMapToggle()
+        {
+            bool enabled = zoomMap.IsChecked == true;
+            mapOpacityRow.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+            previewZoomMap(enabled, mapOpacity.Value / 100);
+        }
+        UpdateMapToggle();
+        zoomMap.Checked += (_, _) => UpdateMapToggle();
+        zoomMap.Unchecked += (_, _) => UpdateMapToggle();
+        mapOpacity.ValueChanged += (_, _) => previewZoomMap(zoomMap.IsChecked == true, mapOpacity.Value / 100);
         var recycle = new CheckBox { Content = "单图查看时，按一次 Delete 直接移至回收站（Ctrl+Z 撤回）", IsChecked = browse.QuickRecycle };
         var smb = new CheckBox { Content = "允许直接删除 NAS / SMB 网络共享中的文件", IsChecked = browse.AllowSmbDelete };
         var quickSmb = new CheckBox { Content = "单图按一次 Delete 直接删除网络文件，不再确认",
@@ -161,7 +175,7 @@ internal static partial class SettingsDialog
             ("外观与毛玻璃", "\uE790", [CreateCard("主题与画布底色", themeRadios, backgroundBox),
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
-            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, zoomMap, recycle, rawToggle, folders, folderNote),
+            ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, zoomMap, mapOpacityRow, recycle, rawToggle, folders, folderNote),
                 CreateCard("网络文件删除", smb, quickSmb,
                     WrappedText("不经过 Windows 回收站，无法用 Ctrl+Z 撤回，文件可能永久丢失。图库和右键删除始终确认。")),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
@@ -199,6 +213,7 @@ internal static partial class SettingsDialog
         browse.FolderBrowse = (FolderBrowseMode)Math.Max(0, folders.SelectedIndex);
         browse.EnlargeSmall = enlarge.IsChecked == true;
         browse.ShowZoomMap = zoomMap.IsChecked == true;
+        browse.ZoomMapOpacity = mapOpacity.Value / 100;
         browse.QuickRecycle = recycle.IsChecked == true;
         browse.AllowSmbDelete = smb.IsChecked == true;
         browse.QuickSmbDelete = quickSmb.IsChecked == true;
@@ -608,19 +623,22 @@ internal static partial class SettingsDialog
     }
 
     private static FrameworkElement CreatePercentSliderRow(string group, string label, double initialPercent, double defaultPercent,
-                                                           double min, double max, double step, out Slider slider)
+                                                           double min, double max, double? step, out Slider slider)
     {
+        var formatter = new PercentFormatter { Continuous = step is null };
         var s = new Slider
         {
             Minimum = min,
             Maximum = max,
-            StepFrequency = step,
-            SmallChange = step,
-            LargeChange = step * 2,
+            // This WinUI build divides by StepFrequency, even when it is zero.
+            // A binary step of 2^-52 preserves every double in the 10–100% range.
+            StepFrequency = step ?? Math.ScaleB(1.0, -52),
+            SmallChange = step ?? 1,
+            LargeChange = step * 2 ?? 10,
             Value = Math.Clamp(initialPercent, min, max),
             MaxWidth = 360,
             HorizontalAlignment = HorizontalAlignment.Stretch,
-            ThumbToolTipValueConverter = new PercentFormatter(),
+            ThumbToolTipValueConverter = formatter,
         };
         var headerText = new TextBlock { VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap };
         AutomationProperties.SetName(s, group + label);
@@ -641,8 +659,8 @@ internal static partial class SettingsDialog
 
         void SyncState()
         {
-            headerText.Text = string.Create(CultureInfo.InvariantCulture, $"{label}：{Math.Round(s.Value):0}%");
-            bool isDefault = Math.Abs(s.Value - defaultPercent) < 0.5;
+            headerText.Text = $"{label}：{formatter.Format(s.Value)}";
+            bool isDefault = step is null ? s.Value == defaultPercent : Math.Abs(s.Value - defaultPercent) < 0.5;
             resetButton.Opacity = isDefault ? 0.35 : 0.9;
             resetButton.IsEnabled = !isDefault;
         }
@@ -676,8 +694,11 @@ internal static partial class SettingsDialog
     /// <summary>Slider thumb tooltip: "50%".</summary>
     private sealed partial class PercentFormatter : Microsoft.UI.Xaml.Data.IValueConverter
     {
+        public bool Continuous { get; init; }
+        public string Format(double value) => value.ToString(Continuous ? "0.#" : "0", CultureInfo.InvariantCulture) + "%";
+
         public object Convert(object value, Type targetType, object parameter, string language) =>
-            value is double d ? string.Create(CultureInfo.InvariantCulture, $"{Math.Round(d):0}%") : value;
+            value is double d ? Format(d) : value;
 
         public object ConvertBack(object value, Type targetType, object parameter, string language) => value;
     }

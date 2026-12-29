@@ -191,6 +191,7 @@ public sealed partial class MainWindow : Window
         _captionPending = CanStartFullscreen(initialPath);
         SetupWindowChrome();
         SetupViewing();
+        ApplyZoomMapStyle(AppConfig.Browse.ShowZoomMap, AppConfig.Browse.ZoomMapOpacity);
         AppWindow.Closing += OnAppWindowClosing;
         ApplyAppearance();
         InitializeDockedTreeLayout();
@@ -2922,7 +2923,8 @@ public sealed partial class MainWindow : Window
         {
             ReleaseHeldKey();
             bool windowMode = AppConfig.RefreshWindowMode();
-            SettingsResult? updated = await SettingsDialog.ShowAsync(this, RootGrid.RequestedTheme, AppConfig, _cache, DispatcherQueue);
+            SettingsResult? updated = await SettingsDialog.ShowAsync(this, RootGrid.RequestedTheme, AppConfig,
+                _cache, DispatcherQueue, ApplyZoomMapStyle);
             if (updated is null)
             {
                 return;
@@ -2981,6 +2983,7 @@ public sealed partial class MainWindow : Window
         finally
         {
             _settingsOpen = false;
+            ApplyZoomMapStyle(AppConfig.Browse.ShowZoomMap, AppConfig.Browse.ZoomMapOpacity);
             WarmFolder(1);
             if (_updateAfterSettings)
             {
