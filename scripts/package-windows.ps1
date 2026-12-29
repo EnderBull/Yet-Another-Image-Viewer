@@ -164,12 +164,16 @@ try {
     $vectorNoticeHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'stet.txt')
     $gprHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Gpr.exe')
 
-    # The WinUI build output includes the unpackaged app's XBF pages and PRI index.
-    Write-Host 'Staging the Release x64 application...'
-    Invoke-Checked 'dotnet' @('build', $appProject, '-c', 'Release', '-p:Platform=x64', '-o', $stageDir)
+    # Publish triggers WinRT precompilation and the WinUI XBF/PRI staging
+    # targets. The installer supplies the .NET runtime separately.
+    Write-Host 'Publishing the Release x64 application with ReadyToRun...'
+    Invoke-Checked 'dotnet' @('publish', $appProject, '-c', 'Release', '-r', 'win-x64',
+        '-p:Platform=x64', "-p:Version=$Version", "-p:YaivNativeBinDir=$nativeBin",
+        '-p:PublishReadyToRun=true', '--self-contained', 'false', '-o', $stageDir)
 
     foreach ($name in @('Yaiv.exe', 'Yaiv.Native.dll', 'Yaiv.Gpr.exe', 'licenses/gopro-vc5.txt', 'Yaiv.Svg.exe', 'licenses/resvg.txt', 'Yaiv.Vector.exe', 'licenses/stet.txt', 'App.xbf', 'MainWindow.xbf', 'Yaiv.pri',
-        'Controls\SettingsWindow.xbf', 'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
+        'Yaiv.dll', 'WinRT.Runtime.dll', 'Microsoft.WinUI.dll', 'Controls\SettingsWindow.xbf',
+        'Controls\ImageViewer.xbf', 'Controls\WelcomeView.xbf', 'Assets\app-icon.ico', 'Assets\app-icon-512.png')) {
         if (-not (Test-Path -LiteralPath (Join-Path $stageDir $name) -PathType Leaf)) {
             throw "The staged application is missing '$name'."
         }
