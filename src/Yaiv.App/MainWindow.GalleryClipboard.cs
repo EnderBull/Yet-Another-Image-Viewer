@@ -46,6 +46,17 @@ public sealed partial class MainWindow
         if (AnyDialogOpen || !_galleryMode || _gallery is null) return;
         var groups = _gallery.SelectedEntries.Select(e => e.Files.ToArray()).ToArray();
         if (groups.Length == 0) { ShowHint("请先选择要操作的图片"); return; }
+        await PublishFileGroupsAsync(groups, cut);
+    }
+
+    private Task CopyDisplayedFileAsync(string path, int sequence)
+    {
+        bool Current() => _book is null && !AnyDialogOpen && IsShownFile(path, sequence);
+        return Current() ? PublishFileGroupsAsync([[path]], false, Current) : Task.CompletedTask;
+    }
+
+    private async Task PublishFileGroupsAsync(string[][] groups, bool cut, Func<bool>? stillCurrent = null)
+    {
         int generation = ++_publishGeneration;
         _publishingFiles = true;
         uint expected = GetClipboardSequenceNumber();
@@ -55,9 +66,10 @@ public sealed partial class MainWindow
             var versions = await Task.Run(() => paths.ToDictionary(p => p, FileTransferManager.ReadSource,
                 StringComparer.Ordinal));
             if (_closing || _confirmingClose || generation != _publishGeneration) return;
+            if (stillCurrent is not null && !stillCurrent()) return;
             uint sequence = FileClipboard.Publish(WindowNative.GetWindowHandle(this), paths, cut, expected);
             _publishedFiles = new(sequence, cut, groups, versions);
-            _gallery.ShowCutFiles(cut ? paths.ToHashSet(StringComparer.OrdinalIgnoreCase) : null);
+            _gallery?.ShowCutFiles(cut ? paths.ToHashSet(StringComparer.OrdinalIgnoreCase) : null);
             ShowHint($"已{(cut ? "剪切" : "复制")} {paths.Length} 个文件，请到目标文件夹粘贴");
         }
         catch (Exception)

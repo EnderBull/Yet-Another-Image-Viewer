@@ -68,6 +68,9 @@
           CopyToOutputDirectory="PreserveNewest"
           CopyToPublishDirectory="PreserveNewest"
           Visible="false" />
+    <None Include="$(_YaivNativeBinDir)Yaiv.Dng.dll"
+          Condition="Exists('$(_YaivNativeBinDir)Yaiv.Dng.dll')"
+          Link="Yaiv.Dng.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(_YaivNativeBinDir)Yaiv.Svg.exe"
           Condition="Exists('$(_YaivNativeBinDir)Yaiv.Svg.exe')"
           Link="Yaiv.Svg.exe" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />

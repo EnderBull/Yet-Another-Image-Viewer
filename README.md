@@ -219,6 +219,8 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ### 首次准备完整编解码依赖
 
+如需解码 JPEG XL 压缩的 DNG，可额外构建 [Adobe DNG SDK 读取组件](docs/JXL-DNG.md)。单独的 JPEG XL 图片仍使用项目原有的 libjxl 解码器。
+
 在仓库根目录执行。依赖版本由 `vcpkg.json` 固定，安装目录供 Windows 构建脚本使用。请保留仓库的 `vcpkg-configuration.json` 和 `ports/libraw`，以启用 X3F。Windows 构建还使用 DirectXTex、zlib 和 [GoPro 的 VC-5 解码器](https://github.com/gopro/gpr/tree/446c736a38fb14f51343605c0780d347dc602f89)。首次配置会下载并校验固定版本的 GoPro 源码。
 
 ```powershell
