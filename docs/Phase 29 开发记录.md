@@ -47,4 +47,49 @@
 
 ## 2026-12-29 · 1.7.1 正式发布
 
-用户授权完成版本回归后发布，回复并关闭 #9～#12。本地 main 在 cc336c1，包含 0b810ed、33d7b26 和 cc336c1。开工时远端 main 为 be078e1，最新正式版 1.7.0，四个 Issue 均开放，无重名标签或草稿。本轮证据放在 `.cache/release171/`。Phase 27 暂缓。
+用户授权完成版本回归后发布，回复并关闭 #9～#12。开工时本地 main 在 cc336c1，包含 0b810ed、33d7b26 和 cc336c1。当时远端 main 为 be078e1，最新正式版 1.7.0，四个 Issue 均开放，无重名标签或草稿。本轮证据放在 `.cache/release171/`。Phase 27 暂缓。
+
+### 构建和安装
+
+- 以 `cc336c1` 的功能代码更新版本和说明，正式提交 `ce0d2e9`。Windows 11 x64（10.0.26300，已装 .NET 10.0.5）Release 构建 0 警告、0 错误，原生 28/28。ZIP 内仅放同一 EXE，解出后字节一致。项目更新签名验证通过，未加 Windows 代码签名。详见 `build.log`、`assets.json`、`offline-prev.log` 和 `offline-current.log`。
+- 在独立路径从 ZIP 全新安装后卸载，另装 1.7.0 后用 EXE 覆盖升级并卸载。五次退出码均为 0，卸载后无应用文件和卸载项残留。实开 JPG、EXR、HDR、JP2、FITS、两份 XISF 和 4K HDR AVIF、APNG。9 份样片、系统默认应用和日常安装核对未变。见 `isolated-171/results.json`。
+
+| 文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| Yaiv-Setup-1.7.1-x64.exe | 88,856,663 | `170f7e0e333967c9b4019c2aa2f37081fd8ac7dcafdd55eb2d055e9c43bb9c39` |
+| Yaiv-Setup-1.7.1-x64.zip | 88,856,809 | `8826d0baf64ae7053b94ce38f5f667bb07a96a45f98187c1073f658e933cb21c` |
+| Yaiv-Setup-1.7.1-x64.exe.sha256 | 92 | `b561a38440b4b89a0049855ba7770b10011c16de19bbba717ccd138e891cc37e` |
+| Yaiv-Setup-1.7.1-x64.exe.sig | 64 | `7df47b35524d28d5c8ccf32fe816b8e4a53c1a9e5d4bb1f5fc3bd5dbec0004b5` |
+
+### 正式版回归
+
+- 80 种扩展名、FITS、XISF、DDS、矢量文档、动态图像、坏图和取消验证通过。资源管理器覆盖 23 类、17 个有效流、23 个错误输入。4K HDR AVIF、APNG 与 1.7.0 各对照 96 帧，循环、跳转、单步、恢复和保留画面通过。见 `verify11.log`、`extended_*.log`、`scene.log`、`vector_documents.log`、`anim.log`、`hdr.log`。
+- 漫画与加密压缩包、网络 ZIP 400 次读取对照、快捷键及 64 组小键盘组合、鼠标设置、旧配置迁移、三种目录模式双向浏览、设置保存和取消通过。初测建测试目录联接被沙箱拒绝，获得权限后完整通过。网络删除检查覆盖 168 个组合、16 种确认条件、拒绝、超时及文件变化等模拟。实窗确认风险提示和取消无副作用。未尝试真实共享删除。见 `phase21.log`、`phase22.log`、`window26.log`、`phase29.log`、`new-options.log`、`settings.log`、`bindings.log`、`comic.log`、`navigation.log`。
+- 三种窗口大小及最大化图库分别搭配普通、无边框、全屏，12/12 往返恢复。另测照片信息、侧栏、旋转、坏图、快速返回、选中、Esc 三种行为、F11 和极端宽高比。直接切换普通、无边框与全屏时，236 个有效全屏采样点的照片均覆盖第 0～1439 行。见 `matrix-*.log`、`window-b.log`、`escape-*.log`、`portrait.log`、`wide.log`、`small.log`、`../phase29/full/prod171win0.txt`。
+- 初轮桌面有其他输入且负载波动，两版出现翻图未达、首图采样超时。另有一次旋转读数、两次后续按键断言和一次 APNG 暂停断言失败，诊断中观察到测试窗口失焦，未单独确定各次原因。保留 `trials.txt`、`diag-window.log` 等失败记录。桌面空闲后使用相同正式包和原交互脚本复测通过。启动对照延后关闭测试进程，时钟起点和识别照片的条件不变。结果仅代表本机同条件对照，不能排除高负载下偶发卡顿或输入受扰。
+
+### 本机性能对照
+
+下表使用正式 1.7.0 和 1.7.1、相同样片与独立用户目录。桌面空闲时交替启动各四次。首次采到照片的时间包含进程启动与窗口创建。看图速度按窗口标题变化计时，另对带编号的图片做窗口画面采样。内存采用进程专用提交量，非整机或显存。
+
+| 项目 | 1.7.0 | 1.7.1 |
+| --- | ---: | ---: |
+| 3600 × 2400 PNG 首图中位时间 | 1343 ms | 1204 ms |
+| 编号 JPG 连续浏览到第 103 张 | 1077 MiB | 1064 MiB |
+| 返回图库 3 秒 / 13 秒 | 1085 / 1065 MiB | 1117 / 600 MiB |
+| 重新打开第 103 张 | 1128 MiB | 663 MiB |
+| 真实 JPG 连续切图 90 次 | 90 次，2969 ms | 90 次，2970 ms |
+| 双开 4K HDR AVIF，帧号估算帧率 | 30.24 / 30.21 | 30.33 / 30.33 |
+| 4K HDR APNG 与 AVIF 混合双开 | 30.31 / 30.28 | 30.30 / 30.23 |
+
+- 1.7.1 的四次首次可见采样均已有图片。1.7.0 从第一次可见到采到图片相隔 153～232 ms。图库 13 秒时进程专用提交量少约 44%，重开及上一张均正常。见 `first-*.log`、`idle-*-b.log`。
+- 两版真实 JPG 以每秒 30 次请求到达第 103 张。1.7.1 早一轮真实 JPG 标题轮询只见 87 次变化，终点正确，同条件对照两版均为 90 次。编号 JPG 单步 12 次后 90/90，去重后画面编号依次为 1～103。见 `regular-b.log`、`real17*.log`、`jpg-b.log` 和 `../phase29/numbered-release171-b.txt`。
+- FITS 适屏 / 缩略图 / 全图的三次中位值从 33.7 / 22.6 / 81.9 ms 变为 35.5 / 23.1 / 82.3 ms，像素对照一致。小样本不作普遍提速结论。动图暂停、前后步进、恢复及与第二窗口并行浏览通过。双开窗口各 1266 × 1037，播放后观察 12 秒，未采到停滞。帧号差分不能保证逐刷新、首轮或重负载下稳定 30 帧。见 `control-avif.log`、`apng-b.log`、`sync17*.log`、`mix17*.log`。
+
+### 发布与交接
+
+- 将本地 main 和轻量标签 `v1.7.1` 一起推送到 `ce0d2e9`，对照草稿的提交、说明、文件名、上传状态、尺寸与 SHA-256 后，于北京时间 2026-12-29 12:56:07 公开 [盯帧 1.7.1](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.7.1)（ID 501884964）。公开后复核四个附件，匿名最新版、标签接口与最终页面均指向该版，页面 HTTP 200。见 `draft-verified.json`、`published-verified.json`、`public-latest.json`、`public-tags-v1.7.1.json`、`public-page.log`。
+- 用两版正式程序集调用在线更新模块。1.7.0 识别、下载并验签成功，1.7.1 不重复提示，两版均拒绝篡改签名。签名、校验文件和 ZIP 从公开链接取回。ZIP 下载一度停顿，原连接自行恢复，未重新上传。四件实下载与本地一致，ZIP 内仅有同一安装程序。见 `live170.log`、`live171.log`、`public-proof.log`。
+- 逐条说明版本改进与用法，回读正文后逐条关闭并确认状态为 `closed / completed`。[#9 全屏与最大化恢复](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/9#issuecomment-8174854241)、[#10 左键放大和拖动](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/10#issuecomment-8174856297)、[#11 启动与内存](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/11#issuecomment-8174858289)、[#12 网络删除开关和风险](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/12#issuecomment-8174860028)。
+- 工作区 `启动 盯帧.lnk` 已指向 `.cache/package-stage/331fe9aadd8b4335b34fc47058483ced/app/Yaiv.exe`，目标、工作目录、图标及空参数已回读。保留此构建目录。上版链接留在 `.cache/release171/previous.lnk`。日常安装、用户设置及五项原有未跟踪素材保持原状。
+- 后续建议在真实高 DPI、异倍率跨屏、HDR 屏和其他置顶窗口并存时复看切换，实测物理鼠标与小键盘，并补验无 .NET 10 的干净系统。真实 SMB 删除须另备可丢弃样本并获授权。高负载下的按键与显示时序仍需观察。Phase 27 继续暂缓。
