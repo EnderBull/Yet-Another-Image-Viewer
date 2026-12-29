@@ -20,6 +20,8 @@ internal static class Program
 
     internal static AppSettings TakeSettings() =>
         Interlocked.Exchange(ref _initialSettings, null)?.GetAwaiter().GetResult() ?? AppSettings.Load();
+
+    internal static bool SettingsPending => _initialSettings is { IsCompleted: false };
 }
 
 public partial class App : Application
@@ -38,6 +40,20 @@ public partial class App : Application
             .Skip(1)
             .FirstOrDefault(a => !string.IsNullOrWhiteSpace(a) && !a.StartsWith("--", StringComparison.Ordinal));
 
+        // Avoid constructing a second window for a live single-instance host.
+        // Otherwise the hidden shell can be built while the settings file is
+        // still loading. Always resolve ownership again before activation.
+        (AppSettings, SingleInstanceHost?)? ready = null;
+        if (!Program.SettingsPending || string.IsNullOrWhiteSpace(initialPath) || SingleInstanceHost.MayHaveListener())
+        {
+            ready = ResolveLaunch(initialPath);
+        }
+        _window = new MainWindow(initialPath, () => ready ?? ResolveLaunch(initialPath));
+        _window.Activate();
+    }
+
+    private (AppSettings, SingleInstanceHost?) ResolveLaunch(string? initialPath)
+    {
         AppSettings settings = Program.TakeSettings();
         SingleInstanceHost? host = null;
         if (settings.Browse.SingleInstance)
@@ -47,7 +63,7 @@ public partial class App : Application
                 Environment.Exit(0);
             }
 
-            // Claim the listener before creating a window. A concurrent launch may have won
+            // Claim the listener before showing a window. A concurrent launch may have won
             // after the first probe or may still be handling another request.
             var dispatcher = Microsoft.UI.Dispatching.DispatcherQueue.GetForCurrentThread();
             host = SingleInstanceHost.TryStart(path => dispatcher.TryEnqueue(() => _window?.OpenForwardedPath(path)));
@@ -57,7 +73,6 @@ public partial class App : Application
             }
         }
 
-        _window = new MainWindow(initialPath, settings, host);
-        _window.Activate();
+        return (settings, host);
     }
 }

@@ -397,8 +397,13 @@ public sealed partial class MainWindow
                 _priorPresenter = null;
             }
             _displayMode = 0;
-            if (leavingFull) ExtendsContentIntoTitleBar = true;
-            SetTitleBar(TitleDragArea);
+            if (_captionPending)
+                AttachDeferredCaption();
+            else
+            {
+                if (leavingFull) ExtendsContentIntoTitleBar = true;
+                SetTitleBar(TitleDragArea);
+            }
             UpdateMinimumWindowSize();
             if (!_maximized && _normalBounds is { } rect &&
                 (AppWindow.Position.X != rect.X || AppWindow.Position.Y != rect.Y ||
@@ -423,14 +428,14 @@ public sealed partial class MainWindow
             if (_maximized && DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Nearest) is { } display)
                 WindowChrome.AlignMaximizedClient(hwnd, mode == 2 ? display.OuterBounds : display.WorkArea);
             if (mode == 1 && _maximized) presenter.Restore();
-            SetTitleBar(null);
+            if (!_captionPending) SetTitleBar(null);
             _displayMode = mode;
             if (prior != null) _lastWindow = prior with { Maximized = _maximized };
             if (mode == 2)
             {
                 // Release the custom title area while the overlapped presenter
                 // still owns it, before WinUI positions its fullscreen content.
-                ExtendsContentIntoTitleBar = false;
+                if (!_captionPending) ExtendsContentIntoTitleBar = false;
                 AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
                 if (!_frameCloaked) UpdateFullscreenLayer(true);
             }

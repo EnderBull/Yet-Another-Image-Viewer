@@ -17,6 +17,15 @@ public sealed partial class SingleInstanceHost : IDisposable
     private static readonly UTF8Encoding PathEncoding = new(false, true);
     private static readonly string PipeName = GetPipeName();
 
+    // Scheduling hint only. Do not connect or send a path until the real
+    // settings have been read. Busy or inaccessible listeners count as present.
+    internal static bool MayHaveListener() =>
+        WaitNamedPipe(@"\\.\pipe\" + PipeName, 1) || Marshal.GetLastPInvokeError() != 2; // ERROR_FILE_NOT_FOUND
+
+    [LibraryImport("kernel32.dll", EntryPoint = "WaitNamedPipeW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool WaitNamedPipe(string name, uint timeout);
+
     private readonly NamedPipeServerStream _server;
     private int _disposed;
 

@@ -12,6 +12,7 @@ $settings = "$profileDir/settings.json"
 @{ Browse = @{
     CheckForUpdates = $false
     SingleInstance = $false
+    RememberWindow = $true
     WindowDisplay = $(if ($GalleryMode -lt 0) { 2 } else { $GalleryMode })
     FullScreenInfo = $true
     FullScreenEdge = $true
@@ -147,8 +148,10 @@ function Assert-GalleryRestored {
     }
     throw "Gallery bounds changed from $galleryBounds to $($root.Current.BoundingRectangle)"
 }
-$trial = Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -ArgumentList ('"' + $trialDir + '/b.ppm"') -WindowStyle Hidden -PassThru
-try {
+function Start-TrialViewer {
+    Start-Process $exe.FullName -WorkingDirectory $exe.DirectoryName -ArgumentList ('"' + $trialDir + '/b.ppm"') -WindowStyle Hidden -PassThru
+}
+function Wait-TrialViewer {
     for ($i=0; $i -lt 150; $i++) {
         Start-Sleep -Milliseconds 80
         $trial.Refresh()
@@ -156,7 +159,18 @@ try {
         if ($trial.MainWindowTitle.StartsWith('b.ppm - ')) { break }
     }
     Start-Sleep -Milliseconds 620
-    $root = [AutomationElement]::FromHandle($trial.MainWindowHandle)
+    [AutomationElement]::FromHandle($trial.MainWindowHandle)
+}
+function Close-TrialViewer {
+    if (!$trial.HasExited) {
+        $null = $trial.CloseMainWindow()
+        if (!$trial.WaitForExit(6000)) { throw 'test window did not close' }
+    }
+    if ($trial.ExitCode) { throw "exit code $($trial.ExitCode)" }
+}
+$trial = Start-TrialViewer
+try {
+    $root = Wait-TrialViewer
     $fullBounds = $root.Current.BoundingRectangle
     Assert-Title 'b.ppm'
     if ($GalleryMode -in -1,2) { [ViewTrial]::AssertFullscreenContent($trial.MainWindowHandle) }
@@ -289,10 +303,34 @@ try {
     $null = [ViewTrial]::ShowWindow($trial.MainWindowHandle, 9)
     Assert-GalleryRestored
     'PASS one Esc to gallery, F11, borderless, overlay, selection, rotation, bad image, quick return, changed photo and placement'
+
+    # Have the application persist the monitor ID itself. A move to another
+    # monitor during startup can override a presenter selected too early.
+    Add-Type -AssemblyName System.Windows.Forms
+    $other = [Windows.Forms.Screen]::AllScreens | Where-Object { !$_.Primary } | Select-Object -First 1
+    if (!$other) { 'SKIP secondary display unavailable'; return }
+    $work = $other.WorkingArea
+    if (![ViewTrial]::SetWindowPos($trial.MainWindowHandle, [IntPtr]::Zero, $work.X, $work.Y,
+                                  [int]($work.Width * .8), [int]($work.Height * .8), 20)) { throw 'move to secondary display failed' }
+    Start-Sleep -Milliseconds 550
+    $savedBounds = $root.Current.BoundingRectangle
 } finally {
-    if (!$trial.HasExited) {
-        $null = $trial.CloseMainWindow()
-        if (!$trial.WaitForExit(6000)) { throw 'test window did not close' }
+    Close-TrialViewer
+}
+$trial = Start-TrialViewer
+try {
+    $root = Wait-TrialViewer
+    Assert-Title 'b.ppm'
+    $bounds = $root.Current.BoundingRectangle
+    $screen = $other.Bounds
+    if ($bounds.X -ne $screen.X -or $bounds.Y -ne $screen.Y -or
+        $bounds.Width -ne $screen.Width -or $bounds.Height -ne $screen.Height) {
+        throw "expected fullscreen on $screen, got $bounds"
     }
-    if ($trial.ExitCode) { throw "exit code $($trial.ExitCode)" }
+    [ViewTrial]::AssertFullscreenContent($trial.MainWindowHandle)
+    Send-TrialKey 122 650
+    if (!$root.Current.BoundingRectangle.Equals($savedBounds)) { throw 'secondary display placement changed after F11' }
+    "PASS secondary fullscreen $bounds and F11 back to $savedBounds"
+} finally {
+    Close-TrialViewer
 }

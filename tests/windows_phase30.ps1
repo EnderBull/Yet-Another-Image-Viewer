@@ -33,10 +33,16 @@ function Find-WelcomeControl([string]$name){
  $condition=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name)
  $ui.FindFirst([Windows.Automation.TreeScope]::Descendants,$condition)
 }
-foreach($mode in 'empty','invalid'){
+foreach($mode in 'empty','invalid','fullscreen-invalid'){
  $opts=@{FilePath=$exe.FullName;WorkingDirectory=$exe.DirectoryName;WindowStyle='Hidden';PassThru=$true}
  $missing=Join-Path $root 'missing.jpg'
- if($mode -eq 'invalid'){$opts.ArgumentList='"'+$missing+'"'}
+ if($mode -eq 'fullscreen-invalid'){
+  # A candidate direct launch must restore the normal caption on early exit.
+  $settings=$read.Invoke($null,@())
+  $settings.Browse.WindowDisplay=2
+  if(!$settings.TrySave([ref]$err)){throw $err}
+ }
+ if($mode -ne 'empty'){$opts.ArgumentList='"'+$missing+'"'}
  $app=Start-Process @opts
  $shortcut=$null
  try{
@@ -50,7 +56,12 @@ foreach($mode in 'empty','invalid'){
    if($shortcut -and !$shortcut.Current.IsOffscreen -and !$shortcut.Current.BoundingRectangle.IsEmpty){break}
   }
   if($app.MainWindowHandle -eq [IntPtr]::Zero -or !$shortcut -or $shortcut.Current.IsOffscreen -or !(Find-WelcomeControl '打开图片') -or !(Find-WelcomeControl '打开文件夹')){throw "missing welcome controls $mode $($app.MainWindowTitle)"}
-  if($mode -eq 'invalid' -and !(Find-WelcomeControl "找不到：$missing")){throw 'missing open error'}
+  if($mode -ne 'empty' -and !(Find-WelcomeControl "找不到：$missing")){throw 'missing open error'}
+  if($mode -eq 'fullscreen-invalid'){
+   $byId=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'CacheSettingsButton')
+   $captionButton=$ui.FindFirst([Windows.Automation.TreeScope]::Descendants,$byId)
+   if(!$captionButton -or $captionButton.Current.IsOffscreen){throw 'title bar not restored'}
+  }
   "PASS $mode loaded, recent target visible, pid=$($app.Id)"
   $shortcut.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
   for($i=0;$i -lt 65;$i++){Start-Sleep -Milliseconds 100;$app.Refresh();if($app.MainWindowTitle.StartsWith('RecentAlbum - ')){break}}

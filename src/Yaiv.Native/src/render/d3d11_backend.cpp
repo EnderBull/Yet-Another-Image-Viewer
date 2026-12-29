@@ -303,7 +303,17 @@ public:
     yaiv_status Initialize(bool forceWarp, bool debugLayer, std::string& error) override {
         forceWarp_ = forceWarp;
         debug_ = debugLayer;
-        return CreateDeviceObjects(error) ? YAIV_OK : YAIV_E_FAILED;
+        if (!CreateDeviceObjects(error)) return YAIV_E_FAILED;
+
+        // Prime the default output while the device is still private to the
+        // creator. QueryDisplay checks the real HWND before panel attachment:
+        // another monitor synchronously replaces both mode and colour LUT.
+        if (!forceWarp) {
+            DisplayQuery initial{};
+            std::string ignored;
+            QueryDisplay(nullptr, initial, ignored);
+        }
+        return YAIV_OK;
     }
 
     BackendInfo Info() const override {

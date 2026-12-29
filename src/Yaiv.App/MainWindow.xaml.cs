@@ -174,12 +174,11 @@ public sealed partial class MainWindow : Window
     private bool _updatingZoomSlider;
     private double _chromeRasterizationScale;
 
-    internal MainWindow(string? initialPath, AppSettings settings, SingleInstanceHost? singleInstanceHost)
+    internal MainWindow(string? initialPath, Func<(AppSettings, SingleInstanceHost?)> resolveLaunch)
     {
-        AppConfig = settings;
-        _singleInstanceHost = singleInstanceHost;
         using var startup = new ImageViewer.StartupDevice(initialPath);
         InitializeComponent();
+        (AppConfig, _singleInstanceHost) = resolveLaunch();
 
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
         _dwellTimer = CreateTimer(DwellDelay, OnDwellElapsed);
@@ -189,6 +188,7 @@ public sealed partial class MainWindow : Window
         _undoTimer = CreateTimer(UndoToastDuration, HideUndoToast);
         _deleteDoubleTapTimer = CreateTimer(DeleteDoubleTapWindow, OnDeleteDoubleTapExpired);
 
+        _captionPending = CanStartFullscreen(initialPath);
         SetupWindowChrome();
         SetupViewing();
         AppWindow.Closing += OnAppWindowClosing;
@@ -204,6 +204,8 @@ public sealed partial class MainWindow : Window
             // Start the slow-file fallback when the window can actually draw.
             // Startup and presenter setup can take longer than the grace period.
             _initialReveal?.Start();
+            if (_initialReveal != null && _viewerMode && _displayMode == 2)
+                Viewer.Focus(FocusState.Programmatic);
             ScheduleUpdateCheck();
             if (IsWelcomeMode)
             {
@@ -354,6 +356,9 @@ public sealed partial class MainWindow : Window
         {
             _ = OpenPathAsync(initialPath, fromTree: false, startup);
         }
+        // A missing or unsupported file, a dotted folder name, or a failed
+        // cloak must still have the ordinary draggable title before activation.
+        if (_captionPending && _displayMode == 0) AttachDeferredCaption();
     }
 
     // Activate normally so WinUI can lay out and attach the swap chain. Keep
@@ -425,10 +430,43 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== chrome
 
-    private void SetupWindowChrome()
+    private bool _captionPending;
+
+    private bool CanStartFullscreen(string? path)
     {
+        if (AppConfig.Browse.WindowDisplay != 2 || string.IsNullOrWhiteSpace(path) ||
+            !Path.HasExtension(path) || ArchiveBook.Accepts(path)) return false;
+
+        // Maximize can show the window immediately. A pending move to another
+        // display can also restore the overlapped frame during activation,
+        // overriding a fullscreen presenter selected before Activate().
+        if (!AppConfig.Browse.RememberWindow || AppConfig.LastWindow is not { } saved) return true;
+        return !saved.Maximized && DisplayArea.GetFromWindowId(AppWindow.Id,
+            DisplayAreaFallback.Primary)?.DisplayId.Value == saved.Screen;
+    }
+
+    private void AttachDeferredCaption()
+    {
+        _captionPending = false;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleDragArea);
+        AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
+        AppTitleBar.Visibility = Visibility.Visible;
+        ApplyFrameTheme();
+    }
+
+    private void SetupWindowChrome()
+    {
+        if (_captionPending)
+        {
+            AppTitleBar.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            ExtendsContentIntoTitleBar = true;
+            SetTitleBar(TitleDragArea);
+            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
+        }
         AppWindow.Title = AppName;
 
         string iconPath = Path.Combine(AppContext.BaseDirectory, "Assets", "app-icon.ico");
@@ -436,9 +474,6 @@ public sealed partial class MainWindow : Window
         {
             AppWindow.SetIcon(iconPath);
         }
-
-        AppWindowTitleBar titleBar = AppWindow.TitleBar;
-        titleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
 
         if (!MicaController.IsSupported() &&
             Application.Current.Resources.TryGetValue("SolidBackgroundFillColorBaseBrush", out object? fallback) &&
@@ -536,6 +571,7 @@ public sealed partial class MainWindow : Window
     /// D3D11 canvas re-renders its background via ImageViewer.ActualThemeChanged.</summary>
     private void ApplyFrameTheme()
     {
+        if (_captionPending) return;
         bool dark = RootGrid.ActualTheme == ElementTheme.Dark;
         WindowChrome.ApplyCaptionButtonColors(AppWindow.TitleBar, dark);
         WindowChrome.SetImmersiveDarkMode(WindowNative.GetWindowHandle(this), dark);
@@ -941,10 +977,14 @@ public sealed partial class MainWindow : Window
                 }
                 // Show the requested image right away; the folder is indexed in parallel.
                 HideGalleryVisuals();
+                // Direct launches can select the presenter while the window
+                // is still hidden. Leave gallery transitions and already
+                // activated windows on their usual handoff paths.
                 bool startFull = !RootGrid.IsLoaded && AppConfig.Browse.WindowDisplay == 2;
                 if (startFull) HoldInitialWindow();
+                bool prepareFull = startFull && _captionPending && _initialReveal != null && !AppWindow.IsVisible;
                 if (!RootGrid.IsLoaded) Viewer.EnsureRenderer(startup);
-                EnterViewerMode();
+                EnterViewerMode(prepareFull: prepareFull);
                 _list?.Dispose();
                 _list = null;
                 RefreshFilmstripSource();
@@ -953,9 +993,15 @@ public sealed partial class MainWindow : Window
                 _shownIndex = -1;
                 _currentPath = path;
                 openingBox = PreviewBox();
+                // Until the normal caption is extended the client is shorter
+                // by its height. Never request a smaller preview as a result.
+                if (prepareFull)
+                    openingBox.Height = Math.Max(openingBox.Height, (uint)Math.Max(0, AppWindow.Size.Height));
                 openingPreview = new(TaskCreationOptions.RunContinuationsAsynchronously);
                 _openingPreview = openingPreview;
                 RequestPreview(path, -1, openingBox);
+                // Decoding and display detection overlap the presenter switch.
+                if (prepareFull) SetDisplay(2);
             }
 
             var list = new NativeImageList();
@@ -1110,7 +1156,7 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private void EnterViewerMode(int? requestedDisplay = null)
+    private void EnterViewerMode(int? requestedDisplay = null, bool prepareFull = false)
     {
         _galleryIdle?.Stop();
         if (_trimmedPreviews)
@@ -1133,13 +1179,14 @@ public sealed partial class MainWindow : Window
         TreeGlassButton.Visibility = Visibility.Visible;
         Viewer.Visibility = Visibility.Visible;
         Viewer.WarmUpRenderer();
-        StatusBar.Visibility = requestedDisplay is 1 or 2 ? Visibility.Collapsed : Visibility.Visible;
+        StatusBar.Visibility = prepareFull || requestedDisplay is 1 or 2 ? Visibility.Collapsed : Visibility.Visible;
         EditButton.Visibility = _editing ? Visibility.Collapsed : Visibility.Visible;
         PrevGlassButton.Visibility = Visibility.Visible;
         NextGlassButton.Visibility = Visibility.Visible;
         InfoGlassButton.Visibility = Visibility.Visible;
         UpdateBackButton();
         UpdateFloatingBackdropMode();
+        if (prepareFull) return;
         // Prepare the target canvas without resizing the gallery first.
         if (requestedDisplay is 1 or 2)
         {
