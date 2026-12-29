@@ -7,6 +7,7 @@ using Microsoft.UI.Xaml.Printing;
 using Windows.Foundation;
 using Windows.Graphics.Printing;
 using WinRT.Interop;
+using Yaiv.App.Controls;
 using Yaiv.App.Imaging;
 using Yaiv.App.Interop;
 
@@ -15,6 +16,7 @@ namespace Yaiv.App;
 public sealed partial class MainWindow
 {
     private PhotoPrintJob? _printJob;
+    private bool _useDesktopPrinting;
 
     private async Task PrintCurrentAsync()
     {
@@ -72,13 +74,26 @@ public sealed partial class MainWindow
         _galleryDialogOpen = true;
         try
         {
-            var result = PrintPreviewHost.IsHighIntegrity()
-                ? await PrintPreviewHost.ShowAsync(this, title, bitmap)
-                : await ShowWindowsPrintAsync(hwnd, title, bitmap, this);
-            if (_closing || result == PrintResult.Finished) return;
-            ShowHint(result == PrintResult.Unavailable
-                ? "无法打开打印，请检查 Windows 打印服务和可用打印机"
-                : "打印未完成，请检查打印机状态");
+            if (!_useDesktopPrinting)
+            {
+                var result = PrintPreviewHost.IsHighIntegrity()
+                    ? await PrintPreviewHost.ShowAsync(this, title, bitmap)
+                    : await ShowWindowsPrintAsync(hwnd, title, bitmap, this);
+                if (_closing || result == PrintResult.Finished) return;
+                if (result != PrintResult.Unavailable)
+                {
+                    ShowHint("打印未完成，请检查打印机状态");
+                    return;
+                }
+
+                // Only fall back if the system never received the document.
+                if (face != _ddsIndex || !IsShownFile(path, sequence)) return;
+                _useDesktopPrinting = true;
+            }
+
+            if (!_closing && RootGrid.XamlRoot is { } root)
+                await PhotoPrintDialog.ShowAsync(root, RootGrid.ActualTheme, hwnd, title, bitmap,
+                    active => ModalScrim.Opacity = active ? 1.0 : 0.0);
         }
         catch (Exception)
         {
@@ -86,6 +101,7 @@ public sealed partial class MainWindow
         }
         finally
         {
+            ModalScrim.Opacity = 0.0;
             _galleryDialogOpen = false;
         }
     }

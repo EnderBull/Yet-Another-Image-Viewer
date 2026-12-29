@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<UserControl
+    x:Class="Yaiv.App.Controls.PhotoPrintDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    IsTabStop="False">
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled">
+        <Grid x:Name="LayoutGrid" ColumnSpacing="24" RowSpacing="12" Padding="0,2,4,2">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition x:Name="OptionsColumn" Width="334"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <StackPanel x:Name="DeviceOptionsContainer" Spacing="14">
+                <Grid ColumnSpacing="8" ColumnDefinitions="*,Auto">
+                    <ComboBox x:Name="PrinterList" Header="打印机" HorizontalAlignment="Stretch"
+                              PlaceholderText="正在查找打印机…" IsEnabled="False"/>
+                    <Button x:Name="Preferences" Grid.Column="1" Content="属性…"
+                            VerticalAlignment="Bottom" IsEnabled="False"/>
+                </Grid>
+                <StackPanel Spacing="14">
+                    <ComboBox x:Name="PaperList" Header="纸张大小" HorizontalAlignment="Stretch"/>
+                    <Grid ColumnDefinitions="*,*" ColumnSpacing="12">
+                        <ComboBox x:Name="Orientation" Header="方向" HorizontalAlignment="Stretch">
+                            <x:String>纵向</x:String>
+                            <x:String>横向</x:String>
+                        </ComboBox>
+                        <NumberBox x:Name="Copies" Grid.Column="1" Header="份数" Value="1" Minimum="1"
+                                   Maximum="999" SpinButtonPlacementMode="Inline" SmallChange="1"/>
+                    </Grid>
+                    <ComboBox x:Name="Sizing" Header="照片大小" SelectedIndex="0" HorizontalAlignment="Stretch">
+                        <x:String>适合可打印区域（完整显示）</x:String>
+                        <x:String>填满可打印区域（居中裁切）</x:String>
+                        <x:String>自定义缩放</x:String>
+                    </ComboBox>
+                    <Grid x:Name="ZoomPanel" Visibility="Collapsed" ColumnDefinitions="*,52" ColumnSpacing="10">
+                        <Slider x:Name="Zoom" Minimum="10" Maximum="200" Value="100" StepFrequency="1"
+                                AutomationProperties.Name="相对于适合大小的百分比"/>
+                        <TextBlock x:Name="ZoomText" Grid.Column="1" VerticalAlignment="Center" TextAlignment="Right"/>
+                    </Grid>
+                    <CheckBox x:Name="Monochrome" Content="以灰度打印"/>
+                </StackPanel>
+                <TextBlock x:Name="Status" TextWrapping="Wrap" FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           AutomationProperties.LiveSetting="Polite"/>
+            </StackPanel>
+
+            <Grid x:Name="PreviewPanel" Grid.Column="1" RowDefinitions="Auto,*,Auto"
+                  RowSpacing="10" MinHeight="364">
+                <Grid ColumnDefinitions="Auto,*" ColumnSpacing="16">
+                    <TextBlock Text="打印预览"/>
+                    <TextBlock x:Name="FileName" Grid.Column="1" TextTrimming="CharacterEllipsis"
+                               TextAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                </Grid>
+                <Border Grid.Row="1" CornerRadius="8" Background="#20687B95"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}" BorderThickness="1">
+                    <Grid x:Name="PreviewHost" MinHeight="260">
+                        <Canvas x:Name="Paper" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                Background="White" Visibility="Collapsed" UseLayoutRounding="False">
+                            <Canvas x:Name="Printable" UseLayoutRounding="False">
+                                <Image x:Name="Photo" Stretch="Fill" UseLayoutRounding="False"
+                                       AutomationProperties.Name="照片打印预览"/>
+                            </Canvas>
+                        </Canvas>
+                        <ProgressRing x:Name="Busy" Width="30" Height="30" IsActive="True"/>
+                    </Grid>
+                </Border>
+                <TextBlock x:Name="Summary" Grid.Row="2" HorizontalAlignment="Center"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}" FontSize="12"/>
+            </Grid>
+        </Grid>
+    </ScrollViewer>
+</UserControl>
