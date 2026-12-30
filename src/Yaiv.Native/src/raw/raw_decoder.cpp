@@ -200,13 +200,16 @@ DecodeResult DecodeDng(std::string_view path, const core::DecodeRequest& request
                                    request.applyExifOrientation, cancelled,
                                    const_cast<core::CancellationToken*>(&request.cancel), &frame);
     std::unique_ptr<void, YaivDngFree> owner(frame.owner, reader.release);
-    file.bytes = {};
+    decltype(file.bytes){}.swap(file.bytes);
     if (request.cancel.IsCancelled() || status == LIBRAW_CANCELLED_BY_CALLBACK)
         return Make(DecodeStatus::Cancelled, "cancelled");
     if (status == LIBRAW_UNSUFFICIENT_MEMORY) return Make(DecodeStatus::OutOfMemory, "DNG: out of memory");
     if (status != LIBRAW_SUCCESS || !owner || !frame.pixels || !frame.width || !frame.height)
         return Make(DecodeStatus::Unsupported, "DNG: unsupported or damaged RAW");
-    return RenderRaw(path, request, refPreview, frame.pixels, frame.width, frame.height, frame.fullWidth, frame.fullHeight);
+    auto result = RenderRaw(path, request, refPreview, frame.pixels, frame.width, frame.height,
+                            frame.fullWidth, frame.fullHeight);
+    result.image.expensiveDngPreview = request.quality == core::QualityTier::Preview;
+    return result;
 }
 
 DecodeResult DecodeLibRawPreview(std::string_view utf8Path, const core::DecodeRequest& request) {
@@ -305,10 +308,10 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         // JPEG XL has no native LibRaw unpacker. Preserve an uncompressed
         // camera preview as a tone reference before unpack() resets the state.
         libraw_decoder_info_t decoder{};
-        if (status == LIBRAW_SUCCESS && dng && !refPreview.Valid() &&
+        const bool jxl = status == LIBRAW_SUCCESS && dng &&
             raw->get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name &&
-            std::string_view(decoder.decoder_name) == "jxl_dng_load_raw_placeholder()" &&
-            raw->imgdata.thumbnail.twidth && raw->imgdata.thumbnail.theight) {
+            std::string_view(decoder.decoder_name) == "jxl_dng_load_raw_placeholder()";
+        if (jxl && !refPreview.Valid() && raw->imgdata.thumbnail.twidth && raw->imgdata.thumbnail.theight) {
             core::DecodeRequest ref;
             ref.quality = core::QualityTier::Preview;
             ref.format = core::PixelFormat::Bgra8Premultiplied;
@@ -320,6 +323,11 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
             if (result.status == DecodeStatus::Ok) refPreview = std::move(result.image.frame);
         }
         if (request.cancel.IsCancelled()) return Make(DecodeStatus::Cancelled, "cancelled");
+        // The placeholder always fails after allocating a sensor buffer.
+        if (jxl) {
+            raw.reset();
+            return DecodeDng(utf8Path, request, file, refPreview);
+        }
         if (status == LIBRAW_SUCCESS) status = raw->unpack();
         if (request.cancel.IsCancelled() || status == LIBRAW_CANCELLED_BY_CALLBACK)
             return Make(DecodeStatus::Cancelled, "cancelled");

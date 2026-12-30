@@ -16,6 +16,27 @@ foreach(obj IN LISTS names)
     file(GLOB_RECURSE unit "${raw}/src/${name}.cpp")
     list(APPEND units ${unit})
 endforeach()
+# The stock serial AHD loop only polls once per entire row of tiles. Keep
+# LibRaw's existing cancellation cleanup, but check at each tile boundary.
+set(ahdSource "${raw}/src/demosaic/ahd_demosaic.cpp")
+file(READ "${ahdSource}" ahd)
+set(firstStep "ahd_interpolate_green_h_and_v(top, left, rgb);")
+string(FIND "${ahd}" "${firstStep}" ahdOffset)
+if(ahdOffset LESS 0)
+    message(FATAL_ERROR "Unexpected LibRaw AHD loop")
+endif()
+string(REPLACE "../../internal/dcraw_defs.h" "internal/dcraw_defs.h" ahd "${ahd}")
+string(REPLACE "${firstStep}" [=[
+            if (left > 2 && callbacks.progress_cb &&
+                callbacks.progress_cb(callbacks.progresscb_data, LIBRAW_PROGRESS_INTERPOLATE,
+                                      top - 2, height - 7)) {
+                terminate_flag = 1;
+                break;
+            }
+            ahd_interpolate_green_h_and_v(top, left, rgb);]=] ahd "${ahd}")
+file(CONFIGURE OUTPUT ahd_demosaic.cpp CONTENT "${ahd}" @ONLY)
+list(REMOVE_ITEM units "${ahdSource}")
+list(APPEND units "${CMAKE_CURRENT_BINARY_DIR}/ahd_demosaic.cpp")
 file(GLOB sdk "${dng}/*.cpp")
 list(REMOVE_ITEM sdk "${dng}/dng_validate.cpp")
 # This reader needs neither XMP sidecar handling nor metadata editing.

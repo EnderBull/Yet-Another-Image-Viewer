@@ -161,6 +161,7 @@ private:
     std::optional<FrameKey> AstroDetailLocked(std::uint64_t budget, std::uint64_t used) const;
     bool CanPrefetchLocked() const;
     bool RapidJpegLocked() const;
+    bool HeavyDngLocked() const;
     bool RequestViableLocked(const FrameKey& key) const;
     bool NeedsDecodeLocked(const FrameKey& key) const;
     bool InflightLocked(const FrameKey& key) const;

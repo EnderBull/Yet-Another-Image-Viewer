@@ -155,6 +155,8 @@ struct DecodedImage {
     std::string formatName;  // e.g. "JPEG"
     float contentPeakNits = 0.0f;  // HDR frames: robust brightest level (nits), 0 = SDR / unknown
     SourceFileVersion sourceVersion{};
+    // Internal scheduling hint, never part of the public image flags.
+    bool expensiveDngPreview = false;
 };
 
 struct DecodeResult {

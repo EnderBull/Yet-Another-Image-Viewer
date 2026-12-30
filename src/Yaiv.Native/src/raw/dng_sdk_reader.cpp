@@ -1,23 +1,84 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dng_sdk_reader.h"
 
-#include <chrono>
+#include <algorithm>
 #include <array>
-#include <thread>
+#include <chrono>
+#include <future>
 #include <memory>
 #include <mutex>
+#include <string_view>
+#include <thread>
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
 #include <libraw/libraw.h>
 #include <dng_host.h>
+#include <dng_area_task.h>
 #include <dng_abort_sniffer.h>
 #include <dng_exceptions.h>
 
 namespace {
-// Lane zero is reserved for full/large images in the threaded build.
+// Keep full renders separate from bounded background previews.
 // A non-thread-safe SDK must serialize even host construction and teardown.
 std::timed_mutex sdkLock;
 #if defined(YAIV_DNG_CONCURRENT) && qDNGThreadSafe
 std::array<std::timed_mutex, 3> previewLocks;
+constexpr unsigned maxReaders = 6;
+
+bool HasHeadroom(std::uint64_t estimate) {
+    MEMORYSTATUSEX mem{sizeof(mem)};
+    // Allow for a full render, background previews and display conversion,
+    // leaving at least 2 GiB for the desktop. Unknown memory => serial.
+    return GlobalMemoryStatusEx(&mem) &&
+           std::min(mem.ullAvailPhys, mem.ullAvailPageFile) > (2ull << 30) + 4 * estimate;
+}
+
+// SDK 1.7.1 gives each reader a 16x16 work item. Its synchronized queue
+// assigns compressed tiles and checks the abort sniffer between tiles.
+// Keep other area tasks (including camera opcodes) in their original order.
+struct TileHost final : dng_host {
+    uint32 threads = 1;
+    explicit TileHost(dng_abort_sniffer* cancel) : dng_host(nullptr, cancel) {}
+    uint32 PerformAreaTaskThreads() override { return threads; }
+    void PerformAreaTask(dng_area_task& task, const dng_rect& area, dng_area_task_progress* progress) override {
+        const auto n = area.W() / 16;
+        if (threads < 2 || progress || n < 2 || n > threads || n > maxReaders || n > task.MaxThreads() ||
+            area != dng_rect(0, 0, 16, 16 * n) || !task.Name() || std::string_view(task.Name()) != "dng_read_tiles_task") {
+            dng_host::PerformAreaTask(task, area, progress);
+            return;
+        }
+        const auto tile = task.FindTileSize(area);
+        task.Start(n, area, tile, &Allocator(), Sniffer());
+        auto run = [&](uint32 i) {
+            task.ProcessOnThread(i, dng_rect(0, 16 * i, 16, 16 * (i + 1)), tile, Sniffer(), nullptr);
+        };
+        // Futures join even when a decoder throws or navigation cancels.
+        std::array<std::future<void>, maxReaders - 1> workers;
+        for (uint32 i = 1; i < n; ++i) workers[i - 1] = std::async(std::launch::async, run, i);
+        run(0);
+        for (uint32 i = 1; i < n; ++i) workers[i - 1].get();
+        task.Finish(n);
+    }
+};
 #endif
+
+struct Reader final : LibRaw {
+    Reader() : LibRaw(0) {}
+    void ReleaseSensor() {
+        // dcraw_process is finished. Only imgdata.image and the transfer
+        // curve are needed by make_mem_image. Use LibRaw's own allocator.
+        auto& buffer = imgdata.rawdata.raw_alloc;
+        if (buffer && buffer != imgdata.image) {
+            free(buffer);
+            buffer = nullptr;
+        }
+    }
+};
 struct Cancel final : dng_abort_sniffer {
     YaivDngCancel check;
     void* token;
@@ -49,8 +110,12 @@ extern "C" __declspec(dllexport) int yaiv_dng_read(
         }
 #endif
         if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+#if defined(YAIV_DNG_CONCURRENT) && qDNGThreadSafe
+        TileHost host(&cancel);
+#else
         dng_host host(nullptr, &cancel);
-        auto raw = std::make_unique<LibRaw>(0);
+#endif
+        auto raw = std::make_unique<Reader>();
         raw->set_dng_host(&host);
         raw->set_progress_handler(Cancel::Progress, &cancel);
         raw->imgdata.rawparams.use_dngsdk = LIBRAW_DNG_ALL;
@@ -71,37 +136,45 @@ extern "C" __declspec(dllexport) int yaiv_dng_read(
 #if defined(YAIV_DNG_CONCURRENT) && qDNGThreadSafe
         const auto& sizes = raw->imgdata.sizes;
         const auto pixels = std::uint64_t(sizes.raw_width) * sizes.raw_height;
-        if (half && pixels && pixels <= 12000000 && size <= 32u * 1024 * 1024 &&
-            raw->imgdata.idata.filters && !raw->is_floating_point()) {
+        const bool bayer = raw->imgdata.idata.filters && !raw->is_floating_point();
+        const auto cpu = std::max(1u, std::thread::hardware_concurrency());
+        const auto estimate = pixels * (bayer ? 24ull : 48ull) + size;
+        if (half && pixels && pixels <= 64000000 && size <= 128u * 1024 * 1024 && bayer) {
+            const unsigned slots = pixels <= 12000000 ? 3 : cpu >= 8 ? 2 : 1;
             // No large sensor buffers have been allocated yet. Keep a worker
             // available for the foreground and do not queue behind a full RAW.
-            for (;;) {
-                for (auto& slot : previewLocks) {
-                    std::unique_lock<std::timed_mutex> candidate(slot, std::try_to_lock);
+            while (HasHeadroom(estimate)) {
+                for (unsigned i = 0; i < slots; ++i) {
+                    std::unique_lock<std::timed_mutex> candidate(previewLocks[i], std::try_to_lock);
                     if (candidate) { lock = std::move(candidate); break; }
                 }
                 if (lock.owns_lock()) break;
                 if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
                 std::this_thread::sleep_for(std::chrono::milliseconds(4));
             }
-        } else {
+        }
+        if (!lock.owns_lock()) {
             while (!lock.try_lock_for(std::chrono::milliseconds(8))) {
                 if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
             }
         }
         if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+        if (pixels >= 8000000 && HasHeadroom(estimate))
+            host.threads = std::clamp(cpu / (half ? 4u : 2u), 1u, half ? 3u : maxReaders);
 #endif
         // Linear JXL DNG can require per-plane polynomials (OpcodeList2)
         // before white balance. For CFA, keep LibRaw's active-area handling.
         if (!raw->imgdata.idata.filters && raw->imgdata.idata.colors == 3)
             raw->imgdata.rawparams.options |= LIBRAW_RAWOPTIONS_DNG_STAGE2_IFPRESENT;
         status = raw->unpack();
+        if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
         if (status) return status;
         if (!(raw->imgdata.process_warnings & LIBRAW_WARN_DNGSDK_PROCESSED)) return LIBRAW_FILE_UNSUPPORTED;
         const auto w = raw->imgdata.sizes.width, h = raw->imgdata.sizes.height;
         status = raw->dcraw_process();
         if (status) return status;
         if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+        raw->ReleaseSensor();
         auto* image = raw->dcraw_make_mem_image(&status);
         if (!image || status || image->type != LIBRAW_IMAGE_BITMAP || image->colors != 3 ||
             image->bits != 16 || !image->width || !image->height ||

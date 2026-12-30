@@ -48,6 +48,7 @@ internal sealed class ImageLoader : IDisposable
     private readonly object _gate = new();
 
     private PreviewJob? _pendingPreview;
+    private DecodeCancellation? _dngPreview;
     private bool _previewWorkerRunning;
     private DecodedFrame? _readyPreview;
     private bool _previewDeliveryQueued;
@@ -71,6 +72,7 @@ internal sealed class ImageLoader : IDisposable
             {
                 return;
             }
+            _dngPreview?.Cancel();
             _pendingPreview = new PreviewJob(sequence, index, path,
                 Math.Clamp(maxWidth, 1u, MaxTextureEdge), Math.Clamp(maxHeight, 1u, MaxTextureEdge));
             if (!_previewWorkerRunning)
@@ -125,6 +127,18 @@ internal sealed class ImageLoader : IDisposable
         }
     }
 
+    // Once the indexed cache takes over, even a first-frame sensor decode
+    // must yield to navigation. The worker still owns the native flag.
+    public void CancelDngPreview()
+    {
+        lock (_gate)
+        {
+            _dngPreview?.Cancel();
+            if (_pendingPreview?.Path.EndsWith(".dng", StringComparison.OrdinalIgnoreCase) == true)
+                _pendingPreview = null;
+        }
+    }
+
     public void Dispose()
     {
         lock (_gate)
@@ -134,6 +148,7 @@ internal sealed class ImageLoader : IDisposable
                 return;
             }
             _disposed = true;
+            _dngPreview?.Cancel();
             _pendingPreview = null;
             _fullCancellation?.Cancel();
             _fullCancellation = null;
@@ -147,6 +162,7 @@ internal sealed class ImageLoader : IDisposable
         while (true)
         {
             PreviewJob job;
+            DecodeCancellation? cancellation = null;
             lock (_gate)
             {
                 if (_disposed || _pendingPreview is null)
@@ -156,12 +172,25 @@ internal sealed class ImageLoader : IDisposable
                 }
                 job = _pendingPreview;
                 _pendingPreview = null;
+                if (job.Path.EndsWith(".dng", StringComparison.OrdinalIgnoreCase))
+                    _dngPreview = cancellation = new DecodeCancellation();
             }
 
-            DecodedFrame frame = DecodeSafe(job.Sequence, job.Index, job.Path, job.MaxWidth, job.MaxHeight, null, isFull: false);
+            DecodedFrame frame = DecodeSafe(job.Sequence, job.Index, job.Path, job.MaxWidth, job.MaxHeight, cancellation, isFull: false);
 
             lock (_gate)
             {
+                if (cancellation != null)
+                {
+                    _dngPreview = null;
+                    bool cancelled = cancellation.IsCancelled;
+                    cancellation.Dispose();
+                    if (cancelled)
+                    {
+                        frame.Dispose();
+                        continue;
+                    }
+                }
                 if (_disposed)
                 {
                     frame.Dispose();

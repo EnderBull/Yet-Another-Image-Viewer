@@ -57,6 +57,7 @@ int IndexOf(const std::string& path) {
 
 class FakeDecoder {
 public:
+    bool heavyDng = false;
     std::atomic<int> calls{0};
     std::atomic<int> cancelled{0};
     std::atomic<int> concurrent{0};
@@ -111,6 +112,7 @@ public:
         r.image.sourceHeight = kFullEdge;
         r.image.flags = full ? kImageFlagNone : kImageFlagDownscaled;
         r.image.formatName = "FAKE";
+        r.image.expensiveDngPreview = heavyDng && !full && path.ends_with(".dng");
         r.status = DecodeStatus::Ok;
         return r;
     }
@@ -282,6 +284,32 @@ TEST_CASE("prefetch engine: default worker count is clamp(cores - 2, 2, 12)") {
     CHECK_EQ(PrefetchEngine::DefaultWorkerCount(8), 6);
     CHECK_EQ(PrefetchEngine::DefaultWorkerCount(14), 12);
     CHECK_EQ(PrefetchEngine::DefaultWorkerCount(128), 12);
+}
+
+TEST_CASE("prefetch engine: sensor previews respect memory, direction and mixed neighbours") {
+    auto paths = MakePaths(40);
+    for (auto& p : paths) p.replace(p.size() - 3, 3, "dng");
+    paths[15] = "frame_00015.jpg";
+    Harness h(64, 4000000);
+    h.decoder.heavyDng = true;
+    h.engine->SetList(paths, 10);
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    const std::set<std::int64_t> expected{9, 10, 11, 12, 15};
+    CHECK(h.CachedPreviews() == expected);
+    REQUIRE(h.engine->SetCurrent(9));
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    CHECK(h.CachedPreviews().count(7) == 1);
+    CHECK(h.CachedPreviews().count(6) == 0);
+    Harness tight(64, 100000);
+    tight.decoder.heavyDng = true;
+    tight.engine->SetList(paths, 10);
+    REQUIRE(tight.engine->WaitForIdle(5000ms));
+    const std::set<std::int64_t> limited{10, 11, 15};
+    CHECK(tight.CachedPreviews() == limited);
+    Harness fast(64, 100000);
+    fast.engine->SetList(paths, 10);
+    REQUIRE(fast.engine->WaitForIdle(5000ms));
+    CHECK_EQ(fast.CachedPreviews().size(), 12u);
 }
 
 TEST_CASE("prefetch engine: normal window around the current image, biased to the travel direction") {

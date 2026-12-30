@@ -1284,6 +1284,7 @@ public sealed partial class MainWindow : Window
         AdvanceViewSequence();
         CancelLuminance(clear: true);
         _loader.CancelFull();
+        _loader.CancelDngPreview();
         _awaitFullIndex = -1;
         _cache.SetCurrent(index);
         if (TryPresentFromCache(index, path, playback: false))

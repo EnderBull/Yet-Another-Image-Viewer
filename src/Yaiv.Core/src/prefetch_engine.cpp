@@ -583,10 +583,22 @@ std::optional<FrameKey> PrefetchEngine::NextCandidateLocked() {
     double worst = 0.0;
     bool worstKnown = false;
 
+    const bool heavyDng = HeavyDngLocked();
     auto consider = [&](std::int64_t offset) -> std::optional<FrameKey> {
         const std::int64_t index = current_ + offset * direction_;
         if (!IndexValidLocked(index)) {
             return std::nullopt;
+        }
+        // A missing embedded preview can turn every speculative neighbour into
+        // a full sensor read. Keep the next two and one reverse preview warm,
+        // without changing the lookahead for JPEGs in the same directory.
+        if (heavyDng && offset != 0 && ExtractExtension(paths_[index]) == "dng") {
+            const bool tight = memory_ && memory_->availablePhysical < 3 * kGiB;
+            if (offset > (tight ? 1 : 2) || offset < (tight ? 0 : -1)) return std::nullopt;
+            const auto active = std::count_if(inflight_.begin(), inflight_.end(), [](const auto& j) {
+                return j->key.tier == QualityTier::Preview && ExtractExtension(j->path) == "dng";
+            });
+            if (active >= (tight ? 1 : 2)) return std::nullopt;
         }
         const FrameKey key = KeyLocked(index, QualityTier::Preview);
         if (InflightLocked(key) || !NeedsDecodeLocked(key)) {
@@ -700,6 +712,12 @@ std::optional<FrameKey> PrefetchEngine::AstroDetailLocked(std::uint64_t budget, 
     return std::nullopt;
 }
 
+bool PrefetchEngine::HeavyDngLocked() const {
+    if (!IndexValidLocked(current_) || ExtractExtension(paths_[current_]) != "dng") return false;
+    const auto frame = cache_.Find(KeyLocked(current_, QualityTier::Preview));
+    return frame && frame->Ok() && frame->image->expensiveDngPreview;
+}
+
 bool PrefetchEngine::RapidJpegLocked() const {
     return !burst_ && !astroGrid_ && adjacentTaps_ >= 3 && IndexValidLocked(current_) &&
            std::chrono::steady_clock::now() - lastTap_ < std::chrono::milliseconds(110) &&
@@ -786,6 +804,8 @@ bool PrefetchEngine::RelevantLocked(const Job& job) const {
             (job.key.index == current_ + direction_ || (!burst_ && job.key.index == current_ - direction_)));
     }
     const std::int64_t ahead = (job.key.index - current_) * direction_;
+    if ((ahead < -1 || ahead > 2) && HeavyDngLocked() && ExtractExtension(job.path) == "dng")
+        return false;
     if (burst_) {
         return ahead >= 0 && ahead <= config_.burstMaxLookahead;
     }

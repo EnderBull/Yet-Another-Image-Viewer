@@ -512,6 +512,7 @@ public sealed partial class MainWindow
         SetInfoOpen(false);
         SetTreeOpen(false);
         _loader.CancelFull();
+        _loader.CancelDngPreview();
         _dwellTimer.Stop();
         _awaitIndex = -1;
         _awaitFullIndex = -1;
