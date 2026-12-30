@@ -882,7 +882,7 @@ public sealed partial class MainWindow
 
         var copyImage = new MenuFlyoutItem
         {
-            Text = "复制图片",
+            Text = _book is null ? "复制图片和原文件" : "复制图片",
             Icon = new FontIcon { Glyph = "\uE8C8" },
             KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyImage),
         };
@@ -891,6 +891,10 @@ public sealed partial class MainWindow
 
         if (_book is null)
         {
+            var pixelsOnly = new MenuFlyoutItem { Text = "仅复制图片" };
+            pixelsOnly.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence, includeFile: false);
+            menu.Items.Add(pixelsOnly);
+
             var copyFile = new MenuFlyoutItem
             {
                 Text = "复制文件",

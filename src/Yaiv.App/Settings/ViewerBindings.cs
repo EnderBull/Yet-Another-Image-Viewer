@@ -19,7 +19,7 @@ internal sealed class ViewerBindings
     internal static readonly string[] Names = ["无操作", "适应窗口 / 原大", "上一张", "下一张", "详细信息",
         "适应窗口", "原大 1:1", "适应宽度", "顺时针旋转", "逆时针旋转", "无边框", "全屏", "编辑", "关闭当前窗口",
         "返回缩略图库", "第一张", "最后一张", "目录树", "锁定缩放和位置", "天文九宫格", "打开图片", "另存为", "打印",
-        "复制图片", "复制文件路径", "播放 / 暂停", "上一帧", "下一帧", "打开设置", "切换全屏图片信息"];
+        "复制图片和原文件", "复制文件路径", "播放 / 暂停", "上一帧", "下一帧", "打开设置", "切换全屏图片信息"];
     internal static readonly (string Title, ViewAction[] Actions)[] Groups =
     [
         ("图片导航", [ViewAction.Previous, ViewAction.Next, ViewAction.First, ViewAction.Last, ViewAction.Gallery]),

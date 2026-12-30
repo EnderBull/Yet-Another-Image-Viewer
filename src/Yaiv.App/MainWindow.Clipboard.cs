@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics.Imaging;
+using Windows.Storage;
 using Windows.Storage.Streams;
 using Yaiv.App.Interop;
 
@@ -14,7 +15,7 @@ public sealed partial class MainWindow
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 
-    private async Task CopyCurrentImageAsync(string path, int sequence)
+    private async Task CopyCurrentImageAsync(string path, int sequence, bool includeFile = true)
     {
         if (AnyDialogOpen || !IsShownFile(path, sequence)) return;
         if (_copyingImage)
@@ -29,35 +30,49 @@ public sealed partial class MainWindow
             // Capture the displayed sub-image now. Decode static images independently
             // of the current preview, zoom, window resolution or docked panels.
             uint clipboard = GetClipboardSequenceNumber();
+            includeFile &= _book is null; // Never expose an extracted archive page.
             int face = _ddsIndex;
             bool linear = ImageIsAstronomical && _fitsLinear;
             if (Viewer.SourceWidth * (double)Viewer.SourceHeight > MaxCopyPixels)
             {
-                ShowHint("图片过大，请先缩小后再复制");
+                if (includeFile) await CopyDisplayedFileAsync(path, sequence);
+                else ShowHint("图片过大，请先缩小后再复制");
                 return;
             }
             ShowHint("正在复制图片…");
             using var picture = CapturePicture(path);
             using var stream = await picture.EncodeAsync();
-            if (!IsShownFile(path, sequence) || face != _ddsIndex || linear != (ImageIsAstronomical && _fitsLinear)) return;
-            if (stream is null)
+            StorageFile? original = null;
+            if (includeFile && stream != null)
             {
-                ShowHint("无法复制这张图片，请尝试另存为");
-                return;
+                try { original = await StorageFile.GetFileFromPathAsync(path); }
+                catch (Exception) { /* A shell-inaccessible path can still supply pixels. */ }
             }
-            // A newer copy operation in another application must win.
+            if (!IsShownFile(path, sequence) || face != _ddsIndex || linear != (ImageIsAstronomical && _fitsLinear)) return;
+            // A newer copy operation in another application must win, even on file-only fallback.
             if (GetClipboardSequenceNumber() != clipboard)
             {
                 ShowHint("剪贴板已更新，已取消本次复制");
+                return;
+            }
+            if (stream is null)
+            {
+                if (includeFile) await CopyDisplayedFileAsync(path, sequence);
+                else ShowHint("无法复制这张图片，请尝试另存为");
                 return;
             }
             var package = new DataPackage();
             var reference = RandomAccessStreamReference.CreateFromStream(stream);
             package.SetBitmap(reference);
             package.SetData("PNG", stream.CloneStream());
+            if (original != null)
+            {
+                package.RequestedOperation = DataPackageOperation.Copy;
+                package.SetStorageItems([original], readOnly: true);
+            }
             Clipboard.SetContent(package);
             Clipboard.Flush();
-            ShowHint("已复制图片");
+            ShowHint(original != null ? "已复制图片和原文件" : includeFile ? "已复制图片，无法附带原文件" : "已复制图片");
         }
         catch (Exception)
         {
