@@ -102,13 +102,19 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 
 ## 下载与安装
 
-前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.7.3-x64.exe`。也可以下载同名 ZIP，解压后运行其中的安装程序。
+前往 [**GitHub Releases**](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/latest) 下载并运行 `Yaiv-Setup-1.7.4-x64.exe`。也可以下载同名 ZIP，解压后运行其中的安装程序。
 
 - 支持 **Windows 11 x64**，建议使用仍受微软支持的系统版本。安装器的最低系统版本为 Build 22000。 [微软的 .NET 系统支持列表](https://learn.microsoft.com/dotnet/core/install/windows#supported-versions)
 - 安装包包含 Windows App SDK 和**微软官方签名的 `.NET 10` x64 运行时**。安装程序会检查运行时的关键文件，已满足要求时跳过安装。
 - 安装时可选择单用户或所有用户，并注册图片文件关联候选。已有 .NET 10 x64 运行时的电脑可以免管理员进行单用户安装；首次安装运行时需要管理员授权。
 
 可在「设置 → 关于」手动检查更新、查看最近成功检查时间、忽略某一版的自动提醒或关闭自动检查。启动约 15 秒后在后台查询 GitHub 最新正式版，成功后 24 小时内复用结果，断网后自动重试。发现新版后，可在应用内查看说明并下载，支持取消和重试。盯帧会核对文件大小、SHA-256 和更新签名，验证通过后由你确认是否启动安装向导。
+
+### [1.7.4 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.7.4)
+
+- 支持 JPEG XL 压缩的 DNG，改善大量此类文件的缩略图加载、连续浏览和高像素拜耳原片的全分辨率解码。
+- 单图看图时按 Ctrl+C，向资源管理器粘贴原文件，向支持的文档和聊天框粘贴图片。接收方优先选择附件时，可用右键菜单的「仅复制图片」。
+- 随应用提供微软 OpenMP 运行库，修复部分新系统无法加载解码器的问题。
 
 ### [1.7.3 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.7.3)
 

@@ -199,6 +199,20 @@ try {
     if ((Get-FileHash -LiteralPath (Join-Path $stageDir 'Yaiv.Dng.dll')).Hash -ne $dngHash) {
         throw 'DNG reader differs from the tested build.'
     }
+    # Yaiv.Native imports VCOMP140 even on machines without Visual Studio.
+    # Use the app-local x64 redistributable only, never a System32 copy.
+    $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+    $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+    if (!$vs) { throw 'Visual C++ x64 build tools not found.' }
+    $openmp = Get-ChildItem -Path "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.OpenMP\vcomp140.dll" -File |
+        Sort-Object { $_.VersionInfo.FileVersionRaw } -Descending | Select-Object -First 1
+    if (!$openmp) { throw 'Missing Visual C++ x64 OpenMP redistributable.' }
+    $runtime = Join-Path $stageDir 'vcomp140.dll'
+    Copy-Item -LiteralPath $openmp.FullName -Destination $runtime
+    $signature = Get-AuthenticodeSignature -LiteralPath $runtime
+    if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch '(^|,\s*)O=Microsoft Corporation(,|$)') {
+        throw 'Invalid Microsoft OpenMP redistributable signature.'
+    }
     $codecShare = Join-Path $cacheRoot 'vcpkg-installed\x64-windows-static\share'
     $notices = Join-Path $stageDir 'licenses'
     $null = New-Item -ItemType Directory -Path $notices -Force
