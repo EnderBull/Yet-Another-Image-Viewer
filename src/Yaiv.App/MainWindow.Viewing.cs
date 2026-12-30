@@ -297,6 +297,7 @@ public sealed partial class MainWindow
             case ViewAction.CopyImage when _currentPath is { } path: _ = CopyCurrentImageAsync(path, _sequence); break;
             case ViewAction.CopyPath: CopyCurrentPathToClipboard(); break;
             case ViewAction.PlayPause when _animation != null: ToggleAnimationPlayback(); break;
+            case ViewAction.PlayPause when _liveMoviePath != null: ToggleLivePhotoPlayback(); break;
             case ViewAction.PreviousFrame when _animation != null: StepAnimation(-1); break;
             case ViewAction.NextFrame when _animation != null: StepAnimation(1); break;
             case ViewAction.Settings: _ = ShowSettingsAsync(); break;

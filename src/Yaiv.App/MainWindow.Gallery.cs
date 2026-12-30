@@ -508,6 +508,7 @@ public sealed partial class MainWindow
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         StopAnimationPlayback();
+        StopLivePhotoPlayback();
         HideFilmstrip();
         SetInfoOpen(false);
         SetTreeOpen(false);

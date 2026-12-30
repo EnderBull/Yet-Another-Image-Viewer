@@ -112,6 +112,19 @@ public sealed partial class MainWindow : Window
     private bool _animationHooked;
     private bool _waitingForFirstFrame;
     private long _animationLastTicks;
+    // Live Photo (still + paired QuickTime movie): UI thread only.
+    private string? _liveMoviePath;
+    private bool _livePlaying;
+    private bool _liveMuted;
+    private int _liveProbeGeneration;
+    private LivePhotoMode _liveMode = LivePhotoMode.Live;
+    private bool _liveForcesSdr;
+    private bool _hdrBeforeLive = true;
+    private int _liveExposureGeneration;
+    private string? _liveExposurePath;
+    private byte[]? _liveExposurePixels;
+    private int _liveExposureWidth;
+    private int _liveExposureHeight;
     private IReadOnlyList<NativeSubImage> _icoSizes = Array.Empty<NativeSubImage>();
     private DecodeCancellation? _vectorRequest;
     private bool _viewerSettingsApplied;
@@ -179,6 +192,7 @@ public sealed partial class MainWindow : Window
         using var startup = new ImageViewer.StartupDevice(initialPath);
         InitializeComponent();
         (AppConfig, _singleInstanceHost) = resolveLaunch();
+        _liveMuted = AppConfig.Browse.LivePhotoMuted;
 
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
         _dwellTimer = CreateTimer(DwellDelay, OnDwellElapsed);
@@ -271,6 +285,8 @@ public sealed partial class MainWindow : Window
             if (Viewer.HasPresentedImage) CompleteGalleryHandoff();
         };
         Viewer.DisplayIssue += (_, message) => ShowHint(message);
+        Viewer.LivePlaybackEnded += OnLivePlaybackEnded;
+        Viewer.LivePlaybackFailed += OnLivePlaybackFailed;
         StatusBar.SizeChanged += (_, _) => UpdateStatusBarLayout();
 
         TreeGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
@@ -337,6 +353,7 @@ public sealed partial class MainWindow : Window
             CancelLuminance();
             UnhookPump();
             StopAnimationPlayback();
+            StopLivePhotoPlayback();
             _dwellTimer.Stop();
             _hintTimer.Stop();
             _holdTimer.Stop();
@@ -963,6 +980,7 @@ public sealed partial class MainWindow : Window
                 if (book == null) return;
                 ReleaseHeldKey();
                 StopAnimationPlayback();
+                StopLivePhotoPlayback();
                 SetBook(book);
                 path = book.First;
             }
@@ -973,6 +991,7 @@ public sealed partial class MainWindow : Window
                 // New target: stop playback and give the old folder's frames back to the OS now.
                 ReleaseHeldKey();
                 StopAnimationPlayback();
+                StopLivePhotoPlayback();
                 _awaitIndex = -1;
                 _awaitFullIndex = -1;
                 _cache?.Clear();
@@ -1275,6 +1294,7 @@ public sealed partial class MainWindow : Window
         WarmFolder(direction);
         _ddsPending?.Cancel();
         StopAnimationPlayback();  // the old animation must not draw over the next picture
+        StopLivePhotoPlayback();  // the old Live Photo movie must not play over the next picture
         if (_cache is null)
         {
             RequestPreview(path, index);
@@ -1997,6 +2017,7 @@ public sealed partial class MainWindow : Window
         QueuePhotoInfo();
         if (!Viewer.HasImage || Viewer.HasPresentedImage) CompleteGalleryHandoff();
         StopAnimationPlayback();
+        ResetLivePhoto();
         ResetDds(image);
         _icoSizes = Array.Empty<NativeSubImage>();
         _astroImageFormat = image is { IsAstronomical: true } ? image.FormatName : null;
@@ -2025,6 +2046,10 @@ public sealed partial class MainWindow : Window
         if (!playback)
         {
             StartShownImageTools(path);
+            if (image is not null && !_shownAnimated)
+            {
+                StartLivePhotoProbe(path);
+            }
         }
         UpdateImageTools();
         WatchAstroGridDetail(playback);
@@ -2044,20 +2069,24 @@ public sealed partial class MainWindow : Window
 
     private void UpdateImageTools()
     {
+        SyncLiveSdrOverride();
         bool animation = _animation is not null;
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
+        bool live = _liveMoviePath is not null;
         ViewLockButton.IsEnabled = Viewer.HasImage && !AstroGridActive;
         AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
         DdsViewButton.Visibility = _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
         HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
+        LiveButton.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+        LiveMuteButton.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         FitsButton.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
         UpdateAstroGridButton(fits);
         BackgroundButton.Visibility = alpha ? Visibility.Visible : Visibility.Collapsed;
-        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits || _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits || live || _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
 
         if (fits)
         {
@@ -2067,27 +2096,49 @@ public sealed partial class MainWindow : Window
                 : $"{_astroImageFormat}：自动拉伸（Auto-STF），点击切换原始线性亮度");
         }
 
+        HdrButton.IsEnabled = !_liveForcesSdr;
         if (hdr)
         {
-            bool hdrOut = Viewer.DisplayIsHdr && Viewer.HdrOutputEnabled;
+            bool hdrOut = Viewer.DisplayIsHdr && Viewer.HdrOutputEnabled && !_liveForcesSdr;
             HdrButtonText.Text = hdrOut ? "HDR" : "SDR";
             string key = hdrOut ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush";
             if (Application.Current.Resources.TryGetValue(key, out object? brush) && brush is Brush b)
             {
                 HdrButtonText.Foreground = b;
             }
-            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(HdrButton, Viewer.DisplayIsHdr
-                ? (hdrOut ? "HDR 输出中，点击切换 SDR 对比" : "SDR 对比中（色调映射），点击恢复 HDR")
-                : "当前显示器未开启 HDR：以 SDR 色调映射显示");
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(HdrButton, _liveForcesSdr
+                ? "Live 持续播放模式仅显示 SDR"
+                : Viewer.DisplayIsHdr
+                    ? (hdrOut ? "HDR 输出中，点击切换 SDR 对比" : "SDR 对比中（色调映射），点击恢复 HDR")
+                    : "当前显示器未开启 HDR：以 SDR 色调映射显示");
         }
         if (alpha)
         {
             Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(BackgroundButton, $"透明底色：{BackgroundName(Viewer.CanvasBackground)}（点击切换）");
         }
+        if (live)
+        {
+            string modeLabel = LiveModeLabel(_liveMode);
+            LiveButtonText.Text = modeLabel;
+            LiveButtonIcon.Glyph = _livePlaying ? "\ue71a" : "\ue768";  // Stop : Play
+            string liveTip = _livePlaying ? $"停止 {modeLabel}"
+                : _liveMode == LivePhotoMode.Off ? "Live 关闭（右键选择模式）"
+                : $"播放 {modeLabel}";
+            SetViewTip(LiveButton, liveTip, ViewAction.PlayPause);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LiveButton, liveTip);
+            bool liveHasSound = _liveMode == LivePhotoMode.Live;
+            LiveMuteIcon.Glyph = (_liveMuted || !liveHasSound) ? "\ue74f" : "\ue767";  // Mute : Volume
+            LiveMuteButton.IsEnabled = liveHasSound;
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(LiveMuteButton,
+                !liveHasSound ? "仅 Live 模式有声音（Loop / Bounce / Long Exposure 静音）"
+                : _liveMuted ? "Live 声音：已静音（点击开启声音）" : "Live 声音：开（点击静音）");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LiveMuteButton, "切换 Live 声音");
+        }
         if (animation)
         {
             UpdateAnimationStatus();
         }
+        UpdateLiveModeChecks();
         UpdateStatusBarLayout();
     }
 
@@ -2110,7 +2161,10 @@ public sealed partial class MainWindow : Window
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
-        bool hasTools = anim || ico || hdr || alpha || fits || _ddsCount > 1;
+        bool live = _liveMoviePath is not null;
+        bool hasTools = anim || ico || hdr || alpha || fits || live || _ddsCount > 1;
+        string liveLabel = LiveModeLabel(_liveMode);
+        double liveW = live ? 24.0 + Math.Max(4, liveLabel.Length) * 7.2 : 0.0;
 
         double formatW = Math.Max(34.0, (FormatText.Text?.Length ?? 3) * 7.2 + 6.0);
         const double resW = 108.0;
@@ -2153,6 +2207,7 @@ public sealed partial class MainWindow : Window
                 if (_ddsCount > 1) toolsW += 132.0;
                 if (ico) toolsW += 98.0;
                 if (hdr) toolsW += 50.0;
+                if (live) toolsW += liveW + 34.0;
                 if (fits) toolsW += (_fitsLinear ? 58.0 : 70.0) + (AstroGridActive ? 105.0 : 58.0);
                 if (alpha) toolsW += 38.0;
                 toolsW += 16.0; // divider + spacing
@@ -2250,6 +2305,11 @@ public sealed partial class MainWindow : Window
 
     private void HdrButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_liveForcesSdr)
+        {
+            ShowHint("Live 持续播放模式仅显示 SDR");
+            return;
+        }
         bool hdrOut = !Viewer.HdrOutputEnabled;
         Viewer.HdrOutputEnabled = hdrOut;
         AppConfig.Viewer.HdrOutput = hdrOut;
@@ -2546,6 +2606,252 @@ public sealed partial class MainWindow : Window
     private void AnimPrevButton_Click(object sender, RoutedEventArgs e) => StepAnimation(-1);
 
     private void AnimNextButton_Click(object sender, RoutedEventArgs e) => StepAnimation(+1);
+
+    // ---- Live Photo (still + paired QuickTime movie) ---------------------------------
+
+    private static string LiveModeLabel(LivePhotoMode mode) => mode switch
+    {
+        LivePhotoMode.Loop => "Loop",
+        LivePhotoMode.Bounce => "Bounce",
+        LivePhotoMode.LongExposure => "Long Exposure",
+        LivePhotoMode.Off => "Live Off",
+        _ => "Live",
+    };
+
+    private void ResetLivePhoto()
+    {
+        _liveProbeGeneration++;
+        StopLivePhotoPlayback(refresh: false);
+        _liveMoviePath = null;
+    }
+
+    private async void StartLivePhotoProbe(string path)
+    {
+        int generation = ++_liveProbeGeneration;
+        int sequence = _shownSequence;
+        string? movie = null;
+        try
+        {
+            movie = await Task.Run(() => LivePhoto.FindPairedMovie(path));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            movie = null;
+        }
+        if (generation != _liveProbeGeneration || sequence != _shownSequence || sequence != _sequence || _playing)
+        {
+            return;
+        }
+        _liveMoviePath = movie;
+        UpdateImageTools();
+    }
+
+    /// <summary>
+    /// Left click / Space: toggles playback of the selected effect. The button label keeps
+    /// showing the selected mode; only its leading icon indicates playing / stopped.
+    /// Live Off does nothing: Space / the button never start playback in that mode.
+    /// </summary>
+    private void ToggleLivePhotoPlayback()
+    {
+        if (_liveMoviePath is null || _editing || _editorStarting || _liveMode == LivePhotoMode.Off)
+        {
+            return;
+        }
+        if (_livePlaying)
+        {
+            StopLivePhotoPlayback();
+        }
+        else
+        {
+            StartLiveEffect();
+        }
+    }
+
+    private void LiveButton_Click(object sender, RoutedEventArgs e) => ToggleLivePhotoPlayback();
+
+    /// <summary>Right-click menu: switches the effect (or Live Off) for the current Live Photo.</summary>
+    private void LiveModeItem_Click(object sender, RoutedEventArgs e)
+    {
+        if (ReferenceEquals(sender, LiveModeOffItem))
+        {
+            _liveMode = LivePhotoMode.Off;
+            StopLivePhotoPlayback(refresh: false);
+            UpdateImageTools();
+            return;
+        }
+        _liveMode = ReferenceEquals(sender, LiveModeLoopItem) ? LivePhotoMode.Loop
+            : ReferenceEquals(sender, LiveModeBounceItem) ? LivePhotoMode.Bounce
+            : ReferenceEquals(sender, LiveModeLongItem) ? LivePhotoMode.LongExposure
+            : LivePhotoMode.Live;
+        if (_liveMoviePath is null)
+        {
+            UpdateImageTools();
+            return;
+        }
+        StopLivePhotoPlayback(refresh: false);
+        StartLiveEffect();
+    }
+
+    private void StartLiveEffect()
+    {
+        if (_liveMoviePath is not { } movie || _editing || _editorStarting)
+        {
+            return;
+        }
+        if (_liveMode == LivePhotoMode.Off || !Viewer.HasPresentedImage || _animation != null)
+        {
+            return;
+        }
+        if (_liveMode == LivePhotoMode.LongExposure)
+        {
+            StartLongExposure(movie);
+            return;
+        }
+        Viewer.StopLivePhoto();
+        _liveExposureGeneration++;
+        LivePhotoPlayMode playMode = _liveMode switch
+        {
+            LivePhotoMode.Loop => LivePhotoPlayMode.Loop,
+            LivePhotoMode.Bounce => LivePhotoPlayMode.Bounce,
+            _ => LivePhotoPlayMode.Once,
+        };
+        if (Viewer.PlayLivePhoto(movie, _liveMuted, playMode))
+        {
+            _livePlaying = true;
+            UpdateImageTools();
+        }
+        else
+        {
+            _livePlaying = false;
+            UpdateImageTools();
+            ShowHint("无法播放 Live 视频");
+        }
+    }
+
+    private async void StartLongExposure(string movie)
+    {
+        int generation = ++_liveExposureGeneration;
+        _livePlaying = true;
+        Viewer.StopLivePhoto();
+        if (_liveExposurePixels is null || !string.Equals(_liveExposurePath, movie, StringComparison.OrdinalIgnoreCase))
+        {
+            UpdateImageTools();
+            ShowHint("正在生成 Long Exposure…");
+            LivePhoto.LongExposureResult? result = null;
+            try
+            {
+                result = await Task.Run(() => LivePhoto.RenderLongExposureAsync(movie));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                result = null;
+            }
+            if (generation != _liveExposureGeneration || _liveMoviePath is null ||
+                !string.Equals(_liveMoviePath, movie, StringComparison.OrdinalIgnoreCase) ||
+                !_livePlaying || _liveMode != LivePhotoMode.LongExposure)
+            {
+                return;
+            }
+            if (result is not { } rendered)
+            {
+                _livePlaying = false;
+                UpdateImageTools();
+                ShowHint("无法生成 Long Exposure 效果");
+                return;
+            }
+            _liveExposurePath = movie;
+            _liveExposurePixels = rendered.Pixels;
+            _liveExposureWidth = rendered.Width;
+            _liveExposureHeight = rendered.Height;
+        }
+        if (!Viewer.ShowLiveStill(_liveExposurePixels, _liveExposureWidth, _liveExposureHeight))
+        {
+            _livePlaying = false;
+            UpdateImageTools();
+            ShowHint("无法显示 Long Exposure 效果");
+            return;
+        }
+        UpdateImageTools();
+    }
+
+    private void StopLivePhotoPlayback(bool refresh = true)
+    {
+        _liveExposureGeneration++;
+        bool wasPlaying = _livePlaying;
+        _livePlaying = false;
+        Viewer.StopLivePhoto();
+        if (wasPlaying && refresh)
+        {
+            UpdateImageTools();
+        }
+    }
+
+    private void ToggleLivePhotoMuted()
+    {
+        _liveMuted = !_liveMuted;
+        Viewer.SetLiveMuted(_liveMuted);
+        AppConfig.Browse.LivePhotoMuted = _liveMuted;
+        if (!AppConfig.TrySave(out string? error))
+        {
+            ShowHint($"设置保存失败：{error}");
+        }
+        UpdateImageTools();
+    }
+
+    private void OnLivePlaybackEnded()
+    {
+        if (!_livePlaying)
+        {
+            return;
+        }
+        _livePlaying = false;
+        UpdateImageTools();
+    }
+
+    private void OnLivePlaybackFailed(string message)
+    {
+        Debug.WriteLine($"[LivePhoto] playback failed: {message}");
+        _liveExposureGeneration++;
+        bool wasPlaying = _livePlaying;
+        _livePlaying = false;
+        if (wasPlaying)
+        {
+            UpdateImageTools();
+        }
+        ShowHint("无法播放 Live 视频（可能需要安装 HEVC 视频扩展）");
+    }
+
+    private void UpdateLiveModeChecks()
+    {
+        LiveModeLiveItem.IsChecked = _liveMode == LivePhotoMode.Live;
+        LiveModeLoopItem.IsChecked = _liveMode == LivePhotoMode.Loop;
+        LiveModeBounceItem.IsChecked = _liveMode == LivePhotoMode.Bounce;
+        LiveModeLongItem.IsChecked = _liveMode == LivePhotoMode.LongExposure;
+        LiveModeOffItem.IsChecked = _liveMode == LivePhotoMode.Off;
+    }
+
+    /// <summary>Loop / Bounce / Long Exposure show SDR only; restores the user's HDR setting afterwards.</summary>
+    private void SyncLiveSdrOverride()
+    {
+        bool force = _livePlaying &&
+            _liveMode is LivePhotoMode.Loop or LivePhotoMode.Bounce or LivePhotoMode.LongExposure;
+        if (force == _liveForcesSdr)
+        {
+            return;
+        }
+        _liveForcesSdr = force;
+        if (force)
+        {
+            _hdrBeforeLive = Viewer.HdrOutputEnabled;
+            Viewer.HdrOutputEnabled = false;
+        }
+        else
+        {
+            Viewer.HdrOutputEnabled = _hdrBeforeLive;
+        }
+    }
+
+    private void LiveMuteButton_Click(object sender, RoutedEventArgs e) => ToggleLivePhotoMuted();
 
     // ---- multi-size ICO -------------------------------------------------------------
 
@@ -3227,6 +3533,7 @@ public sealed partial class MainWindow : Window
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         HideFilmstrip();
+        StopLivePhotoPlayback();
         SetInfoOpen(false);
         SetTreeOpen(false);
         int status = NativeStatus.Failed;
