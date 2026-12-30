@@ -73,3 +73,7 @@ python scripts/test_jxl_dng.py .cache/windows-build/Release/bin/Yaiv.Native.dll 
 - 以 1.7.3 正式版对照，16 份普通样本的预览和完整解码共 32 项尺寸、格式、标记及像素散列一致。包括 DNG、NEF、ARW、RW2、JPG、PNG、JP2、EXR、HDR、AVIF、APNG、FITS 和 XISF。动图这里比较首帧。JPG 实际采集均按顺序显示 1～103，最后 90 次输入 2969.4 → 2970.0 ms。普通首图 684、658 → 650、682 ms，全屏 538、540 → 565、557 ms，新版全屏这两次略慢，样本不足以认定稳定回退。补测四轮后，合计六次全屏首图中位数 604.5 → 561 ms，未见稳定回退。所有启动测试的立即翻页响应 13～30 ms。见 `*-matrix.log`、`order-*.log`、`speed.log`、`extra.log`。
 - 键鼠及按住放大、压缩包、跨目录、更新识别、文件保护、双屏、全屏、无边框、欢迎页、异常图和两次打印取消回归通过。Windows 沙盒禁用网络和共享剪贴板，用候选程序集的 FileClipboard 验证复制、图库多选剪切标记、拒绝覆盖已变化的剪贴板及跨进程读取。通过 Windows Shell 的 paste 命令粘贴并核对原件和副本哈希。见 `private/out/`。右键菜单实体点击沿用作者验证，未接管用户鼠标。
 - 未取得作者使用的 JCam 和松下 S5II 原始样片，建议补测实拍色彩、不同裁切和大规模无预览高像素连翻。完整精解仍有秒级成本。Ctrl+C 保持原行为，多格式组合粘贴只做评估，未改动。Phase 27 暂缓。
+
+### 试用交接
+
+- 2026-12-30，作者原始提交 814c18c，双亲合并提交 70cdc8e，集成修正 3d528a3。`main` 已在本地快进合并，GitHub 远端合并待确认。工作区「启动 盯帧」已备份并指向 `.cache/pr17/trial/Yaiv.exe`，版本 1.7.4-test.1+3d528a3。最终目录复核原生库和 XBF、官方雪景颜色、96 张图库首末跳转通过。证据见 `trialcheck.log`、`verified-trial.json` 和 `shortcut.json`。试用编号仅供本地识别，未定下次正式版本号。未制安装包、未发版。Phase 27 继续暂缓。
