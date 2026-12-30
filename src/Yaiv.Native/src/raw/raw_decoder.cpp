@@ -25,6 +25,11 @@
 
 #if defined(YAIV_HAVE_LIBRAW)
 #include "libraw_preview.h"
+#include "dng_sdk_reader.h"
+#include <windows.h>
+#include <filesystem>
+
+extern "C" IMAGE_DOS_HEADER __ImageBase;
 #endif
 
 namespace yaiv::native::raw {
@@ -131,6 +136,77 @@ struct ProcessedImage {
     }
 };
 
+DecodeResult RenderRaw(std::string_view utf8Path, const core::DecodeRequest& request, core::FrameBuffer& refPreview,
+                       const std::uint16_t* rgb16, std::uint32_t bufferWidth, std::uint32_t bufferHeight,
+                       std::uint32_t width, std::uint32_t height) {
+    const core::RawToneCurve curve = core::FitRawToneCurve(
+        rgb16, bufferWidth, bufferHeight, refPreview.Valid() ? &refPreview : nullptr);
+    refPreview = {};
+
+    const bool toScRgb = request.allowHdrPromotion || request.format == core::PixelFormat::Rgba16FloatPremultiplied;
+    core::FrameBuffer frame =
+        core::ApplyRawToneCurve(rgb16, bufferWidth, bufferHeight, curve, toScRgb, request.cancel);
+    if (request.cancel.IsCancelled()) {
+        return Make(DecodeStatus::Cancelled, "cancelled");
+    }
+    if (!frame.Valid()) {
+        return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
+    }
+
+    core::DecodedImage image;
+    image.frame = std::move(frame);
+    image.formatName = Upper(core::ExtractExtension(utf8Path));
+    image.flags |= core::kImageFlagHighBitDepth;
+    // dcraw_make_mem_image already applied the flip: the buffer is upright.
+    if (codecs::FinishFrame(image, 1, width, height, request) != DecodeStatus::Ok ||
+        !codecs::ApplyFormatPolicy(image, request)) {
+        return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
+    }
+    DecodeResult r;
+    r.status = DecodeStatus::Ok;
+    r.image = std::move(image);
+    return r;
+}
+
+// Load the optional, separately built SDK only beside this module. The returned
+// samples remain owned by the allocating runtime until rendering has finished.
+struct DngReader {
+    YaivDngRead read = nullptr;
+    YaivDngFree release = nullptr;
+    DngReader() {
+        wchar_t path[32768];
+        const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, 32768);
+        if (!length || length >= 32768) return;
+        const auto dll = std::filesystem::path(path).parent_path() / L"Yaiv.Dng.dll";
+        const auto module = LoadLibraryExW(dll.c_str(), nullptr,
+                                           LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module) return;
+        read = reinterpret_cast<YaivDngRead>(GetProcAddress(module, "yaiv_dng_read"));
+        release = reinterpret_cast<YaivDngFree>(GetProcAddress(module, "yaiv_dng_free"));
+    }
+};
+
+DecodeResult DecodeDng(std::string_view path, const core::DecodeRequest& request, codecs::FileBytes& file,
+                       core::FrameBuffer& refPreview) {
+    static const DngReader reader;
+    if (!reader.read || !reader.release) return Make(DecodeStatus::Unsupported, "DNG SDK unavailable");
+    auto cancelled = [](void* token) -> int {
+        return static_cast<const core::CancellationToken*>(token)->IsCancelled();
+    };
+    YaivDngFrame frame{};
+    const int status = reader.read(file.bytes.data(), file.bytes.size(), request.quality == core::QualityTier::Preview,
+                                   request.applyExifOrientation, cancelled,
+                                   const_cast<core::CancellationToken*>(&request.cancel), &frame);
+    std::unique_ptr<void, YaivDngFree> owner(frame.owner, reader.release);
+    file.bytes = {};
+    if (request.cancel.IsCancelled() || status == LIBRAW_CANCELLED_BY_CALLBACK)
+        return Make(DecodeStatus::Cancelled, "cancelled");
+    if (status == LIBRAW_UNSUFFICIENT_MEMORY) return Make(DecodeStatus::OutOfMemory, "DNG: out of memory");
+    if (status != LIBRAW_SUCCESS || !owner || !frame.pixels || !frame.width || !frame.height)
+        return Make(DecodeStatus::Unsupported, "DNG: unsupported or damaged RAW");
+    return RenderRaw(path, request, refPreview, frame.pixels, frame.width, frame.height, frame.fullWidth, frame.fullHeight);
+}
+
 DecodeResult DecodeLibRawPreview(std::string_view utf8Path, const core::DecodeRequest& request) {
     const std::string format = Upper(core::ExtractExtension(utf8Path));
     // Try LibRaw's vendor thumbnail before the heavier half-size demosaic.
@@ -222,11 +298,20 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         p.highlight = 0;      // clean clip without magenta highlight artefacts
         p.user_flip = request.applyExifOrientation ? -1 : 0;
         raw->set_progress_handler(LibRawProgress, const_cast<core::CancellationToken*>(&request.cancel));
-        if (raw->open_buffer(file.bytes.data(), file.bytes.size()) != LIBRAW_SUCCESS || raw->unpack() != LIBRAW_SUCCESS) {
-            return Make(DecodeStatus::Unsupported, "LibRaw: unsupported or damaged RAW");
-        }
-        if (request.cancel.IsCancelled()) {
+        int status = raw->open_buffer(file.bytes.data(), file.bytes.size());
+        const bool dng = raw->imgdata.idata.dng_version || core::ExtractExtension(utf8Path) == "dng";
+        if (status == LIBRAW_SUCCESS) status = raw->unpack();
+        if (request.cancel.IsCancelled() || status == LIBRAW_CANCELLED_BY_CALLBACK)
             return Make(DecodeStatus::Cancelled, "cancelled");
+        if (status == LIBRAW_UNSUFFICIENT_MEMORY) return Make(DecodeStatus::OutOfMemory, "RAW: out of memory");
+        if (status != LIBRAW_SUCCESS) {
+            // The standard LibRaw build only has a placeholder for compression 52546.
+            // Retry from the same bytes, preserving all file identity and cache keys.
+            if (dng) {
+                raw.reset();
+                return DecodeDng(utf8Path, request, file, refPreview);
+            }
+            return Make(DecodeStatus::Unsupported, "LibRaw: unsupported or damaged RAW");
         }
         const std::uint32_t rawWidth = raw->imgdata.sizes.width;
         const std::uint32_t rawHeight = raw->imgdata.sizes.height;
@@ -248,38 +333,12 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         raw->recycle();
         file.bytes = {};
 
-        const auto* rgb16 = reinterpret_cast<const std::uint16_t*>(out.image->data);
-        const core::RawToneCurve curve = core::FitRawToneCurve(
-            rgb16, out.image->width, out.image->height, refPreview.Valid() ? &refPreview : nullptr);
-        refPreview = {};
-
-        const bool toScRgb = request.allowHdrPromotion || request.format == core::PixelFormat::Rgba16FloatPremultiplied;
-        core::FrameBuffer frame =
-            core::ApplyRawToneCurve(rgb16, out.image->width, out.image->height, curve, toScRgb, request.cancel);
-        if (request.cancel.IsCancelled()) {
-            return Make(DecodeStatus::Cancelled, "cancelled");
-        }
-        if (!frame.Valid()) {
-            return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
-        }
-
-        core::DecodedImage image;
-        image.frame = std::move(frame);
-        image.formatName = Upper(core::ExtractExtension(utf8Path));
-        image.flags |= core::kImageFlagHighBitDepth;
-        // dcraw_make_mem_image already applied the flip: the buffer is upright.
         const std::uint32_t width = halfSize && rawWidth != 0 && rawHeight != 0
                                         ? (axesSwapped ? rawHeight : rawWidth) : out.image->width;
         const std::uint32_t height = halfSize && rawWidth != 0 && rawHeight != 0
                                          ? (axesSwapped ? rawWidth : rawHeight) : out.image->height;
-        if (codecs::FinishFrame(image, 1, width, height, request) != DecodeStatus::Ok ||
-            !codecs::ApplyFormatPolicy(image, request)) {
-            return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
-        }
-        DecodeResult r;
-        r.status = DecodeStatus::Ok;
-        r.image = std::move(image);
-        return r;
+        return RenderRaw(utf8Path, request, refPreview, reinterpret_cast<const std::uint16_t*>(out.image->data),
+                         out.image->width, out.image->height, width, height);
     } catch (const std::bad_alloc&) {
         return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
     } catch (...) {

@@ -880,6 +880,39 @@ public sealed partial class MainWindow
             }
         }
 
+        var copyImage = new MenuFlyoutItem
+        {
+            Text = "复制图片",
+            Icon = new FontIcon { Glyph = "\uE8C8" },
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyImage),
+        };
+        copyImage.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence);
+        menu.Items.Add(copyImage);
+
+        if (_book is null)
+        {
+            var copyFile = new MenuFlyoutItem
+            {
+                Text = "复制文件",
+                Icon = new FontIcon { Glyph = "\uE8A5" },
+            };
+            copyFile.Click += (_, _) => _ = CopyDisplayedFileAsync(currentPath, sequence);
+            menu.Items.Add(copyFile);
+        }
+
+        var copyPath = new MenuFlyoutItem
+        {
+            Text = "复制路径",
+            Icon = new FontIcon { Glyph = "\uE8C8" },
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyPath),
+        };
+        copyPath.Click += (_, _) =>
+        {
+            if (IsShownFile(currentPath, sequence)) CopyCurrentPathToClipboard();
+        };
+        menu.Items.Add(copyPath);
+        menu.Items.Add(new MenuFlyoutSeparator());
+
         if (_book == null)
         {
             menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
@@ -936,25 +969,6 @@ public sealed partial class MainWindow
             }
         };
         if (_book == null) menu.Items.Add(delete);
-        menu.Items.Add(new MenuFlyoutSeparator());
-
-        var copyImage = new MenuFlyoutItem
-        {
-            Text = "复制图片",
-            Icon = new FontIcon { Glyph = "\uE8C8" },
-            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyImage),
-        };
-        copyImage.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence);
-        menu.Items.Add(copyImage);
-
-        var copyPath = new MenuFlyoutItem
-        {
-            Text = "复制路径",
-            Icon = new FontIcon { Glyph = "\uE8C8" },
-            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(Settings.ViewAction.CopyPath),
-        };
-        copyPath.Click += (_, _) => CopyCurrentPathToClipboard();
-        menu.Items.Add(copyPath);
 
         menu.ShowAt(Viewer, new FlyoutShowOptions { Position = position });
     }

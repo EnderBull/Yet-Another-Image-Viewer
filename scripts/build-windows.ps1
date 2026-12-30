@@ -26,7 +26,8 @@ param(
     [switch]$SkipTests,
     [switch]$SkipApp,
     [switch]$RequireReleaseCodecs,
-    [switch]$Run
+    [switch]$Run,
+    [string]$DngReaderDll
 )
 
 Set-StrictMode -Version Latest
@@ -143,6 +144,10 @@ if ((Test-Path $vcpkgToolchain) -and (Test-Path (Join-Path $vcpkgInstalled 'x64-
     )
 } elseif ($RequireReleaseCodecs) {
     throw 'Release codecs require the vcpkg toolchain and x64-windows-static packages. Follow the dependency setup in README.md.'
+}
+if ($DngReaderDll) {
+    $reader = (Resolve-Path -LiteralPath $DngReaderDll -ErrorAction Stop).Path
+    $cmakeArgs += "-DYAIV_DNG_READER_DLL=$reader"
 }
 Invoke-Checked 'cmake' $cmakeArgs
 
