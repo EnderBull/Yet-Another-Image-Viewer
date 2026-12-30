@@ -15,6 +15,7 @@ desktop.ini
 # Project local caches & worktrees
 .cache/
 .worktrees/
+/scripts/__pycache__/
 /RAW TEST/
 
 # .NET / C# / WinUI 3

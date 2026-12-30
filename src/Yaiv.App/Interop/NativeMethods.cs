@@ -1022,6 +1022,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_decode_thumbnail", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int DecodeThumbnail(string utf8Path, uint maxEdge, int useDiskCache, int* cancelFlag, out nint image);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_probe_dng_thumbnail", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial int ProbeDngThumbnail(string utf8Path, uint maxEdge, int useDiskCache, int* cancelFlag, out nint image);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_pick_folder", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int PickFolder(nint ownerHwnd, string? utf8Title, string? utf8InitialDir, byte* buffer,
                                          int bufferSize, out int requiredSize);

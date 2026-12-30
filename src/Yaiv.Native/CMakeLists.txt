@@ -152,6 +152,7 @@ if(TARGET libraw::raw_r)
     set(YAIV_DNG_READER_DLL "" CACHE FILEPATH "Optional x64 LibRaw/Adobe DNG SDK reader")
     if(YAIV_DNG_READER_DLL)
         configure_file("${YAIV_DNG_READER_DLL}" "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/Yaiv.Dng.dll" COPYONLY)
+        target_compile_definitions(Yaiv.Native PRIVATE YAIV_DNG_READER=1)
     endif()
 endif()
 

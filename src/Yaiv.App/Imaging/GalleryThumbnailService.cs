@@ -45,11 +45,12 @@ internal sealed class GalleryThumbnailService : IDisposable
         public required string Path { get; init; }
         public required uint DecodeEdge { get; init; }
         public int Priority { get; set; }
+        public bool Refine { get; set; }
         public bool Running { get; set; }
         public DecodeCancellation Cancellation { get; } = new();
     }
 
-    private sealed record Entry(string Path, WriteableBitmap Bitmap, long Bytes, uint SourceWidth, uint SourceHeight);
+    private sealed record Entry(string Path, WriteableBitmap Bitmap, long Bytes, uint SourceWidth, uint SourceHeight, bool Temporary);
 
     public GalleryThumbnailService(DispatcherQueue dispatcher)
     {
@@ -127,7 +128,7 @@ internal sealed class GalleryThumbnailService : IDisposable
         var keep = new Dictionary<string, int>(wanted.Count, StringComparer.Ordinal);
         foreach ((string path, int priority) in wanted)
         {
-            if (!_entries.ContainsKey(path) && !_failed.Contains(path))
+            if ((!_entries.TryGetValue(path, out var cached) || cached.Value.Temporary) && !_failed.Contains(path))
             {
                 keep[path] = keep.TryGetValue(path, out int p) ? Math.Min(p, priority) : priority;
             }
@@ -277,7 +278,36 @@ internal sealed class GalleryThumbnailService : IDisposable
             try
             {
                 if (!ArchiveBook.Ready(job.Path)) { status = NativeStatus.Failed; }
-                else status = NativeGallery.DecodeThumbnail(job.Path, job.DecodeEdge, _useDiskCache && ArchiveBook.For(job.Path) == null, job.Cancellation, out image);
+                else
+                {
+                    bool disk = _useDiskCache && ArchiveBook.For(job.Path) == null;
+                    if (!job.Refine && job.Path.EndsWith(".dng", StringComparison.OrdinalIgnoreCase))
+                    {
+                        status = NativeGallery.DecodeThumbnail(job.Path, job.DecodeEdge, disk, job.Cancellation,
+                                                              out image, probeDng: true);
+                        if (image is not null && (image.Info.Flags & NativeImageFlags.ThumbCache) == 0)
+                        {
+                            // Return to the queue so other cards can paint before we develop this RAW.
+                            NativeImage preview = image;
+                            if (!_dispatcher.TryEnqueue(DispatcherQueuePriority.Low, () => Deliver(job, preview, true)))
+                                preview.Dispose();
+                            lock (_gate)
+                            {
+                                if (_jobs.TryGetValue(job.Path, out var current) && ReferenceEquals(current, job))
+                                {
+                                    job.Refine = true;
+                                    job.Running = false;
+                                    Monitor.PulseAll(_gate);
+                                }
+                                else job.Cancellation.Dispose();
+                            }
+                            continue;
+                        }
+                    }
+                    else status = NativeStatus.Failed;
+                    if (image is null && !job.Cancellation.IsCancelled)
+                        status = NativeGallery.DecodeThumbnail(job.Path, job.DecodeEdge, disk, job.Cancellation, out image);
+                }
             }
             catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
             {
@@ -299,37 +329,46 @@ internal sealed class GalleryThumbnailService : IDisposable
     {
         lock (_gate)
         {
-            return _jobs.TryGetValue(job.Path, out Job? current) && ReferenceEquals(current, job)
-                && _jobs.Remove(job.Path);
+            if (!_jobs.TryGetValue(job.Path, out var current) || !ReferenceEquals(current, job)) return false;
+            _jobs.Remove(job.Path);
+            if (job.Refine) Monitor.PulseAll(_gate);
+            return true;
         }
     }
 
     private Job? PickLocked()
     {
         Job? best = null;
+        bool refining = false;
         foreach (Job job in _jobs.Values)
         {
-            if (!job.Running && !job.Cancellation.IsCancelled && (best is null || job.Priority < best.Priority))
+            refining |= job.Refine && job.Running;
+            if (!job.Running && !job.Cancellation.IsCancelled &&
+                (best is null || (best.Refine != job.Refine ? !job.Refine : job.Priority < best.Priority)))
             {
                 best = job;
             }
         }
-        return best;
+        // One background development at a time. Keep workers free for scrolling.
+        return refining && best?.Refine == true ? null : best;
     }
 
     /// <summary>UI thread: native frame -> WriteableBitmap, LRU insert / evict, notify.</summary>
-    private void Deliver(Job job, NativeImage? image)
+    private void Deliver(Job job, NativeImage? image, bool temporary = false)
     {
         string path = job.Path;
         using (image)
         {
-            if (!Retire(job))
+            if (temporary)
             {
-                return;
+                lock (_gate)
+                    if (!_jobs.TryGetValue(path, out var current) || !ReferenceEquals(job, current)) return;
             }
+            else if (!Retire(job)) return;
             WriteableBitmap? bitmap = image is not null ? BitmapBridge.ToWriteableBitmap(image, null) : null;
             if (bitmap is null || image is null)
             {
+                if (temporary) return;
                 if (_failed.Count >= MaxFailures)
                 {
                     _failed.Clear();
@@ -344,7 +383,7 @@ internal sealed class GalleryThumbnailService : IDisposable
                     _bytes -= old.Value.Bytes;
                 }
                 long bytes = (long)bitmap.PixelWidth * bitmap.PixelHeight * 4;
-                _entries[path] = _lru.AddFirst(new Entry(path, bitmap, bytes, image.Info.SourceWidth, image.Info.SourceHeight));
+                _entries[path] = _lru.AddFirst(new Entry(path, bitmap, bytes, image.Info.SourceWidth, image.Info.SourceHeight, temporary));
                 _bytes += bytes;
                 while ((_bytes > MaxBytes || _entries.Count > MaxEntries) && _lru.Last is { } last)
                 {

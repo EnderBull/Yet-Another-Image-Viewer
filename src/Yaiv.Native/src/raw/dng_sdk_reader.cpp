@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "dng_sdk_reader.h"
 
+#include <chrono>
+#include <array>
+#include <thread>
 #include <memory>
 #include <mutex>
 #include <libraw/libraw.h>
@@ -9,7 +12,12 @@
 #include <dng_exceptions.h>
 
 namespace {
-std::mutex sdkLock; // This SDK build uses qDNGThreadSafe=0.
+// Lane zero is reserved for full/large images in the threaded build.
+// A non-thread-safe SDK must serialize even host construction and teardown.
+std::timed_mutex sdkLock;
+#if defined(YAIV_DNG_CONCURRENT) && qDNGThreadSafe
+std::array<std::timed_mutex, 3> previewLocks;
+#endif
 struct Cancel final : dng_abort_sniffer {
     YaivDngCancel check;
     void* token;
@@ -33,8 +41,13 @@ extern "C" __declspec(dllexport) int yaiv_dng_read(
     if (!data || size < 8 || size > (2ull << 30) || !result) return LIBRAW_DATA_ERROR;
     *result = {};
     try {
-        std::lock_guard<std::mutex> lock(sdkLock);
         Cancel cancel(check, token);
+        std::unique_lock<std::timed_mutex> lock(sdkLock, std::defer_lock);
+#if !defined(YAIV_DNG_CONCURRENT) || !qDNGThreadSafe
+        while (!lock.try_lock_for(std::chrono::milliseconds(8))) {
+            if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+        }
+#endif
         if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
         dng_host host(nullptr, &cancel);
         auto raw = std::make_unique<LibRaw>(0);
@@ -55,6 +68,33 @@ extern "C" __declspec(dllexport) int yaiv_dng_read(
         int status = raw->open_buffer(data, size);
         if (status) return status;
         if (!raw->imgdata.idata.dng_version) return LIBRAW_FILE_UNSUPPORTED;
+#if defined(YAIV_DNG_CONCURRENT) && qDNGThreadSafe
+        const auto& sizes = raw->imgdata.sizes;
+        const auto pixels = std::uint64_t(sizes.raw_width) * sizes.raw_height;
+        if (half && pixels && pixels <= 12000000 && size <= 32u * 1024 * 1024 &&
+            raw->imgdata.idata.filters && !raw->is_floating_point()) {
+            // No large sensor buffers have been allocated yet. Keep a worker
+            // available for the foreground and do not queue behind a full RAW.
+            for (;;) {
+                for (auto& slot : previewLocks) {
+                    std::unique_lock<std::timed_mutex> candidate(slot, std::try_to_lock);
+                    if (candidate) { lock = std::move(candidate); break; }
+                }
+                if (lock.owns_lock()) break;
+                if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+                std::this_thread::sleep_for(std::chrono::milliseconds(4));
+            }
+        } else {
+            while (!lock.try_lock_for(std::chrono::milliseconds(8))) {
+                if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+            }
+        }
+        if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
+#endif
+        // Linear JXL DNG can require per-plane polynomials (OpcodeList2)
+        // before white balance. For CFA, keep LibRaw's active-area handling.
+        if (!raw->imgdata.idata.filters && raw->imgdata.idata.colors == 3)
+            raw->imgdata.rawparams.options |= LIBRAW_RAWOPTIONS_DNG_STAGE2_IFPRESENT;
         status = raw->unpack();
         if (status) return status;
         if (!(raw->imgdata.process_warnings & LIBRAW_WARN_DNGSDK_PROCESSED)) return LIBRAW_FILE_UNSUPPORTED;

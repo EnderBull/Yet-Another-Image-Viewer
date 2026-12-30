@@ -154,10 +154,14 @@ $env:TMP = $tempDir
 try {
     if (-not $SkipNative) {
         Write-Host 'Building the Release native DLL...'
-        & (Join-Path $PSScriptRoot 'build-windows.ps1') -Configuration Release -SkipApp -RequireReleaseCodecs
+        & (Join-Path $PSScriptRoot 'build-windows.ps1') -Configuration Release -SkipApp -RequireReleaseCodecs -WithDngReader
     }
 
+    $dngHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Dng.dll')
     $nativeHash = Get-VerifiedNativeHash $nativeDll
+    if ($nativeHash -ne (Get-Content (Join-Path $nativeBin 'Yaiv.Dng.dll.native.sha256') -Raw).Trim()) {
+        throw 'Rebuild the native DLL and DNG reader together with -WithDngReader.'
+    }
     $svgHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Svg.exe')
     $vectorHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'Yaiv.Vector.exe')
     $svgNoticeHash = Get-VerifiedNativeHash (Join-Path $nativeBin 'resvg.txt')
@@ -192,9 +196,13 @@ try {
         (Get-FileHash -LiteralPath (Join-Path $stageDir 'licenses/stet.txt')).Hash -ne $vectorNoticeHash) {
         throw 'Staged vector renderer or notices did not match the verified build.'
     }
+    if ((Get-FileHash -LiteralPath (Join-Path $stageDir 'Yaiv.Dng.dll')).Hash -ne $dngHash) {
+        throw 'DNG reader differs from the tested build.'
+    }
     $codecShare = Join-Path $cacheRoot 'vcpkg-installed\x64-windows-static\share'
     $notices = Join-Path $stageDir 'licenses'
     $null = New-Item -ItemType Directory -Path $notices -Force
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'dng/NOTICE.txt') -Destination (Join-Path $notices 'adobe-dng.txt')
     foreach ($port in Get-ChildItem -LiteralPath $codecShare -Directory) {
         $copyright = Join-Path $port.FullName 'copyright'
         if (Test-Path -LiteralPath $copyright -PathType Leaf) {

@@ -174,6 +174,7 @@ struct DngReader {
     YaivDngRead read = nullptr;
     YaivDngFree release = nullptr;
     DngReader() {
+#if defined(YAIV_DNG_READER)
         wchar_t path[32768];
         const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, 32768);
         if (!length || length >= 32768) return;
@@ -183,6 +184,7 @@ struct DngReader {
         if (!module) return;
         read = reinterpret_cast<YaivDngRead>(GetProcAddress(module, "yaiv_dng_read"));
         release = reinterpret_cast<YaivDngFree>(GetProcAddress(module, "yaiv_dng_free"));
+#endif
     }
 };
 
@@ -300,6 +302,24 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         raw->set_progress_handler(LibRawProgress, const_cast<core::CancellationToken*>(&request.cancel));
         int status = raw->open_buffer(file.bytes.data(), file.bytes.size());
         const bool dng = raw->imgdata.idata.dng_version || core::ExtractExtension(utf8Path) == "dng";
+        // JPEG XL has no native LibRaw unpacker. Preserve an uncompressed
+        // camera preview as a tone reference before unpack() resets the state.
+        libraw_decoder_info_t decoder{};
+        if (status == LIBRAW_SUCCESS && dng && !refPreview.Valid() &&
+            raw->get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name &&
+            std::string_view(decoder.decoder_name) == "jxl_dng_load_raw_placeholder()" &&
+            raw->imgdata.thumbnail.twidth && raw->imgdata.thumbnail.theight) {
+            core::DecodeRequest ref;
+            ref.quality = core::QualityTier::Preview;
+            ref.format = core::PixelFormat::Bgra8Premultiplied;
+            ref.maxWidth = ref.maxHeight = 256;
+            ref.allowHdrPromotion = false;
+            ref.applyExifOrientation = request.applyExifOrientation;
+            ref.cancel = request.cancel;
+            auto result = UnpackPreview(*raw, "DNG", ref);
+            if (result.status == DecodeStatus::Ok) refPreview = std::move(result.image.frame);
+        }
+        if (request.cancel.IsCancelled()) return Make(DecodeStatus::Cancelled, "cancelled");
         if (status == LIBRAW_SUCCESS) status = raw->unpack();
         if (request.cancel.IsCancelled() || status == LIBRAW_CANCELLED_BY_CALLBACK)
             return Make(DecodeStatus::Cancelled, "cancelled");
@@ -350,6 +370,22 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
 
 }  // namespace
 
+DecodeResult QuickDngThumbnail(std::string_view path, const core::DecodeRequest& request) {
+#if defined(YAIV_HAVE_LIBRAW)
+    // A TIFF thumbnail can differ from the active crop. Only use it temporarily.
+    auto raw = std::make_unique<LibRaw>(0);
+    libraw_decoder_info_t decoder{};
+    if (!request.cancel.IsCancelled() && core::ExtractExtension(path) == "dng" &&
+        raw->open_file(core::PathFromUtf8(path).c_str()) == LIBRAW_SUCCESS &&
+        raw->get_decoder_info(&decoder) == LIBRAW_SUCCESS && decoder.decoder_name &&
+        std::string_view(decoder.decoder_name) == "jxl_dng_load_raw_placeholder()" &&
+        raw->imgdata.thumbnail.twidth && raw->imgdata.thumbnail.theight) {
+        return UnpackPreview(*raw, "DNG", request);
+    }
+#endif
+    return Make(DecodeStatus::Unsupported, {});
+}
+
 std::vector<std::string> RawDecoder::Extensions() const {
     return core::ExtensionFilter::RawDefaults().Extensions();
 }
@@ -365,6 +401,10 @@ DecodeResult RawDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
             return preview;
         }
 #if defined(YAIV_HAVE_LIBRAW)
+        if (!request.finalThumbnail && core::ExtractExtension(utf8Path) == "dng") {
+            auto quick = QuickDngThumbnail(utf8Path, request);
+            if (quick.status == DecodeStatus::Ok || quick.status == DecodeStatus::Cancelled) return quick;
+        }
         DecodeResult thumbnail = DecodeLibRawPreview(utf8Path, request);
         if (thumbnail.status == DecodeStatus::Ok || thumbnail.status == DecodeStatus::Cancelled) {
             return thumbnail;

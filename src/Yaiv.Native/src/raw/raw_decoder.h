@@ -19,6 +19,8 @@
 
 namespace yaiv::native::raw {
 
+core::DecodeResult QuickDngThumbnail(std::string_view path, const core::DecodeRequest& request);
+
 class RawDecoder final : public core::IImageDecoder {
 public:
     std::string_view Name() const noexcept override { return "RAW"; }

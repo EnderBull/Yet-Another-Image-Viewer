@@ -92,6 +92,8 @@ struct DecodeRequest {
     // FITS/XISF: false (default) = Auto-STF stretch (faint nebulae visible at once),
     // true = original linear brightness (valid min/max or 0..1 mapping).
     bool fitsLinear = false;
+    // Persistent thumbnails must never bake a temporary JXL DNG contact sheet into the cache.
+    bool finalThumbnail = false;
     // Astronomy-only request: return original pixel statistics without rendering.
     LuminanceStats* sourceLuminance = nullptr;
 };

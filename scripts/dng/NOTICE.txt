@@ -1,0 +1,10 @@
+Yaiv.Dng.dll uses Adobe Digital Negative SDK 1.7.1.
+Copyright Adobe Systems Incorporated. All rights reserved.
+DNG SDK License Agreement
+https://www.adobe.com/support/downloads/dng/dng_sdk_eula_mac.html
+
+This build uses a read-only subset of the SDK, omitting XMP editing and
+adapting the JPEG XL color-profile calls for the linked libjxl version.
+It also uses LibRaw 0.22.3 (LGPL 2.1 option), libjxl, Highway, Brotli,
+Little CMS, zlib and libjpeg-turbo. See the corresponding notices here.
+See docs/JXL-DNG.md and scripts/dng/CMakeLists.txt for build details.

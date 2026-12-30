@@ -258,11 +258,14 @@ internal static unsafe class NativeGallery
 
     /// <summary>Thumbnail decode (disk cache on fixed disks only). Worker threads only.</summary>
     public static int DecodeThumbnail(string path, uint maxEdge, bool useDiskCache, DecodeCancellation? cancellation,
-                                      out NativeImage? image)
+                                      out NativeImage? image, bool probeDng = false)
     {
         image = null;
-        int status = NativeMethods.DecodeThumbnail(path, maxEdge, useDiskCache ? 1 : 0,
-                                                   cancellation is null ? null : cancellation.FlagPointer, out nint raw);
+        int* flag = cancellation is null ? null : cancellation.FlagPointer;
+        nint raw;
+        int status = probeDng
+            ? NativeMethods.ProbeDngThumbnail(path, maxEdge, useDiskCache ? 1 : 0, flag, out raw)
+            : NativeMethods.DecodeThumbnail(path, maxEdge, useDiskCache ? 1 : 0, flag, out raw);
         if (status != NativeStatus.Ok || raw == nint.Zero)
         {
             return status == NativeStatus.Ok ? NativeStatus.Failed : status;

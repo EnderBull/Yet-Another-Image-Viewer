@@ -960,6 +960,10 @@ YAIV_API yaiv_status YAIV_CALL yaiv_thumb_cache_prune(void);
 YAIV_API yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8_path, uint32_t max_edge, int32_t use_disk_cache,
                                                      int32_t* cancel_flag, yaiv_image** out_image);
 
+/* Cache hit or transient DNG preview. Never writes to disk. */
+YAIV_API yaiv_status YAIV_CALL yaiv_probe_dng_thumbnail(const char* path, uint32_t edge, int32_t disk,
+                                               int32_t* cancel, yaiv_image** out);
+
 /* Native folder picker (IFileOpenDialog, FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM
  * | FOS_PATHMUSTEXIST) opened at utf8_initial_dir when it exists. Runs on the
  * calling (UI) thread. Pass a buffer of at least 32768 bytes: the dialog cannot

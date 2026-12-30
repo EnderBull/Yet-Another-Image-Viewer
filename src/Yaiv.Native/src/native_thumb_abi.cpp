@@ -21,6 +21,9 @@
 
 #include "abi_types.h"
 #include "platform_decoders.h"
+#if defined(YAIV_HAVE_LIBRAW)
+#include "raw/raw_decoder.h"
+#endif
 #include "yaiv/core/directory_scanner.h"
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/pixel_convert.h"
@@ -394,7 +397,7 @@ yaiv_status YAIV_CALL yaiv_thumb_cache_prune(void) {
     }
 }
 
-yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEdge, int32_t useDiskCache,
+static yaiv_status DecodeThumbnailImpl(bool probe, const char* utf8Path, uint32_t maxEdge, int32_t useDiskCache,
                                             int32_t* cancelFlag, yaiv_image** outImage) {
     if (outImage == nullptr) {
         return YAIV_E_INVALID_ARG;
@@ -439,7 +442,17 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
         request.applyExifOrientation = true;
         request.allowHdrPromotion = false;
         request.cancel = cancel;
-        core::DecodeResult result = yaiv::native::Registry().Decode(utf8Path, request);
+        request.finalThumbnail = !probe;
+        core::DecodeResult result;
+        if (probe) {
+#if defined(YAIV_HAVE_LIBRAW)
+            result = yaiv::native::raw::QuickDngThumbnail(utf8Path, request);
+#else
+            return YAIV_E_UNSUPPORTED;
+#endif
+        } else {
+            result = yaiv::native::Registry().Decode(utf8Path, request);
+        }
         if (result.status != core::DecodeStatus::Ok) {
             return FromDecodeStatus(result.status);
         }
@@ -459,7 +472,7 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
             image.flags &= ~static_cast<std::uint32_t>(core::kImageFlagHdr);
             image.contentPeakNits = 0.0f;
         }
-        if (key && !cancel.IsCancelled() && HasLocalCacheLocation()) {
+        if (!probe && key && !cancel.IsCancelled() && HasLocalCacheLocation()) {
             const std::vector<std::uint8_t> blob = ToBlob(image);
             if (SourceKey(path, utf8Path, edge) != key) {
                 return YAIV_E_IO;  // file changed mid-decode, do not publish the stale pixels
@@ -475,6 +488,16 @@ yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* utf8Path, uint32_t maxEd
     } catch (...) {
         return YAIV_E_FAILED;
     }
+}
+
+yaiv_status YAIV_CALL yaiv_decode_thumbnail(const char* path, uint32_t edge, int32_t disk,
+                                               int32_t* cancel, yaiv_image** out) {
+    return DecodeThumbnailImpl(false, path, edge, disk, cancel, out);
+}
+
+yaiv_status YAIV_CALL yaiv_probe_dng_thumbnail(const char* path, uint32_t edge, int32_t disk,
+                                               int32_t* cancel, yaiv_image** out) {
+    return DecodeThumbnailImpl(true, path, edge, disk, cancel, out);
 }
 
 }  // extern "C"

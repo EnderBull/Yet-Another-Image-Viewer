@@ -27,6 +27,7 @@ param(
     [switch]$SkipApp,
     [switch]$RequireReleaseCodecs,
     [switch]$Run,
+    [switch]$WithDngReader,
     [string]$DngReaderDll
 )
 
@@ -145,10 +146,25 @@ if ((Test-Path $vcpkgToolchain) -and (Test-Path (Join-Path $vcpkgInstalled 'x64-
 } elseif ($RequireReleaseCodecs) {
     throw 'Release codecs require the vcpkg toolchain and x64-windows-static packages. Follow the dependency setup in README.md.'
 }
+if ($WithDngReader) {
+    if ($DngReaderDll) { throw 'Choose either -WithDngReader or -DngReaderDll.' }
+    & "$PSScriptRoot/build-dng-windows.ps1" -Dependencies "$vcpkgInstalled/x64-windows-static"
+    $DngReaderDll = "$RepoRoot/.cache/dng-reader/build/Yaiv.Dng.dll"
+}
+# Reset the CMake cache even when the previous build supplied a DLL.
+$reader = ''
 if ($DngReaderDll) {
     $reader = (Resolve-Path -LiteralPath $DngReaderDll -ErrorAction Stop).Path
-    $cmakeArgs += "-DYAIV_DNG_READER_DLL=$reader"
 }
+# Only rotate the generated .cache build products, never the supplied component.
+$stagedReader = Join-Path $BuildDir 'bin/Yaiv.Dng.dll'
+foreach ($stale in @("$stagedReader.release-codecs.sha256", "$stagedReader.native.sha256")) {
+    if (Test-Path -LiteralPath $stale) { Remove-Item -LiteralPath $stale }
+}
+if (!$reader -and (Test-Path -LiteralPath $stagedReader)) {
+    Remove-Item -LiteralPath $stagedReader
+}
+$cmakeArgs += "-DYAIV_DNG_READER_DLL:FILEPATH=$reader"
 Invoke-Checked 'cmake' $cmakeArgs
 
 Write-Step 'Building Yaiv.Core / native DLLs / unit tests'
@@ -166,7 +182,18 @@ if (-not $SkipTests) {
     Invoke-Checked 'ctest' @('--test-dir', $BuildDir, '--output-on-failure', '-C', $Configuration)
 }
 
+if ($WithDngReader) {
+    $sample = "$RepoRoot/.cache/dng-reader/src/dng_sdk_1_7_1/sample_files/01_jxl_linear_raw_integer.dng"
+    Invoke-Checked 'python' @("$PSScriptRoot/test_jxl_dng.py", $NativeDll, $sample, '--adobe-snow')
+}
 if ($RequireReleaseCodecs) {
+    if ($WithDngReader) {
+        $dng = Join-Path $NativeBinDir 'Yaiv.Dng.dll'
+        $hash = (Get-FileHash -LiteralPath $dng).Hash
+        if ($hash -ne (Get-FileHash -LiteralPath $reader).Hash) { throw 'DNG reader staging mismatch' }
+        Set-Content -LiteralPath "$dng.native.sha256" -Value (Get-FileHash $NativeDll).Hash -Encoding Ascii
+        Set-Content -LiteralPath "$dng.release-codecs.sha256" -Value $hash -Encoding Ascii
+    }
     foreach ($name in @('Yaiv.Native.dll', 'Yaiv.Gpr.exe', 'Yaiv.Svg.exe', 'resvg.txt', 'Yaiv.Vector.exe', 'stet.txt', 'Yaiv.JpegThumbnail.dll', 'Yaiv.AstroRawThumbnail.dll', 'Yaiv.AvifWebpThumbnail.dll', 'Yaiv.PngThumbnail.dll', 'Yaiv.TiffThumbnail.dll', 'Yaiv.PhotoshopThumbnail.dll', 'Yaiv.ExtendedThumbnail.dll')) {
         $dll = Join-Path $NativeBinDir $name
         $hash = (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash

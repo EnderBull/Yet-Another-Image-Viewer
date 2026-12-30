@@ -24,7 +24,7 @@ def load(dll):
     lib.yaiv_image_release.restype = None
     return lib
 
-def decode(lib, path, preview=False, raw=True, orientation=True):
+def decode(lib, path, preview=False, raw=True, orientation=True, *, adobe_snow=False):
     start = monotonic()
     encoded = str(path.resolve(strict=True)).encode("utf-8")
     handle, info = ct.c_void_p(), Info()
@@ -40,6 +40,21 @@ def decode(lib, path, preview=False, raw=True, orientation=True):
         print(path.name, "preview" if preview else "full", f"{info.width}x{info.height}",
               f"source {info.full_w}x{info.full_h}", f"flags {info.flags:#x}",
               f"{monotonic()-start:.2f}s",flush=True)
+        if adobe_snow:
+            # Pinned SDK sample 01. A missing OpcodeList2 can produce a
+            # correctly sized high-depth frame with a strong magenta cast.
+            if preview:
+                if not info.flags & 16 or (info.width, info.height) != (256, 160):
+                    raise ValueError("expected the fast embedded TIFF preview")
+            else:
+                if (info.width, info.height) != (9504, 6336) or not info.flags & 64 or info.flags & 24:
+                    raise ValueError("expected the full 9504 x 6336 RAW")
+                pixels = (ct.c_uint8 * info.size).from_address(ptr)
+                offsets = [y * info.stride + 4*x for y in range(32, info.height, 64)
+                           for x in range(32, info.width, 64)]
+                blue, green, red = [sum(pixels[i+c] for i in offsets) / len(offsets) for c in range(3)]
+                if not (blue > green > red and 70 < green < 200):
+                    raise ValueError(f"check DNG linearization: RGB means {red}, {green}, {blue}")
         if raw and not preview:
             assert info.flags & 64 and not (info.flags & (8 | 16)), "expected high-bit-depth RAW, not a preview"
             assert (info.width,info.height) == (info.full_w,info.full_h)
@@ -56,8 +71,11 @@ if __name__ == "__main__":
     parser=ArgumentParser(description=__doc__)
     parser.add_argument("dll",type=Path)
     parser.add_argument("files",type=Path,nargs="+")
+    parser.add_argument("--adobe-snow", action="store_true", help="require Adobe SDK sample 01 and check color")
     args=parser.parse_args()
+    if not __debug__:
+        parser.error("do not disable test assertions")
     lib=load(args.dll)
     for path in args.files:
-        decode(lib,path,True)
-        decode(lib,path)
+        decode(lib,path,True,adobe_snow=args.adobe_snow)
+        decode(lib,path,adobe_snow=args.adobe_snow)
