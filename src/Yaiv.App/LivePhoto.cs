@@ -4,6 +4,8 @@ using System.Runtime.InteropServices;
 using System.Text;
 using Windows.Graphics.Imaging;
 using Windows.Media.Editing;
+using Windows.Media.MediaProperties;
+using Windows.Media.Transcoding;
 using Windows.Storage;
 
 namespace Yaiv.App;
@@ -196,6 +198,100 @@ internal static class LivePhoto
             or NotSupportedException or InvalidOperationException or COMException)
         {
             return null;
+        }
+    }
+
+    /// <summary>
+    /// Renders a forward + reverse "bounce" video (H.264 MP4, no audio) for the paired movie.
+    /// The reversed half is built from one-frame trimmed clones of the source clip placed in
+    /// reverse timeline order, so the bounce can be played as ordinary forward playback —
+    /// smooth at the source frame rate, with no negative-rate playback or seek stepping.
+    /// Returns true when <paramref name="outputPath"/> was written.
+    /// </summary>
+    internal static async Task<bool> RenderBounceAsync(string moviePath, string outputPath)
+    {
+        try
+        {
+            StorageFile sourceFile = await StorageFile.GetFileFromPathAsync(moviePath);
+            MediaClip clip = await MediaClip.CreateFromFileAsync(sourceFile);
+            VideoEncodingProperties properties = clip.GetVideoEncodingProperties();
+            double fps = properties.FrameRate.Denominator > 0
+                ? (double)properties.FrameRate.Numerator / properties.FrameRate.Denominator
+                : 30.0;
+            if (fps < 1.0 || fps > 240.0)
+            {
+                fps = 30.0;
+            }
+            double seconds = clip.OriginalDuration.TotalSeconds;
+            if (seconds <= 0 || properties.Width == 0 || properties.Height == 0)
+            {
+                return false;
+            }
+            int frames = Math.Max(2, (int)Math.Round(seconds * fps));
+            double ticksPerFrame = clip.OriginalDuration.Ticks / (double)frames;
+            var composition = new MediaComposition();
+            composition.Clips.Add(clip);
+            // Reversed half: frames N-2 … 0 (frame N-1 already shows at the end of the forward clip).
+            for (int i = frames - 2; i >= 0; i--)
+            {
+                MediaClip part = clip.Clone();
+                long start = (long)Math.Round(i * ticksPerFrame);
+                long end = (long)Math.Round((i + 1) * ticksPerFrame);
+                part.TrimTimeFromStart = TimeSpan.FromTicks(start);
+                part.TrimTimeFromEnd = clip.OriginalDuration - TimeSpan.FromTicks(end);
+                composition.Clips.Add(part);
+            }
+            string? folder = Path.GetDirectoryName(outputPath);
+            if (string.IsNullOrEmpty(folder))
+            {
+                return false;
+            }
+            Directory.CreateDirectory(folder);
+            StorageFolder outFolder = await StorageFolder.GetFolderFromPathAsync(folder);
+            StorageFile outFile = await outFolder.CreateFileAsync(Path.GetFileName(outputPath), CreationCollisionOption.ReplaceExisting);
+            MediaEncodingProfile profile = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p);
+            profile.Audio = null;  // Bounce is always muted
+            // Keep the movie's displayed aspect; cap the long side at 1920 and keep even sizes for H.264.
+            double scale = Math.Min(1.0, 1920.0 / Math.Max(properties.Width, properties.Height));
+            profile.Video.Width = (uint)Math.Max(2, (int)Math.Round(properties.Width * scale) & ~1);
+            profile.Video.Height = (uint)Math.Max(2, (int)Math.Round(properties.Height * scale) & ~1);
+            profile.Video.Bitrate = (uint)Math.Max(8_000_000u, properties.Bitrate);
+            TranscodeFailureReason reason = await composition.RenderToFileAsync(outFile, MediaTrimmingPreference.Precise, profile);
+            if (reason != TranscodeFailureReason.None)
+            {
+                try { await outFile.DeleteAsync(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException) { }
+                return false;
+            }
+            PruneBounceCache(folder, outputPath);
+            return true;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
+            or NotSupportedException or InvalidOperationException or COMException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Drops cached bounce videos older than 30 days (never the one just written).</summary>
+    private static void PruneBounceCache(string folder, string keepPath)
+    {
+        try
+        {
+            DateTime cutoff = DateTime.UtcNow.AddDays(-30);
+            foreach (string file in Directory.EnumerateFiles(folder, "*.bounce.mp4"))
+            {
+                if (string.Equals(file, keepPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (File.GetLastWriteTimeUtc(file) < cutoff)
+                {
+                    File.Delete(file);
+                }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 

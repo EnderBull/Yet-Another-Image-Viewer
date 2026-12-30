@@ -36,6 +36,8 @@ internal enum LivePhotoPlayMode
     Once,
     Loop,
     Bounce,
+    /// <summary>Pre-rendered forward+reverse clip: plain native loop, no cross-fade/seek logic.</summary>
+    BounceLoop,
 }
 
 /// <summary>
@@ -233,8 +235,10 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>
     /// Plays the paired Live Photo movie over the still image.
     /// <see cref="LivePhotoPlayMode.Once"/> stops and raises <see cref="LivePlaybackEnded"/> at the end;
-    /// <see cref="LivePhotoPlayMode.Loop"/> repeats; <see cref="LivePhotoPlayMode.Bounce"/> plays
-    /// forward and backward repeatedly. The overlay is laid out at the still's logical size (DIPs)
+    /// <see cref="LivePhotoPlayMode.Loop"/> repeats with a tail-to-head cross-fade;
+    /// <see cref="LivePhotoPlayMode.Bounce"/> plays forward then steps backward frame by frame;
+    /// <see cref="LivePhotoPlayMode.BounceLoop"/> loops a pre-rendered forward+reverse clip natively.
+    /// The overlay is laid out at the still's logical size (DIPs)
     /// and transformed with the same viewport mapping as the software fallback image, so it stays
     /// aligned with the current zoom / pan / rotation. Returns false when the player cannot be created.
     /// </summary>
@@ -251,7 +255,7 @@ public sealed partial class ImageViewer : UserControl
                 AutoPlay = true,
                 IsMuted = muted || mode != LivePhotoPlayMode.Once,  // only the one-shot Live effect has sound
                 Volume = 1.0,
-                IsLoopingEnabled = false,
+                IsLoopingEnabled = mode == LivePhotoPlayMode.BounceLoop,
             };
             player.MediaEnded += OnLiveMediaEnded;
             player.MediaFailed += OnLiveMediaFailed;

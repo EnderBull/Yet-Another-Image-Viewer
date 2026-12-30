@@ -2707,6 +2707,11 @@ public sealed partial class MainWindow : Window
             StartLongExposure(movie);
             return;
         }
+        if (_liveMode == LivePhotoMode.Bounce)
+        {
+            StartBounce(movie);
+            return;
+        }
         Viewer.StopLivePhoto();
         _liveExposureGeneration++;
         LivePhotoPlayMode playMode = _liveMode switch
@@ -2772,6 +2777,89 @@ public sealed partial class MainWindow : Window
             return;
         }
         UpdateImageTools();
+    }
+
+    /// <summary>
+    /// Bounce: plays a forward + reverse MP4 rendered from the paired movie as ordinary
+    /// native-rate playback (smooth, no seek stepping); renders it on first use and falls
+    /// back to the viewer's seek-during-reverse bounce when rendering is not possible.
+    /// </summary>
+    private async void StartBounce(string movie)
+    {
+        int generation = ++_liveExposureGeneration;
+        _livePlaying = true;
+        Viewer.StopLivePhoto();
+        string bouncePath = string.Empty;
+        bool cached = false;
+        try
+        {
+            var info = new FileInfo(movie);
+            if (info.Exists)
+            {
+                string folder = Path.Combine(AppSettings.DataDirectory, "LiveBounce");
+                string name = Path.GetFileNameWithoutExtension(movie) + "-" +
+                    info.Length.ToString("x") + "-" + info.LastWriteTimeUtc.Ticks.ToString("x") + ".bounce.mp4";
+                bouncePath = Path.Combine(folder, name);
+                cached = File.Exists(bouncePath) && new FileInfo(bouncePath).Length > 0;
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            cached = false;
+        }
+        if (!cached)
+        {
+            UpdateImageTools();
+            ShowHint("正在生成 Bounce…");
+            bool ok = false;
+            try
+            {
+                ok = await Task.Run(() => LivePhoto.RenderBounceAsync(movie, bouncePath));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                ok = false;
+            }
+            if (generation != _liveExposureGeneration || _liveMoviePath is null ||
+                !string.Equals(_liveMoviePath, movie, StringComparison.OrdinalIgnoreCase) ||
+                !_livePlaying || _liveMode != LivePhotoMode.Bounce)
+            {
+                return;
+            }
+            if (!ok)
+            {
+                // Rendering failed: fall back to pause + frame-by-frame reverse stepping.
+                if (Viewer.PlayLivePhoto(movie, true, LivePhotoPlayMode.Bounce))
+                {
+                    _livePlaying = true;
+                    UpdateImageTools();
+                }
+                else
+                {
+                    _livePlaying = false;
+                    UpdateImageTools();
+                    ShowHint("无法播放 Live 视频");
+                }
+                return;
+            }
+        }
+        if (generation != _liveExposureGeneration || _liveMoviePath is null ||
+            !string.Equals(_liveMoviePath, movie, StringComparison.OrdinalIgnoreCase) ||
+            !_livePlaying || _liveMode != LivePhotoMode.Bounce)
+        {
+            return;
+        }
+        if (Viewer.PlayLivePhoto(bouncePath, true, LivePhotoPlayMode.BounceLoop))
+        {
+            _livePlaying = true;
+            UpdateImageTools();
+        }
+        else
+        {
+            _livePlaying = false;
+            UpdateImageTools();
+            ShowHint("无法播放 Live 视频");
+        }
     }
 
     private void StopLivePhotoPlayback(bool refresh = true)
