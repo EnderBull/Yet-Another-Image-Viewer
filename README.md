@@ -254,6 +254,13 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 - [AGENTS.md](AGENTS.md)
 - [CLAUDE.md](CLAUDE.md)
 
+## 贡献者致谢
+
+感谢两位贡献者在实际使用中发现问题、提供复现步骤并提交修复！
+
+- [@MenYa-sky](https://github.com/MenYa-sky)（[PR #13](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/13)）定位并修复了以管理员身份运行盯帧时，Windows 11 原生打印预览一闪即退的问题。
+- [@y-g-jiang](https://github.com/y-g-jiang)（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）为使用 JPEG XL 压缩的 DNG 增加完整解码支持，解决部分照片打不开或只能看到小预览的问题，并在单图右键菜单中加入「复制文件」。
+
 ## 开源协议
 
 本项目采用 [GNU General Public License v3.0 (GPL-3.0)](LICENSE) 开源协议。
