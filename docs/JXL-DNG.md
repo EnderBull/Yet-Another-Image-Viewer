@@ -76,4 +76,4 @@ python scripts/test_jxl_dng.py .cache/windows-build/Release/bin/Yaiv.Native.dll 
 
 ### 试用交接
 
-- 2026-12-30，作者原始提交 814c18c，双亲合并提交 70cdc8e，集成修正 3d528a3。`main` 已在本地快进合并，GitHub 远端合并待确认。工作区「启动 盯帧」已备份并指向 `.cache/pr17/trial/Yaiv.exe`，版本 1.7.4-test.1+3d528a3。最终目录复核原生库和 XBF、官方雪景颜色、96 张图库首末跳转通过。证据见 `trialcheck.log`、`verified-trial.json` 和 `shortcut.json`。试用编号仅供本地识别，未定下次正式版本号。未制安装包、未发版。Phase 27 继续暂缓。
+- 2026-12-30，作者原始提交 814c18c，双亲合并提交 70cdc8e，集成修正 3d528a3。`main` 已同步至 GitHub，[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17) 已确认合并，主线保留原作者提交。工作区「启动 盯帧」已备份并指向 `.cache/pr17/trial/Yaiv.exe`，版本 1.7.4-test.1+3d528a3。最终目录复核原生库和 XBF、官方雪景颜色、96 张图库首末跳转通过。证据见 `trialcheck.log`、`verified-trial.json` 和 `shortcut.json`。试用编号仅供本地识别，未定下次正式版本号。未制安装包、未发版。Phase 27 继续暂缓。
