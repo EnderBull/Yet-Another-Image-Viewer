@@ -2,8 +2,9 @@
 """Smoke test Yaiv.Native against local JXL DNGs. No test images are bundled."""
 from argparse import ArgumentParser
 import ctypes as ct
+import hashlib
 from pathlib import Path
-from time import monotonic
+from time import perf_counter
 
 class Options(ct.Structure):
     _fields_ = [(name, ct.c_int32) for name in ("size", "format", "max_w", "max_h", "orient", "preview")] + [
@@ -24,23 +25,33 @@ def load(dll):
     lib.yaiv_image_release.restype = None
     return lib
 
-def decode(lib, path, preview=False, raw=True, orientation=True, *, adobe_snow=False):
-    start = monotonic()
+def decode(lib, path, preview=False, raw=True, orientation=True, *, adobe_snow=False, pixel_format=1, digest=False):
     encoded = str(path.resolve(strict=True)).encode("utf-8")
     handle, info = ct.c_void_p(), Info()
-    options = Options(ct.sizeof(Options),1,0,0,orientation,preview,None,-1,1,1)
+    options = Options(ct.sizeof(Options),pixel_format,0,0,orientation,preview,None,-1,1,1)
+    start = perf_counter()
     status = lib.yaiv_decode_file(encoded,ct.byref(options),ct.byref(handle))
+    elapsed = perf_counter() - start
     if status or not handle.value:
         raise ValueError(f"{path.name} preview={preview} failed with status {status}")
     try:
         assert lib.yaiv_image_get_info(handle,ct.byref(info)) == 0
         ptr = lib.yaiv_image_get_pixels(handle)
-        assert ptr and info.width and info.height and info.format == 1
-        assert info.stride >= 4*info.width and info.size >= info.height*info.stride
+        assert ptr and info.width and info.height and info.format == pixel_format
+        row_bytes = (4 if pixel_format == 1 else 8) * info.width
+        assert info.stride >= row_bytes and info.size >= info.height*info.stride
         print(path.name, "preview" if preview else "full", f"{info.width}x{info.height}",
               f"source {info.full_w}x{info.full_h}", f"flags {info.flags:#x}",
-              f"{monotonic()-start:.2f}s",flush=True)
-        if adobe_snow:
+              f"{elapsed:.4f}s",flush=True)
+        if digest:
+            # Compare actual pixels, excluding any stride padding. The native
+            # buffer stays alive until the finally block, no second full copy.
+            checksum = hashlib.sha256()
+            row = ct.c_uint8 * row_bytes
+            for y in range(info.height):
+                checksum.update(row.from_address(ptr + y * info.stride))
+            print("SHA256", path.name, info.width, info.height, info.format, checksum.hexdigest(), flush=True)
+        if adobe_snow and pixel_format == 1:
             # Pinned SDK sample 01. A missing OpcodeList2 can produce a
             # correctly sized high-depth frame with a strong magenta cast.
             if preview:
@@ -72,10 +83,13 @@ if __name__ == "__main__":
     parser.add_argument("dll",type=Path)
     parser.add_argument("files",type=Path,nargs="+")
     parser.add_argument("--adobe-snow", action="store_true", help="require Adobe SDK sample 01 and check color")
+    parser.add_argument("--full-hashes", action="store_true", help="hash full BGRA8 and RGBA16F pixels for regression comparisons")
     args=parser.parse_args()
     if not __debug__:
         parser.error("do not disable test assertions")
     lib=load(args.dll)
     for path in args.files:
         decode(lib,path,True,adobe_snow=args.adobe_snow)
-        decode(lib,path,adobe_snow=args.adobe_snow)
+        decode(lib,path,adobe_snow=args.adobe_snow,digest=args.full_hashes)
+        if args.full_hashes:
+            decode(lib,path,pixel_format=2,digest=True)
