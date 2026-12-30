@@ -10,11 +10,13 @@
 #include <cstring>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <span>
 #include <vector>
 
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
+#include "yaiv/core/heif_gainmap.h"
 #include "yaiv/core/image_probe.h"
 
 namespace yaiv::native::codecs {
@@ -49,6 +51,112 @@ struct HeifResources {
         if (ctx != nullptr) heif_context_free(ctx);
     }
 };
+
+// HDR gain map (iPhone HDR HEIC): the primary item is an SDR base image, the
+// auxiliary hdrgainmap item holds the gain map and the ISO 21496-1 metadata
+// describes how to rebuild the HDR rendition. Decodes the gain map through
+// libheif and composes base + gain map into RGBA16F linear scRGB with the
+// shared core::ComposeGainmapHdr(). Returns false (use the SDR base) when the
+// auxiliary picture cannot be decoded or the composition fails.
+bool ComposeHeifGainmapHdr(heif_context* ctx, const heif_image_handle* primary, const core::HeifGainmapInfo& info,
+                           const core::PixelView& baseView, std::span<const std::uint8_t> baseIcc,
+                           const core::DecodeRequest& request, core::DecodedImage& out) {
+    if (info.gainmapItemId == 0 || request.cancel.IsCancelled()) {
+        return false;
+    }
+    heif_image_handle* aux = nullptr;
+    if (heif_image_handle_get_auxiliary_image_handle(primary, info.gainmapItemId, &aux).code != heif_error_Ok ||
+        aux == nullptr) {
+        // The gain map item is normally an auxiliary image of the primary; some
+        // ISO 21496-1 writers only reference it from the tmap item's dimg list.
+        aux = nullptr;
+        if (ctx == nullptr ||
+            heif_context_get_image_handle(ctx, static_cast<heif_item_id>(info.gainmapItemId), &aux).code !=
+                heif_error_Ok ||
+            aux == nullptr) {
+            return false;
+        }
+    }
+    struct HandleGuard {
+        heif_image_handle* h;
+        ~HandleGuard() { if (h != nullptr) heif_image_handle_release(h); }
+    } auxGuard{aux};
+
+    heif_image* gmImage = nullptr;
+    const heif_error decodeErr =
+        heif_decode_image(aux, &gmImage, heif_colorspace_monochrome, heif_chroma_monochrome, nullptr);
+    if (decodeErr.code != heif_error_Ok || gmImage == nullptr) {
+        if (gmImage != nullptr) heif_image_release(gmImage);
+        return false;
+    }
+    struct ImageGuard {
+        heif_image* i;
+        ~ImageGuard() { if (i != nullptr) heif_image_release(i); }
+    } gmGuard{gmImage};
+    if (request.cancel.IsCancelled()) {
+        return false;
+    }
+
+    std::size_t gmStride = 0;
+    const std::uint8_t* gmPlane = heif_image_get_plane_readonly2(gmImage, heif_channel_Y, &gmStride);
+    const int gw = heif_image_get_width(gmImage, heif_channel_Y);
+    const int gh = heif_image_get_height(gmImage, heif_channel_Y);
+    const int gmBits = heif_image_get_bits_per_pixel_range(gmImage, heif_channel_Y);
+    if (gmPlane == nullptr || gw <= 0 || gh <= 0) {
+        return false;
+    }
+    core::GainmapImage gm;
+    gm.width = static_cast<std::uint32_t>(gw);
+    gm.height = static_cast<std::uint32_t>(gh);
+    gm.bytesPerPixel = 1;
+    std::vector<std::uint8_t> grey8;
+    if (gmBits <= 8) {
+        if (gmStride < gm.width) {
+            return false;
+        }
+        gm.data = gmPlane;
+        gm.stride = gmStride;
+    } else if (gmBits <= 16 && gmStride >= static_cast<std::size_t>(gw) * 2) {
+        // High bit depth gain map: native little-endian samples scaled to 8 bits.
+        const auto gmW = static_cast<std::size_t>(gw);
+        const auto gmH = static_cast<std::size_t>(gh);
+        const std::uint32_t maxValue = (1u << gmBits) - 1u;
+        try {
+            grey8.resize(gmW * gmH);
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+        for (std::size_t y = 0; y < gmH; ++y) {
+            const std::uint8_t* row = gmPlane + y * gmStride;
+            std::uint8_t* dst = grey8.data() + y * gmW;
+            for (std::size_t x = 0; x < gmW; ++x) {
+                const std::uint32_t v =
+                    static_cast<std::uint32_t>(row[2 * x]) | (static_cast<std::uint32_t>(row[2 * x + 1]) << 8);
+                dst[x] = static_cast<std::uint8_t>((std::min(v, maxValue) * 255u + maxValue / 2u) / maxValue);
+            }
+        }
+        gm.data = grey8.data();
+        gm.stride = gmW;
+    } else {
+        return false;
+    }
+
+    core::PixelView linearView;
+    core::PackOptions linearOptions;
+    std::vector<float> storage;
+    color::DescribeLinearBase(baseView, baseIcc, linearView, linearOptions, storage);
+    core::PackResult packed = core::ComposeGainmapHdr(linearView, linearOptions, gm, info.metadata);
+    if (!packed.frame.Valid() || request.cancel.IsCancelled()) {
+        return false;
+    }
+    out.frame = std::move(packed.frame);
+    out.flags |= core::kImageFlagHdr;
+    if (packed.hasTransparency) {
+        out.flags |= core::kImageFlagHasAlpha;
+    }
+    out.contentPeakNits = packed.contentPeakNits;
+    return true;
+}
 
 }  // namespace
 
@@ -162,9 +270,22 @@ DecodeResult HeifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     }
     core::DecodedImage image;
     image.formatName = "HEIF";
-    const DecodeStatus s = color::ConvertToImage(image, cr);
-    if (s != DecodeStatus::Ok) {
-        return Fail(s, "HEIF colour conversion failed");
+    // Gain-map HDR (iPhone HDR HEIC): the primary item is the SDR base; compose
+    // it with the auxiliary gain map when the container carries ISO 21496-1
+    // metadata or an Apple HDRGainMap XMP. A primary that is already PQ / HLG
+    // keeps the regular colour conversion below.
+    bool composedGainmap = false;
+    if (!cr.hdr && request.allowHdrPromotion) {
+        if (const std::optional<core::HeifGainmapInfo> gainmap =
+                core::FindHeifGainmap(file.bytes.data(), file.bytes.size())) {
+            composedGainmap = ComposeHeifGainmapHdr(res.ctx, res.handle, *gainmap, cr.view, icc, request, image);
+        }
+    }
+    if (!composedGainmap) {
+        const DecodeStatus s = color::ConvertToImage(image, cr);
+        if (s != DecodeStatus::Ok) {
+            return Fail(s, "HEIF colour conversion failed");
+        }
     }
     if (highBitDepth) {
         image.flags |= core::kImageFlagHighBitDepth;
