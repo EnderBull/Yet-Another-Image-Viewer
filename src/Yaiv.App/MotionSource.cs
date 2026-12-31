@@ -217,7 +217,7 @@ internal sealed record MotionSource(string PathName, long Size, long Modified, l
         if (!Current()) throw new IOException("实况照片已变化");
         if (Offset == 0 && !bounce) return PathName;
         string original = !bounce || Offset == 0 ? PathName : await MaterializeAsync(folder, false, null, token);
-        string target = Path.Combine(folder, Key + (bounce ? ".v2.bounce.mp4" : ".mp4"));
+        string target = Path.Combine(folder, Key + (bounce ? ".v3.bounce.mp4" : ".mp4"));
         await Writer.WaitAsync(token).ConfigureAwait(false);
         try
         {
@@ -285,7 +285,7 @@ internal sealed record MotionSource(string PathName, long Size, long Modified, l
             var now = DateTime.UtcNow;
             foreach (var f in new DirectoryInfo(folder).EnumerateFiles("*.mp4").OrderByDescending(f => f.LastWriteTimeUtc))
             {
-                if (!Regex.IsMatch(f.Name, @"^(?:[A-F0-9]{64}(?:(?:\.v2)?\.bounce)?|[a-f0-9]{32}\.part)\.mp4$")) continue;
+                if (!Regex.IsMatch(f.Name, @"^(?:[A-F0-9]{64}(?:(?:\.v[23])?\.bounce)?|[a-f0-9]{32}\.part)\.mp4$")) continue;
                 total += f.Length;
                 if (f.FullName == target || f.FullName == original || f.LastWriteTimeUtc > now.AddMinutes(-1)) continue;
                 if (total > 512L * MiB || f.LastWriteTimeUtc < now.AddDays(-7) || f.Name.EndsWith(".part.mp4"))

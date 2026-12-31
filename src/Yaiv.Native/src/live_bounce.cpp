@@ -95,6 +95,12 @@ void encode(const wchar_t* path, const wchar_t* result, Progress progress) {
             // HEVC can expose the aligned coded size in the track header and
             // a smaller visible aperture only after decoding the first sample.
             if (frames.empty() && sample) {
+                for (const GUID& key : {MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
+                                        MF_MT_VIDEO_PRIMARIES, MF_MT_TRANSFER_FUNCTION}) {
+                    UINT32 value;
+                    if (SUCCEEDED(current->GetUINT32(key, &value)) || SUCCEEDED(input->GetUINT32(key, &value)))
+                        check(raw->SetUINT32(key, value));
+                }
                 MFVideoArea area{};
                 for (const GUID& key : {MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_GEOMETRIC_APERTURE}) {
                     if (FAILED(current->GetBlob(key, reinterpret_cast<BYTE*>(&area), sizeof(area), nullptr)))
@@ -153,6 +159,11 @@ void encode(const wchar_t* path, const wchar_t* result, Progress progress) {
     ComPtr<IMFSinkWriter> writer;
     check(MFCreateSinkWriterFromURL(result, nullptr, nullptr, &writer));
     auto output = type(MFVideoFormat_H264);
+    for (const GUID& key : {MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_YUV_MATRIX,
+                            MF_MT_VIDEO_PRIMARIES, MF_MT_TRANSFER_FUNCTION}) {
+        UINT32 value;
+        if (SUCCEEDED(raw->GetUINT32(key, &value))) check(output->SetUINT32(key, value));
+    }
     check(output->SetUINT32(MF_MT_AVG_BITRATE, bitrate));
     check(output->SetUINT32(MF_MT_VIDEO_ROTATION, rotation));
     DWORD stream;

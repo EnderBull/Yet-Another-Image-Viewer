@@ -53,6 +53,10 @@ def verify(path, out, numbered):
     reverse = result[n:][::-1]
     error = np.max(abs(forward - reverse).mean((1, 2)))
     assert error < 3, error
+    # Full-range samples decoded as limited range produce a systematic
+    # brightness shift on both legs, invisible to mirror comparisons.
+    brightness_error = np.abs(source - result[:n]).mean()
+    assert brightness_error < 3, brightness_error
     if numbered:
         order = [abs(source - image).mean((1, 2)).argmin() for image in result]
         assert order == list(range(n)) + list(range(n - 2, 0, -1)), order
