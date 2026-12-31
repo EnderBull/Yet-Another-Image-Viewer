@@ -12,6 +12,7 @@ add_library(Yaiv.Native SHARED
     src/native_cache_abi.cpp
     src/native_anim_abi.cpp
     src/live_bounce.cpp
+    src/live_surface.cpp
     src/animation_stream.cpp
     src/native_render_abi.cpp
     src/platform_decoders.h

@@ -256,7 +256,7 @@ public sealed partial class ImageViewer : UserControl
             // head with the second player; native looping (IsLoopingEnabled) would cut hard.
             var player = new MediaPlayer
             {
-                AutoPlay = true,
+                AutoPlay = false,
                 IsMuted = muted || mode != LivePhotoPlayMode.Once,  // only the one-shot Live effect has sound
                 Volume = 1.0,
                 IsLoopingEnabled = mode == LivePhotoPlayMode.BounceLoop,
@@ -267,19 +267,20 @@ public sealed partial class ImageViewer : UserControl
             _liveMode = mode;
             _liveActiveIsB = false;
             _liveCrossfadeActive = false;
-            LivePlayer.Width = _sourceWidth;
-            LivePlayer.Height = _sourceHeight;
-            LivePlayerB.Width = _sourceWidth;
-            LivePlayerB.Height = _sourceHeight;
+            LiveLayer.Width = LivePlayer.Width = _sourceWidth;
+            LiveLayer.Height = LivePlayer.Height = _sourceHeight;
+            LiveLayerB.Width = LivePlayerB.Width = _sourceWidth;
+            LiveLayerB.Height = LivePlayerB.Height = _sourceHeight;
             LiveStillImage.Width = _sourceWidth;
             LiveStillImage.Height = _sourceHeight;
-            LivePlayer.Visibility = Visibility.Visible;
-            LivePlayer.Opacity = 1;
-            LivePlayerB.Visibility = Visibility.Collapsed;
-            LivePlayerB.Opacity = 0;
+            LiveLayer.Visibility = Visibility.Visible;
+            LiveLayer.Opacity = 1;
+            LiveLayerB.Visibility = Visibility.Collapsed;
+            LiveLayerB.Opacity = 0;
             LiveStillImage.Visibility = Visibility.Collapsed;
-            LivePlayer.SetMediaPlayer(player);
-            player.Source = MediaSource.CreateFromUri(uri);
+            _frontSurface = new LiveSurface(this, player, false);
+            _frontSurface.Prepare();
+            player.Source = new MediaPlaybackItem(MediaSource.CreateFromUri(uri));
             LiveCanvas.Visibility = Visibility.Visible;
             _liveVisible = true;
             UpdateLiveTransform();
@@ -294,7 +295,6 @@ public sealed partial class ImageViewer : UserControl
                     player.IsLoopingEnabled = true;  // cross-fade unavailable: plain hard loop
                 }
             }
-            player.Play();
             return true;
         }
         catch (Exception ex) when (ex is COMException
@@ -332,7 +332,7 @@ public sealed partial class ImageViewer : UserControl
             LiveStillImage.Source = _liveStillBitmap;
             LiveStillImage.Width = _sourceWidth;
             LiveStillImage.Height = _sourceHeight;
-            LivePlayer.Visibility = Visibility.Collapsed;
+            LiveLayer.Visibility = Visibility.Collapsed;
             LiveStillImage.Visibility = Visibility.Visible;
             LiveCanvas.Visibility = Visibility.Visible;
             _liveVisible = true;
@@ -364,9 +364,9 @@ public sealed partial class ImageViewer : UserControl
         LiveStillImage.Visibility = Visibility.Collapsed;
         LiveStillImage.Source = null;
         _liveStillBitmap = null;
-        LivePlayer.Opacity = 1;
-        LivePlayerB.Opacity = 0;
-        LivePlayerB.Visibility = Visibility.Collapsed;
+        LiveLayer.Opacity = 1;
+        LiveLayerB.Opacity = 0;
+        LiveLayerB.Visibility = Visibility.Collapsed;
         ReleaseLivePlayer(LivePlayer, player, detachEnded: true);
         ReleaseLivePlayer(LivePlayerB, backup, detachEnded: false);
     }
@@ -380,6 +380,13 @@ public sealed partial class ImageViewer : UserControl
         if (detachEnded)
         {
             player.MediaEnded -= OnLiveMediaEnded;
+            _frontSurface?.Dispose();
+            _frontSurface = null;
+        }
+        else
+        {
+            _backSurface?.Dispose();
+            _backSurface = null;
         }
         player.MediaFailed -= OnLiveMediaFailed;
         try { player.Pause(); } catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
@@ -474,12 +481,11 @@ public sealed partial class ImageViewer : UserControl
             };
             _liveMediaPlayerB = backup;
             backup.MediaFailed += OnLiveMediaFailed;
-            backup.Source = MediaSource.CreateFromUri(uri);
-            LivePlayerB.SetMediaPlayer(backup);
-            LivePlayerB.Width = _sourceWidth;
-            LivePlayerB.Height = _sourceHeight;
-            LivePlayerB.Opacity = 0;
-            LivePlayerB.Visibility = Visibility.Visible;
+            _backSurface = new LiveSurface(this, backup, true);
+            _backSurface.Prepare();
+            backup.Source = new MediaPlaybackItem(MediaSource.CreateFromUri(uri));
+            LiveLayerB.Opacity = 0;
+            LiveLayerB.Visibility = Visibility.Visible;
             return true;
         }
         catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or NotImplementedException)
@@ -487,7 +493,7 @@ public sealed partial class ImageViewer : UserControl
             Debug.WriteLine($"[ImageViewer] Live loop backup player failed: {ex.Message}");
             ReleaseLivePlayer(LivePlayerB, _liveMediaPlayerB, detachEnded: false);
             _liveMediaPlayerB = null;
-            LivePlayerB.Visibility = Visibility.Collapsed;
+            LiveLayerB.Visibility = Visibility.Collapsed;
             return false;
         }
     }
@@ -504,8 +510,8 @@ public sealed partial class ImageViewer : UserControl
         _liveLoopTimer.Start();
     }
 
-    private MediaPlayerElement LivePlayerElementOf(MediaPlayer player) =>
-        ReferenceEquals(player, _liveMediaPlayerB) ? LivePlayerB : LivePlayer;
+    private Canvas LiveLayerOf(MediaPlayer player) =>
+        ReferenceEquals(player, _liveMediaPlayerB) ? LiveLayerB : LiveLayer;
 
     /// <summary>
     /// Loop cross-fade clock. Once the active clip is within <c>LiveLoopFadeMs</c> of its
@@ -543,8 +549,8 @@ public sealed partial class ImageViewer : UserControl
                 }
                 // Tail is within the fade window: the idle player was parked at its head when
                 // the previous cross-fade ended, so just restart it and dissolve toward it.
-                LivePlayerElementOf(active).Opacity = 1;
-                LivePlayerElementOf(incoming).Opacity = 0;
+                LiveLayerOf(active).Opacity = 1;
+                LiveLayerOf(incoming).Opacity = 0;
                 incoming.Play();
                 _liveCrossfadeStart = Stopwatch.GetTimestamp();
                 _liveCrossfadeActive = true;
@@ -553,8 +559,8 @@ public sealed partial class ImageViewer : UserControl
             double elapsedMs = (Stopwatch.GetTimestamp() - _liveCrossfadeStart) * 1000.0 / Stopwatch.Frequency;
             double progress = Math.Clamp(elapsedMs / fadeMs, 0.0, 1.0);
             // B is above A. Fading both lets the static picture bleed through.
-            LivePlayer.Opacity = 1;
-            LivePlayerB.Opacity = _liveActiveIsB ? 1.0 - progress : progress;
+            LiveLayer.Opacity = 1;
+            LiveLayerB.Opacity = _liveActiveIsB ? 1.0 - progress : progress;
             if (progress >= 1.0)
             {
                 // Park the finished clip at its head for the next round and hide it. It can sit
@@ -562,8 +568,8 @@ public sealed partial class ImageViewer : UserControl
                 // so an opaque paused surface left on top would freeze the picture.
                 active.Pause();
                 active.PlaybackSession.Position = TimeSpan.Zero;
-                LivePlayerElementOf(active).Opacity = 0;
-                LivePlayerElementOf(incoming).Opacity = 1;
+                LiveLayerOf(active).Opacity = 0;
+                LiveLayerOf(incoming).Opacity = 1;
                 _liveActiveIsB = !_liveActiveIsB;
                 _liveCrossfadeActive = false;
             }
@@ -580,9 +586,9 @@ public sealed partial class ImageViewer : UserControl
     {
         _liveCrossfadeActive = false;
         _liveActiveIsB = false;
-        LivePlayer.Opacity = 1;
-        LivePlayerB.Opacity = 0;
-        LivePlayerB.Visibility = Visibility.Collapsed;
+        LiveLayer.Opacity = 1;
+        LiveLayerB.Opacity = 0;
+        LiveLayerB.Visibility = Visibility.Collapsed;
         MediaPlayer? primary = _liveMediaPlayer;
         MediaPlayer? backup = _liveMediaPlayerB;
         _liveMediaPlayerB = null;

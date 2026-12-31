@@ -42,34 +42,24 @@
                     <CompositeTransform x:Name="LiveStillTransform" />
                 </Image.RenderTransform>
             </Image>
-            <MediaPlayerElement x:Name="LivePlayer"
-                                Stretch="Uniform"
-                                AreTransportControlsEnabled="False"
-                                AutoPlay="False"
-                                IsHitTestVisible="False"
-                                HorizontalAlignment="Left"
-                                VerticalAlignment="Top"
-                                RenderTransformOrigin="0,0">
-                <MediaPlayerElement.RenderTransform>
+            <Canvas x:Name="LiveLayer" IsHitTestVisible="False" Visibility="Collapsed">
+                <Canvas.RenderTransform>
                     <CompositeTransform x:Name="LiveTransform" />
-                </MediaPlayerElement.RenderTransform>
-            </MediaPlayerElement>
+                </Canvas.RenderTransform>
+                <MediaPlayerElement x:Name="LivePlayer" Stretch="Uniform"
+                                    AreTransportControlsEnabled="False" AutoPlay="False"
+                                    IsHitTestVisible="False" />
+            </Canvas>
             <!-- Second player used only by Loop mode: the tail of the active clip
                  cross-dissolves into the head of this one (opacity is driven in code). -->
-            <MediaPlayerElement x:Name="LivePlayerB"
-                                Stretch="Uniform"
-                                AreTransportControlsEnabled="False"
-                                AutoPlay="False"
-                                IsHitTestVisible="False"
-                                Opacity="0"
-                                HorizontalAlignment="Left"
-                                VerticalAlignment="Top"
-                                RenderTransformOrigin="0,0"
-                                Visibility="Collapsed">
-                <MediaPlayerElement.RenderTransform>
+            <Canvas x:Name="LiveLayerB" IsHitTestVisible="False" Visibility="Collapsed">
+                <Canvas.RenderTransform>
                     <CompositeTransform x:Name="LiveTransformB" />
-                </MediaPlayerElement.RenderTransform>
-            </MediaPlayerElement>
+                </Canvas.RenderTransform>
+                <MediaPlayerElement x:Name="LivePlayerB" Stretch="Uniform"
+                                    AreTransportControlsEnabled="False" AutoPlay="False"
+                                    IsHitTestVisible="False" />
+            </Canvas>
         </Canvas>
 
         <StackPanel x:Name="ErrorPanel"
