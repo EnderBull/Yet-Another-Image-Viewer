@@ -9,6 +9,8 @@ using Windows.Graphics;
 using Windows.System;
 using WinRT.Interop;
 using Yaiv.App.Interop;
+using Yaiv.App.Settings;
+using Microsoft.UI.Xaml.Controls;
 
 namespace Yaiv.App.Controls;
 
@@ -21,8 +23,21 @@ internal sealed partial class SettingsWindow : Window, IDisposable
     private bool _save;
     private bool _closed;
 
-    public SettingsWindow(Window owner, ElementTheme theme, BitmapImage? icon)
+    private readonly PreferenceLibrary _library;
+    private bool _asking, _discard;
+    internal Func<bool>? HasChanges;
+    internal Func<KeyRoutedEventArgs, bool>? HandleKey;
+    internal XamlRoot DialogRoot => Root.XamlRoot;
+    internal void SetNavigation(UIElement navigation, UIElement header)
     {
+        Navigation.Content = navigation;
+        PageHeader.Content = header;
+    }
+    internal Button ReviewButton => Review;
+
+    public SettingsWindow(Window owner, ElementTheme theme, BitmapImage? icon, PreferenceLibrary library)
+    {
+        _library = library;
         InitializeComponent();
         _owner = owner;
         _ownerHwnd = WindowNative.GetWindowHandle(owner);
@@ -49,7 +64,7 @@ internal sealed partial class SettingsWindow : Window, IDisposable
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.IsMinimizable = false;
-            presenter.IsMaximizable = false;
+            presenter.IsMaximizable = true;
             presenter.IsResizable = true;
         }
         AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
@@ -60,6 +75,16 @@ internal sealed partial class SettingsWindow : Window, IDisposable
             CancelButton.Focus(FocusState.Programmatic);
         };
         Root.KeyDown += OnKeyDown;
+        AppWindow.Closing += (sender, e) =>
+        {
+            if (!_save && !_discard && (_asking || HasChanges?.Invoke() == true))
+            {
+                e.Cancel = true;
+                if (!_asking) DispatcherQueue.TryEnqueue(() => { if (!_asking) _ = AskCloseAsync(); });
+                return;
+            }
+            RememberSize();
+        };
         Closed += (_, _) =>
         {
             _closed = true;
@@ -84,6 +109,8 @@ internal sealed partial class SettingsWindow : Window, IDisposable
                 WindowChrome.SetEnabled(_ownerHwnd, false);
             }
             Activate();
+            if (_library.LayoutNumber("max", 0, 0, 1) == 1 && AppWindow.Presenter is OverlappedPresenter p)
+                p.Maximize();
             return await _completion.Task;
         }
         finally
@@ -110,8 +137,8 @@ internal sealed partial class SettingsWindow : Window, IDisposable
 
         double scale = WindowChrome.DpiScale(_ownerHwnd);
         RectInt32 work = display.WorkArea;
-        int width = Math.Min(work.Width, (int)Math.Round(740 * scale));
-        int height = Math.Min(work.Height, (int)Math.Round(580 * scale));
+        int width = Math.Min(work.Width, (int)Math.Round(_library.LayoutNumber("width", 1040, 640, 6000) * scale));
+        int height = Math.Min(work.Height, (int)Math.Round(_library.LayoutNumber("height", 740, 460, 4000) * scale));
         if (AppWindow.Presenter is OverlappedPresenter presenter)
         {
             presenter.PreferredMinimumWidth = Math.Min(work.Width, (int)Math.Round(640 * scale));
@@ -144,20 +171,64 @@ internal sealed partial class SettingsWindow : Window, IDisposable
 
     private void OnKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (_asking || HandleKey?.Invoke(e) == true) return;
         if (e.Key == VirtualKey.Escape)
         {
             e.Handled = true;
-            Close();
+            RequestClose();
         }
+    }
+
+    private void RememberSize()
+    {
+        bool maximized = AppWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized };
+        _library.Layout["max"] = maximized ? 1 : 0;
+        if (!maximized)
+        {
+            double scale = WindowChrome.DpiScale(Hwnd);
+            _library.Layout["width"] = (int)Math.Round(AppWindow.Size.Width / scale);
+            _library.Layout["height"] = (int)Math.Round(AppWindow.Size.Height / scale);
+        }
+        _library.SaveLayout();
+    }
+
+    private async Task AskCloseAsync()
+    {
+        _asking = true;
+        try
+        {
+            var dialog = new ContentDialog { XamlRoot = Root.XamlRoot, RequestedTheme = Root.RequestedTheme,
+                Title = "保存对设置的更改？", PrimaryButtonText = "保存", SecondaryButtonText = "放弃更改",
+                CloseButtonText = "继续编辑", DefaultButton = ContentDialogButton.Primary };
+            var choice = await dialog.ShowAsync();
+            if (choice == ContentDialogResult.Primary) SaveAndClose();
+            else if (choice == ContentDialogResult.Secondary) { _discard = true; RememberSize(); Close(); }
+        }
+        catch (System.Runtime.InteropServices.COMException) { }
+        finally { _asking = false; }
+    }
+
+    private void RequestClose()
+    {
+        if (HasChanges?.Invoke() == true) _ = AskCloseAsync();
+        else { RememberSize(); Close(); }
     }
 
     private void Save_Click(object sender, RoutedEventArgs e) => SaveAndClose();
 
     internal void SaveAndClose()
     {
+        RememberSize();
         _save = true;
         Close();
     }
 
-    private void Cancel_Click(object sender, RoutedEventArgs e) => Close();
+    private void Cancel_Click(object sender, RoutedEventArgs e) => CloseForInstallOrCancel();
+
+    internal void CloseForInstallOrCancel()
+    {
+        _discard = true;
+        RememberSize();
+        Close();
+    }
 }

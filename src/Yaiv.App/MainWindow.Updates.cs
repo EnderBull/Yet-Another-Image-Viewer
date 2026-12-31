@@ -41,7 +41,6 @@ public sealed partial class MainWindow
         using var cancel = new CancellationTokenSource();
         _download = cancel;
         var token = cancel.Token;
-        string? file = null;
         try
         {
             ShowHint("正在读取更新说明…");
@@ -55,30 +54,16 @@ public sealed partial class MainWindow
             if (!await UpdatePrompt($"盯帧 {pkg.Release.Version}   ·   {pkg.Size / 1048576d:F1} MB",
                 pkg.Notes, "下载更新", pkg.Release.Page)) return;
             token.ThrowIfCancellationRequested();
-            string dir = Path.Combine(AppSettings.DataDirectory, "Updates");
-            Directory.CreateDirectory(dir);
-            FileStream guard;
-            try { guard = File.Open(Path.Combine(dir,"download.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None); }
-            catch (IOException) { ShowHint("另一窗口正在下载更新，请稍后再试"); return; }
-            using (guard)
+            var progress = new Progress<(long Bytes,double Speed)>(v =>
             {
-                file = Path.Combine(dir, Guid.NewGuid().ToString("N") + "-" + pkg.Release.FileName);
-                UpdateProgress.Visibility = Visibility.Visible;
-                UpdateProgressText.Text = "正在连接 GitHub…";
-                UpdateBar.Value = 0;
-                var progress = new Progress<(long Bytes,double Speed)>(v =>
-                {
-                    if (_download != cancel || token.IsCancellationRequested) return;
-                    UpdateBar.Value = 100d*v.Bytes/pkg.Size;
-                    UpdateProgressText.Text = $"下载更新  {UpdateBar.Value:F0}%    {v.Speed / 1048576:F1} MB/s";
-                });
-                _signature = await pkg.DownloadAsync(file, progress, token);
-                token.ThrowIfCancellationRequested();
-                _pendingPackage = pkg;
-                _pendingInstaller = file;
-                ReleaseLink.Visibility = Visibility.Visible;
-                ReleaseLink.Content = "安装更新";
-            }
+                if (_download != cancel || token.IsCancellationRequested) return;
+                UpdateBar.Value = 100d*v.Bytes/pkg.Size;
+                UpdateProgressText.Text = $"下载更新  {UpdateBar.Value:F0}%    {v.Speed / 1048576:F1} MB/s";
+            });
+            UpdateProgress.Visibility = Visibility.Visible;
+            UpdateProgressText.Text = "正在连接 GitHub…";
+            UpdateBar.Value = 0;
+            await ReceiveUpdateAsync(pkg, progress, token);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested)
         {
@@ -97,9 +82,46 @@ public sealed partial class MainWindow
         {
             _download = null;
             if (!_closing) UpdateProgress.Visibility = Visibility.Collapsed;
-            if (file != null && file != _pendingInstaller) try { File.Delete(file); } catch (Exception) { }
         }
         if (_pendingInstaller != null && !_closing) await InstallPendingAsync();
+    }
+
+    internal UpdatePackage? ReadyUpdate => _pendingInstaller == null ? null : _pendingPackage;
+
+    internal async Task DownloadFromSettingsAsync(UpdatePackage package,
+        IProgress<(long Bytes,double Speed)> progress, CancellationToken token)
+    {
+        if (_download != null) throw new InvalidOperationException("已有下载任务正在进行");
+        if (ReadyUpdate != null) return;
+        using var cancel = CancellationTokenSource.CreateLinkedTokenSource(token);
+        _download = cancel;
+        try { await ReceiveUpdateAsync(package, progress, cancel.Token); }
+        finally { _download = null; }
+    }
+
+    private async Task ReceiveUpdateAsync(UpdatePackage pkg, IProgress<(long Bytes,double Speed)> progress,
+        CancellationToken token)
+    {
+        string dir = Path.Combine(AppSettings.DataDirectory, "Updates");
+        Directory.CreateDirectory(dir);
+        FileStream guard;
+        try { guard = File.Open(Path.Combine(dir,"download.lock"), FileMode.OpenOrCreate, FileAccess.Write, FileShare.None); }
+        catch (IOException) { throw new InvalidDataException("另一窗口正在下载更新，请稍后再试"); }
+        using (guard)
+        {
+            string file = Path.Combine(dir, Guid.NewGuid().ToString("N") + "-" + pkg.Release.FileName);
+            try
+            {
+                var signature = await pkg.DownloadAsync(file, progress, token);
+                token.ThrowIfCancellationRequested();
+                _signature = signature;
+                _pendingPackage = pkg;
+                _pendingInstaller = file;
+                ReleaseLink.Visibility = Visibility.Visible;
+                ReleaseLink.Content = "安装更新";
+            }
+            finally { if (file != _pendingInstaller) try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { } }
+        }
     }
 
     private bool InstallBlocked()

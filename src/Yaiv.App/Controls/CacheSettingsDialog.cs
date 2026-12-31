@@ -34,7 +34,7 @@ internal sealed class CacheSettingsSection
     private readonly double _suggestedBurstGiB;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _timer;
 
-    public CacheSettingsSection(CacheSettings current, NativeFrameCache? cache)
+    public CacheSettingsSection(CacheSettings current, NativeFrameCache? cache, Action changed)
     {
         _cache = cache;
         _edited = current.Clone();
@@ -119,6 +119,9 @@ internal sealed class CacheSettingsSection
         panel.Children.Add(_fixedBox);
         panel.Children.Add(note);
         Element = panel;
+        _normalBox.ValueChanged += (_,_) => changed();
+        _fixedBox.ValueChanged += (_,_) => changed();
+        _burstRadios.SelectionChanged += (_,_) => changed();
     }
 
     public UIElement Element { get; }
@@ -126,6 +129,7 @@ internal sealed class CacheSettingsSection
     /// <summary>Starts the 500 ms live usage refresh (stop it with <see cref="Stop"/>).</summary>
     public void Start(Microsoft.UI.Dispatching.DispatcherQueue dispatcher)
     {
+        if (_timer != null) { _timer.Start(); return; }
         _timer = dispatcher.CreateTimer();
         _timer.Interval = TimeSpan.FromMilliseconds(500);
         _timer.IsRepeating = true;

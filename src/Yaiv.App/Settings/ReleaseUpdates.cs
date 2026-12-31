@@ -97,8 +97,12 @@ internal static class ReleaseUpdates
     }
 
     internal static async Task<PublishedRelease> CheckNowAsync(CancellationToken token)
+        => (await CheckPackageNowAsync(token).ConfigureAwait(false)).Release;
+
+    internal static async Task<UpdatePackage> CheckPackageNowAsync(CancellationToken token)
     {
-        var latest = await FetchAsync(token).ConfigureAwait(false);
+        var package = await FetchPackageAsync(token).ConfigureAwait(false);
+        var latest = package.Release;
         token.ThrowIfCancellationRequested();
         try
         {
@@ -109,7 +113,7 @@ internal static class ReleaseUpdates
         {
             // The GitHub result is usable even if the local profile is read-only.
         }
-        return latest;
+        return package;
     }
 
     internal static Check Schedule(PublishedRelease latest, DateTime checkedUtc, BrowseSettings settings)

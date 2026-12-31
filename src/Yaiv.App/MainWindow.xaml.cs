@@ -3025,6 +3025,7 @@ public sealed partial class MainWindow : Window
                 AppConfig.Browse.AllowSmbDelete = AppConfig.Browse.QuickSmbDelete = false;
                 ShowHint($"设置保存失败：{error}");
             }
+            else if (updated.CommitLibrary() is { } warning) ShowHint(warning);
             ScheduleUpdateCheck();
             // Everything applies at once, no restart.
             SyncSingleInstanceHost();
