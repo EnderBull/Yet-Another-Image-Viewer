@@ -26,7 +26,7 @@ ShowLanguageDialog=no
 DisableWelcomePage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
-DisableFinishedPage=yes
+DisableFinishedPage=no
 AllowCancelDuringInstall=no
 Compression=none
 OutputDir={#OutputDir}
@@ -39,8 +39,8 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 [CustomMessages]
 chinesesimplified.ChooseScope=选择盯帧的安装范围
 english.ChooseScope=Choose who can use Yaiv
-chinesesimplified.ChooseScopeHint=为所有用户安装需要管理员权限。仅为我安装时，共享缩略图组件可能需要管理员权限。
-english.ChooseScopeHint=Installing for all users requires administrator access. Shared thumbnails may require it even for a single user.
+chinesesimplified.ChooseScopeHint=为所有用户安装需要管理员权限。个人版默认使用当前账户的缩略图组件。
+english.ChooseScopeHint=Installing for all users requires administrator access. Personal installs use per-user thumbnails by default.
 chinesesimplified.CurrentScope=仅为我安装
 english.CurrentScope=Install for me only
 chinesesimplified.MachineScope=为所有用户安装
@@ -73,6 +73,9 @@ english.Migrated=Setup for all users is complete. Your previous per-user install
 Source: "{#KnownManifest}"; Flags: dontcopy
 Source: "{#ViewerInstaller}"; DestDir: "{tmp}"; DestName: "Yaiv.ViewerSetup.exe"; Flags: ignoreversion deleteafterinstall
 
+[Run]
+Filename: "{code:ViewerPath}"; Description: "{cm:LaunchProgram,盯帧}"; Flags: nowait postinstall skipifsilent; Check: CanLaunchViewer
+
 [Code]
 const
   AppUninstallKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C9E5A34-5D4F-4E9B-9A2E-7C6B4D1E9F20}_is1';
@@ -84,6 +87,20 @@ var
   ScopePage: TInputOptionWizardPage;
 
 #include "personal-migration.iss"
+
+function ViewerPath(Param: String): String;
+var
+  Root: Cardinal;
+begin
+  if Machine then Root := HKLM64 else Root := HKCU64;
+  Result := AddBackslash(ReadValue(Root, AppUninstallKey, 'InstallLocation')) + 'Yaiv.exe';
+end;
+
+function CanLaunchViewer(): Boolean;
+begin
+  Result := (ViewerExitCode = 0) and not IsAdmin and not WizardSilent and
+    CheckedFile(ViewerPath(''), '{#ViewerExeHash}');
+end;
 
 function InitializeSetup(): Boolean;
 var
@@ -157,7 +174,7 @@ var
   Migrate, Done: Boolean;
 begin
   if Step <> ssPostInstall then Exit;
-  WizardForm.Hide;
+  { The outer launcher retains the initiating account for the completion page. }
   { A launched wizard owns its result, including any cancellation inside
     the wizard. Only an actual launch failure should offer another scope. }
   Migrate := Machine and RegKeyExists(HKCU64, AppUninstallKey);
@@ -218,10 +235,16 @@ begin
     else
       Prompt := FmtMessage(CustomMessage('MachineFailed'), [IntToStr(ViewerExitCode), SysErrorMessage(ViewerExitCode)]);
     if MsgBox(Prompt, mbConfirmation, MB_YESNO) <> IDYES then Exit;
+    Machine := False;
     if StartViewerSetup(False, ' /SKIPTHUMBNAILELEVATION=1') then Exit;
   end;
   MsgBox(FmtMessage(CustomMessage('StartFailed'), [IntToStr(ViewerExitCode), SysErrorMessage(ViewerExitCode)]),
     mbError, MB_OK);
+end;
+
+function ShouldSkipPage(PageID: Integer): Boolean;
+begin
+  Result := (PageID = wpFinished) and (ViewerExitCode <> 0);
 end;
 
 function GetCustomSetupExitCode(): Integer;

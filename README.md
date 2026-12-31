@@ -113,6 +113,8 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 - 安装包包含 Windows App SDK 和**微软官方签名的 `.NET 10` x64 运行时**。安装程序会检查运行时的关键文件，已满足要求时跳过安装。
 - 安装时可选择单用户或所有用户，并注册图片文件关联候选。已有 .NET 10 x64 运行时的电脑可以免管理员进行单用户安装；首次安装运行时需要管理员授权。
 
+开发版新增「设置 → 关于与更新 → 检测与修复缩略图」。个人版默认只注册当前账户的缩略图组件。若资源管理器仍无法显示缩略图，可按检测提示重新运行安装包，主动勾选系统级修复（需要管理员权限）。
+
 可在「设置 → 关于与更新」手动检查更新、查看最近成功检查时间、忽略某一版的自动提醒或关闭自动检查。启动约 15 秒后在后台查询 GitHub 最新正式版，成功后 24 小时内复用结果，断网后自动重试。手动检查发现新版后，直接点击「下载新版本」即可开始下载，支持取消和重试。盯帧会核对文件大小、SHA-256 和更新签名，验证通过后由你确认是否启动安装向导。
 
 ### [1.8.0 更新说明](https://github.com/EnderBull/Yet-Another-Image-Viewer/releases/tag/v1.8.0)
@@ -275,11 +277,12 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 
 ## 贡献者致谢
 
-感谢两位贡献者在实际使用中发现问题、提供复现步骤并提交修复！
+感谢各位贡献者在实际使用中发现问题、提供复现步骤并提交修复！
 
 - [@MenYa-sky](https://github.com/MenYa-sky)（[PR #13](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/13)）定位并修复了以管理员身份运行盯帧时，Windows 11 原生打印预览一闪即退的问题。
 - [@y-g-jiang](https://github.com/y-g-jiang)（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）为使用 JPEG XL 压缩的 DNG 增加完整解码支持，解决部分照片打不开或只能看到小预览的问题，并在单图右键菜单中加入「复制文件」。
 - [@ZacharyHu0](https://github.com/ZacharyHu0)（[PR #18](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/18)）贡献了 iPhone HDR HEIC 增益图解析与合成，以及实况照片播放、循环、来回播放和长曝光功能。
+- [@MenYa-sky](https://github.com/MenYa-sky)（[PR #19](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/19)）贡献了资源管理器缩略图注册修复、安装目录迁移和个人版转全用户版的交接与回滚机制。
 
 ## 开源协议
 

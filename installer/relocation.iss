@@ -4,12 +4,23 @@
 const
   ViewerKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{8C9E5A34-5D4F-4E9B-9A2E-7C6B4D1E9F20}_is1';
   Inventory = 'Yaiv.Files.sha256';
-  InventoryHash = '{#GetSHA256OfFile(ViewerManifest)}';
+  PersonalInventory = 'Yaiv.Personal.sha256';
 
 var
   OldFolder, OldUninstaller, OldExeHash, OldDataHash, OldInventoryHash: String;
   OldFiles, NewFiles: TArrayOfString;
   MoveIncomplete: Boolean;
+
+function IncludeLocalFiles(): Boolean;
+begin
+  Result := PersonalThumbnails and WizardIsTaskSelected('assoc');
+end;
+
+function InstalledInventoryHash(Param: String): String;
+begin
+  if IncludeLocalFiles then Result := '{#GetSHA256OfFile(PersonalManifest)}'
+  else Result := '{#GetSHA256OfFile(ViewerManifest)}';
+end;
 
 function DriveKind(Root: String): Cardinal;
   external 'GetDriveTypeW@kernel32.dll stdcall';
@@ -135,9 +146,9 @@ begin
   Result := CustomMessage('DestinationConflict');
   if FileExists(Folder + '\' + Inventory) or DirExists(Folder + '\' + Inventory) or
      not IsPlainPath(Folder + '\' + Inventory) then Exit;
-  Path := ExpandConstant('{tmp}\') + Inventory;
-  if not FileExists(Path) then ExtractTemporaryFile(Inventory);
-  if not LoadInventory(Path, InventoryHash, NewFiles) then Exit;
+  if IncludeLocalFiles then Path := PersonalInventory else Path := Inventory;
+  if not FileExists(ExpandConstant('{tmp}\') + Path) then ExtractTemporaryFile(Path);
+  if not LoadInventory(ExpandConstant('{tmp}\') + Path, InstalledInventoryHash(''), NewFiles) then Exit;
   for I := 0 to GetArrayLength(NewFiles) - 1 do
   begin
     Path := Folder + '\' + Copy(NewFiles[I], 66, Length(NewFiles[I]));
@@ -189,12 +200,12 @@ var
 begin
   Result := False;
   if not RegQueryStringValue(ViewerScope, 'Software\YetAnotherImageViewer\Installation',
-    'YaivManifest', ProgramPath) or (CompareText(ProgramPath, InventoryHash) <> 0) then Exit;
+    'YaivManifest', ProgramPath) or (CompareText(ProgramPath, InstalledInventoryHash('')) <> 0) then Exit;
   if not MigrationReady or not PlainFolder(Folder) or not PlainFolder(OldFolder) or
     not Disjoint(Folder, OldFolder) or not ReadUninstaller(Folder, ProgramPath) or
     not CheckedFile(OldUninstaller, OldExeHash) or
     not CheckedFile(ChangeFileExt(OldUninstaller, '.dat'), OldDataHash) or
-    not CheckedFile(Folder + '\' + Inventory, InventoryHash) or
+    not CheckedFile(Folder + '\' + Inventory, InstalledInventoryHash('')) or
     not OpenCommandMatches('Applications\Yaiv.exe', Folder) or
     not OpenCommandMatches('Yaiv.Image', Folder) then Exit;
   Key := 'Software\YetAnotherImageViewer\Capabilities\FileAssociations';

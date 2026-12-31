@@ -38,26 +38,27 @@ begin
   Result := RegValueExists(HKLM64, OwnersKey, Token);
 end;
 
-procedure DropLocalClass(const Id, Name: String);
-var
-  Key, Server, Base: String;
+function ValidLocalInstall(): Boolean;
 begin
-  { A failed per-user class can mask the working machine class. Only
-    remove our own registration, never a server at a different path. }
-  Key := ServerKey(Id);
-  if not RegQueryStringValue(HKCU64, Key, '', Server) then Exit;
-  Base := ExtractFileDir(Server);
-  if (CompareText(Base, ExpandConstant('{app}\shell')) <> 0) and
-    ((OldFolder = '') or (CompareText(Base, OldFolder + '\shell') <> 0)) then Exit;
-  if Pos('Thumbnail-', Name) = 0 then Exit;
-  if (Pos(Copy(Name, 1, Pos('Thumbnail-', Name) + 9), ExtractFileName(Server)) <> 1) or
-    (CompareText(ExtractFileExt(Server), '.dll') <> 0) then Exit;
-  RegDeleteValue(HKCU64, Key, '');
-  RegDeleteValue(HKCU64, Key, 'ThreadingModel');
-  RegDeleteKeyIfEmpty(HKCU64, Key);
-  Key := ClassRoot + '{' + Id + '}';
-  RegDeleteValue(HKCU64, Key, '');
-  RegDeleteKeyIfEmpty(HKCU64, Key);
+  Result := False;
+  {#CheckLocalClasses}
+  Result := True;
+end;
+
+function LegacyMachine(): Boolean;
+begin
+  { Legacy uninstallers delete the same CLSIDs and cannot release ownership. }
+  Result := RegKeyExists(HKLM64, ViewerKey) and
+    not Joined(GetSHA256OfString('Yaiv.AllUsers'));
+end;
+
+function NeedsMachineClasses(): Boolean;
+var
+  Enabled: Cardinal;
+begin
+  Result := IsAdmin and RegQueryDWordValue(HKLM64,
+    'Software\Microsoft\Windows\CurrentVersion\Policies\System', 'EnableLUA', Enabled)
+    and (Enabled = 0);
 end;
 
 function RunSharedInstaller(const ProgramPath, Args: String; var Code: Integer): Boolean;
@@ -91,10 +92,7 @@ begin
     end;
   end;
   Result := Joined(Token) and ValidMachineInstall;
-  if Result and not IsAdminInstallMode then
-  begin
-    {#DropLocalClasses}
-  end;
+
 end;
 
 procedure CurStepChanged(Step: TSetupStep);
@@ -107,7 +105,19 @@ begin
   if IsArm64 or not WizardIsTaskSelected('assoc') then Exit;
   Ready := False;
   try
-    Ready := AcquireThumbnails;
+    if IsAdminInstallMode then
+      Ready := AcquireThumbnails
+    else
+    begin
+      Ready := ValidLocalInstall;
+      if LegacyMachine then
+      begin
+        if WizardIsTaskSelected('assoc\shared') then
+          SuppressibleMsgBox(CustomMessage('LegacyShell'), mbInformation, MB_OK, IDOK);
+      end
+      else if NeedsMachineClasses or WizardIsTaskSelected('assoc\shared') then
+        Ready := AcquireThumbnails and Ready;
+    end;
     Ready := Ready and ValidBindings;
     MigrationReady := Ready;
   except

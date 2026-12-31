@@ -6,15 +6,15 @@
 #define public ProviderName ""
 #define public CheckMachineClasses ""
 #define public CheckBindings ""
-#define public DropLocalClasses ""
+#define public CheckLocalClasses ""
 #sub RegisterThumbnail
-#expr DropLocalClasses = DropLocalClasses + "DropLocalClass('" + ProviderId + "', '" + ProviderFile + "');" + NewLine
+#expr CheckLocalClasses = CheckLocalClasses + "if not ValidClass(HKCU64, '" + ProviderId + "', '" + ProviderFamily + "', ExpandConstant('{app}\shell'), '" + ProviderFile + "') then Exit;" + NewLine
 #expr CheckBindings = CheckBindings + "if not ValidBinding('" + ProviderId + "', '" + ProviderProgId + "') then Exit;" + NewLine
 #expr CheckMachineClasses = CheckMachineClasses + "if not ValidClass(HKLM64, '" + ProviderId + "', '" + ProviderFamily + "', Folder, '') then Exit;" + NewLine
-#ifdef SharedThumbnailSetup
 Root: {#ProviderRoot}; Subkey: "Software\Classes\CLSID\{{{#ProviderId}}"; ValueType: string; ValueData: "{#ProviderName}"; Flags: uninsdeletekey; {#ProviderCheck}
 Root: {#ProviderRoot}; Subkey: "Software\Classes\CLSID\{{{#ProviderId}}\InprocServer32"; ValueType: string; ValueData: "{#ProviderDir}\{#ProviderFile}"; {#ProviderCheck}
 Root: {#ProviderRoot}; Subkey: "Software\Classes\CLSID\{{{#ProviderId}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; {#ProviderCheck}
+#ifdef SharedThumbnailSetup
 Root: HKLM64; Subkey: "{#SharedKey}\Servers"; ValueType: string; ValueName: "{#ProviderId}"; ValueData: "{#ProviderFile}"; {#ProviderCheck}
 #else
 Root: HKA; Subkey: "Software\Classes\{#ProviderProgId}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#ProviderId}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64

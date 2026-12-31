@@ -57,7 +57,11 @@
 #define ProviderCheck "Check: not ReusePayload"
 #include "shared-thumbnails.iss"
 #else
+#define ProviderRoot "HKCU64"
+#define ProviderDir "{app}\shell"
+#define ProviderCheck "Tasks: assoc; Check: PersonalThumbnails"
 [Setup]
+DisableFinishedPage=yes
 AppId={{8C9E5A34-5D4F-4E9B-9A2E-7C6B4D1E9F20}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
@@ -93,9 +97,9 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 chinesesimplified.DesktopShortcut=创建桌面快捷方式
-chinesesimplified.RegisterAssociations=注册图片打开方式和盯帧缩略图（共享组件可能需要管理员授权）
+chinesesimplified.RegisterAssociations=注册图片打开方式和盯帧缩略图
 english.DesktopShortcut=Create a desktop shortcut
-english.RegisterAssociations=Register Open with and Yaiv thumbnails (shared components may require elevation)
+english.RegisterAssociations=Register Open with and Yaiv thumbnails
 chinesesimplified.AssociatedImageType=%1 图像
 english.AssociatedImageType=%1 image
 english.InstallingDotNet10=Installing .NET 10 x64 Runtime...
@@ -118,16 +122,26 @@ english.MoveCheck=To relocate, select Open with and thumbnails, choose an empty 
 chinesesimplified.MovePartial=新版已安装。迁移检查未通过，或部分旧文件被占用或已修改，已保留相关文件。请勿运行旧卸载程序。原目录为 %1
 english.MovePartial=The new viewer is installed. Checks failed or some old files were locked or modified. Retained files are in %1. Do not run the old uninstaller.
 
+chinesesimplified.SharedRepair=同时安装或修复系统级缩略图组件（管理员授权，仅在个人版缩略图异常时选择）
+english.SharedRepair=Install or repair system thumbnails too (administrator access, only for missing thumbnails)
+chinesesimplified.LegacyShell=此电脑还有旧版全用户安装。请先升级全用户版，再修复系统级缩略图。个人版仍保留当前用户组件。
+english.LegacyShell=Upgrade the existing all-users installation before repairing system thumbnails. Per-user components were kept.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; Flags: unchecked
-Name: "assoc"; Description: "{cm:RegisterAssociations}"
+Name: "assoc"; Description: "{cm:RegisterAssociations}"; Flags: checkablealone
+
+Name: "assoc\shared"; Description: "{cm:SharedRepair}"; Flags: unchecked dontinheritcheck checkedonce; Check: PersonalThumbnails
 
 [Files]
+#include "thumbnail-files.iss"
 Source: "{#DotNetRuntimeInstaller}"; DestName: "dotnet-runtime-10-win-x64.exe"; Flags: dontcopy
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#SharedInstaller}"; DestName: "Yaiv.ShellSetup.exe"; Flags: dontcopy
-Source: "{#ViewerManifest}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#ViewerManifest}"; DestDir: "{app}"; Flags: ignoreversion; Check: not IncludeLocalFiles
+Source: "{#PersonalManifest}"; DestDir: "{app}"; DestName: "Yaiv.Files.sha256"; Flags: ignoreversion; Check: IncludeLocalFiles
+Source: "{#PersonalManifest}"; Flags: dontcopy
 Source: "{#ViewerManifest}"; Flags: dontcopy
 Source: "{#KnownManifest}"; Flags: dontcopy
 #sub InstallFormatIcon
@@ -142,7 +156,7 @@ Name: "{group}\盯帧"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{app}"
 Name: "{autodesktop}\盯帧"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
-Root: HKA; Subkey: "Software\YetAnotherImageViewer\Installation"; ValueType: string; ValueName: "YaivManifest"; ValueData: "{#GetSHA256OfFile(ViewerManifest)}"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Installation"; ValueType: string; ValueName: "YaivManifest"; ValueData: "{code:InstalledInventoryHash}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Yaiv.exe"; ValueType: string; ValueData: "{app}\Yaiv.exe"; Tasks: assoc; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Yaiv.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "盯帧"; Tasks: assoc; Flags: uninsdeletekey
@@ -200,9 +214,6 @@ Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT\shell\open\command"; ValueTy
 
 #include "thumbnail-classes.iss"
 
-[Run]
-Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime and not Migrating
-
 [Code]
 const
   DotNetX64Key = 'SOFTWARE\dotnet\Setup\InstalledVersions\x64';
@@ -218,6 +229,11 @@ var
 function Migrating(): Boolean;
 begin
   Result := IsAdminInstallMode and (ExpandConstant('{param:YAIVPREVIOUS|}') <> '');
+end;
+
+function PersonalThumbnails(): Boolean;
+begin
+  Result := not IsAdminInstallMode and not IsArm64;
 end;
 
 #include "thumbnail-client.iss"

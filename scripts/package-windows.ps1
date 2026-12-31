@@ -272,19 +272,22 @@ try {
     )
     [IO.File]::WriteAllLines($manifest, [string[]]($rows | Sort-Object), [Text.UTF8Encoding]::new($true))
     # These entries are release payload hashes, never a user's uninstall log.
-    # 1.5.4 and 1.7.4 are from the pinned x64 installers in the release notes.
+    # Only personal installations own the local shell payload.
     $knownManifest = Join-Path $buildOutput 'Yaiv.Known.sha256'
     $published = Get-Content -LiteralPath (Join-Path $repoRoot 'installer\legacy-files.sha256') -Encoding UTF8
-    $knownRows = @($published) + $rows
+    $personalManifest = Join-Path $buildOutput 'Yaiv.Personal.sha256'
+    $personalRows = $rows
     foreach ($provider in @($jpegThumbnail, $astroRawThumbnail, $avifWebpThumbnail, $pngThumbnail,
             $tiffThumbnail, $extendedThumbnail, $photoshopThumbnail)) {
-        $knownRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath $provider.Source -Algorithm SHA256).Hash, $provider.FileName
+        $personalRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath $provider.Source -Algorithm SHA256).Hash, $provider.FileName
     }
     foreach ($helper in 'Yaiv.Gpr.exe', 'Yaiv.Svg.exe', 'Yaiv.Vector.exe') {
-        $knownRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath (Join-Path $stageDir $helper) -Algorithm SHA256).Hash, $helper
+        $personalRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath (Join-Path $stageDir $helper) -Algorithm SHA256).Hash, $helper
     }
+    [IO.File]::WriteAllLines($personalManifest, [string[]]($personalRows | Sort-Object), [Text.UTF8Encoding]::new($true))
+    $knownRows = @($published) + $personalRows
     [IO.File]::WriteAllLines($knownManifest, [string[]]($knownRows | Sort-Object -Unique), [Text.UTF8Encoding]::new($true))
-    $defines = @("/DKnownManifest=$knownManifest", "/DViewerManifest=$manifest", "/DBuildId=$buildId", "/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
+    $defines = @("/DKnownManifest=$knownManifest", "/DViewerManifest=$manifest", "/DPersonalManifest=$personalManifest", "/DBuildId=$buildId", "/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
         "/DOutputBaseFilename=Yaiv.ViewerSetup", "/DDotNetRuntimeInstaller=$runtimeInstaller",
         "/DJpegThumbnailSource=$($jpegThumbnail.Source)", "/DJpegThumbnailFileName=$($jpegThumbnail.FileName)",
         "/DAstroRawThumbnailSource=$($astroRawThumbnail.Source)", "/DAstroRawThumbnailFileName=$($astroRawThumbnail.FileName)",

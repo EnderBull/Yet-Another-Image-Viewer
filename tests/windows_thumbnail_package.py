@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Verify the three unpacked Inno archives without running Setup.
 
-Use innounp -x on the final package, its {tmp}/Yaiv.ViewerSetup.exe and
-the viewer's {tmp}/Yaiv.ShellSetup.exe. Pass those directories in order.
-Extract install_script.iss, the two SHA-256 tables, Yaiv.exe, Yaiv.dll and the
-embedded shared installer from the viewer. Extract the other two in full.
+Use innounp -x -m on the final package, its {tmp}/Yaiv.ViewerSetup.exe and
+the viewer's {tmp}/Yaiv.ShellSetup.exe. Extract all three archives in full,
+including install_script.iss and both copies of Yaiv.Files.sha256.
+Pass those directories in order.
 """
 import hashlib
 from pathlib import Path, PureWindowsPath
@@ -60,8 +60,23 @@ def verify(launcher, viewer, shared):
     assert "MigrationCheck=" in main and "MovePartial=" in main
     assert "DisableDirPage=yes" not in main and "UsePreviousAppDir=no" not in main
     assert "DestinationConflict=" in main and "YaivManifest" in main
-    manifest = viewer / "{app}" / "Yaiv.Files.sha256"
-    assert hashlib.sha256(manifest.read_bytes()).hexdigest() in main.lower()
+    assert "InstalledInventoryHash" in main
+    assert 'Check: "not IncludeLocalFiles"' in main
+    assert 'Check: "IncludeLocalFiles"' in main
+    assert r'Name: "assoc\shared";' in main
+    assert 'Check: "PersonalThumbnails"' in main
+    # Both scopes install the same filename. innounp -m numbers the copies.
+    manifest, personal = sorted((viewer / "{app}").glob("Yaiv.Files*.sha256"),
+                                key=lambda path: path.stat().st_size)
+    viewer_code = (viewer / "embedded" / "CompiledCode.bin").read_bytes().lower()
+    scope_code = (launcher / "embedded" / "CompiledCode.bin").read_bytes().lower()
+    for data in (known, manifest.read_bytes(), personal.read_bytes()):
+        assert hashlib.sha256(data).hexdigest().encode("utf-16-le") in viewer_code
+    assert hashlib.sha256(known).hexdigest().encode("utf-16-le") in scope_code
+    standard_rows = set(manifest.read_text("utf-8-sig").splitlines())
+    personal_rows = set(personal.read_text("utf-8-sig").splitlines())
+    assert standard_rows < personal_rows <= published
+    assert len(personal_rows - standard_rows) == 10
     files = {}
     for row in manifest.read_text("utf-8-sig").splitlines():
         assert row in published
@@ -70,13 +85,17 @@ def verify(launcher, viewer, shared):
         assert re.fullmatch("[A-Fa-f0-9]{64}", digest)
         assert not path.anchor and ".." not in path.parts and path not in files
         files[path] = digest.lower()
-    for name in ["Yaiv.exe", "Yaiv.dll"]:
-        binary = (viewer / "{app}" / name).read_bytes()
-        assert hashlib.sha256(binary).hexdigest() == files[PureWindowsPath(name)]
+    helpers = {"Yaiv.Gpr.exe", "Yaiv.Svg.exe", "Yaiv.Vector.exe"}
+    assert {PureWindowsPath("Yaiv.exe"), PureWindowsPath("Yaiv.dll")} <= files.keys()
+    for path, digest in files.items():
+        item = (viewer / "{app}").joinpath(*path.parts)
+        if not item.exists() and str(path) in helpers:
+            item = viewer / "{app}" / "shell" / path.name
+        assert hashlib.sha256(item.read_bytes()).hexdigest() == digest, path
     assert PureWindowsPath("LICENSE") in files
     assert PureWindowsPath("format-icons/TIFF.ico") in files
     assert not any(p.parts[0] == "shell" for p in files)
-    assert "not Migrating" in main
+    assert "postinstall" not in main.lower() and "CanLaunchViewer" in entry
     assert "[UninstallDelete]" not in main
     assert r"Software\Classes\Yaiv.Image.TIFF\shell\open\command" in main
     assert "PrivilegesRequiredOverridesAllowed=commandline" in main
@@ -99,11 +118,12 @@ def verify(launcher, viewer, shared):
         if "\\Capabilities\\FileAssociations\"" in line:
             ext = re.search(r'ValueName: "([^"]+)"', line)[1]
             extensions[ext] = re.search(r'ValueData: "([^"]+)"', line)[1]
-    assert not local and len(bindings) == 40
+    assert set(local) == set(protected) and len(bindings) == 40
     assert set(bindings.values()) == protected.keys()
     assert extensions[".tif"] == extensions[".tiff"] == "Yaiv.Image.TIFF"
     assert bindings["Yaiv.Image.TIFF"] == "117F847C-3D88-4610-B3E8-EDA83192BD02"
-    assert "Thumbnail-" not in main
+    assert all(path.parts[1] == "shell" for path in local.values())
+    assert all(path.name == protected[key].name for key, path in local.items())
     build, = {path.parts[1] for path in protected.values()}
     assert re.fullmatch("[0-9a-f]{16}", build)
     folder = shared / "{app}" / build
@@ -112,8 +132,16 @@ def verify(launcher, viewer, shared):
     for name in names:
         binary = (folder / name).read_bytes()
         assert name.endswith("-" + hashlib.sha256(binary).hexdigest()[:16] + ".dll")
-    for name in ["Yaiv.Gpr.exe", "Yaiv.Svg.exe", "Yaiv.Vector.exe"]:
-        assert (folder / name).is_file()
+    expected = set()
+    for name in names | helpers:
+        data = (folder / name).read_bytes()
+        # Inno may store a duplicate local helper only once.
+        local_file = viewer / "{app}" / "shell" / name
+        if not local_file.exists() and name in helpers:
+            local_file = viewer / "{app}" / name
+        assert local_file.read_bytes() == data
+        expected.add(hashlib.sha256(data).hexdigest().upper() + "|shell\\" + name)
+    assert personal_rows - standard_rows == expected
     covered = sorted(ext for ext, progid in extensions.items() if progid in bindings)
     assert len(covered) == 53
     print(f"{len(bindings)} Yaiv classes, build {build}, {len(covered)} extensions")
