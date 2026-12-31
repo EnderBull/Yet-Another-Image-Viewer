@@ -123,6 +123,16 @@ internal static partial class SettingsDialog
             fields.Children.Add(field);
         }
 
+        var liveToggle = new ToggleSwitch { Header = "识别实况照片", IsOn = browse.DetectLivePhotos };
+        var liveMode = new ComboBox
+        {
+            Header = "实况照片播放模式",
+            ItemsSource = new[] { "实况", "循环播放", "来回播放", "长曝光", "关闭实况" },
+            SelectedIndex = Math.Clamp(browse.LivePhotoEffect, 0, 4),
+            IsEnabled = liveToggle.IsOn,
+        };
+        var liveMute = new CheckBox { Content = "实况播放静音", IsChecked = browse.LivePhotoMuted, IsEnabled = liveToggle.IsOn };
+        liveToggle.Toggled += (_, _) => liveMode.IsEnabled = liveMute.IsEnabled = liveToggle.IsOn;
         var rawToggle = new ToggleSwitch
         {
             Header = "RAW 自动后台精解",
@@ -176,6 +186,7 @@ internal static partial class SettingsDialog
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
             ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, zoomMap, mapOpacityRow, recycle, rawToggle, folders, folderNote),
+                CreateCard("实况照片", liveToggle, liveMode, liveMute),
                 CreateCard("网络文件删除", smb, quickSmb,
                     WrappedText("不经过 Windows 回收站，无法用 Ctrl+Z 撤回，文件可能永久丢失。图库和右键删除始终确认。")),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
@@ -221,6 +232,9 @@ internal static partial class SettingsDialog
         browse.WindowDisplay = Math.Max(0, display.SelectedIndex);
         browse.FullScreenEdge = edge.IsChecked == true;
         browse.FullScreenInfo = photoInfo.IsChecked == true;
+        browse.DetectLivePhotos = liveToggle.IsOn;
+        browse.LivePhotoEffect = liveMode.SelectedIndex;
+        browse.LivePhotoMuted = liveMute.IsChecked == true;
         browse.RawAutoRefine = rawToggle.IsOn;
         browse.DockMagnify = dockToggle.IsOn;
         browse.DockScale = dockSlider.Value;

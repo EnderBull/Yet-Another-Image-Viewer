@@ -7,6 +7,8 @@
 #include <cstring>
 #include <string>
 #include <vector>
+#include <thread>
+#include <system_error>
 
 #include "yaiv/core/pixel_convert.h"
 
@@ -526,7 +528,8 @@ PackResult ComposeGainmapHdr(const PixelView& base, const PackOptions& baseOptio
                              const GainmapMetadata& meta, const GainmapComposeOptions& options) {
     PackResult result;
     if (!base.Valid() || gm.data == nullptr || gm.width == 0 || gm.height == 0 ||
-        (gm.bytesPerPixel != 1 && gm.bytesPerPixel != 3 && gm.bytesPerPixel != 4) ||
+        (gm.bytesPerPixel == 2 ? (gm.sampleBits <= 8 || gm.sampleBits > 16)
+                               : (gm.sampleBits != 8 || (gm.bytesPerPixel != 1 && gm.bytesPerPixel != 3 && gm.bytesPerPixel != 4))) ||
         gm.stride < static_cast<std::size_t>(gm.width) * gm.bytesPerPixel) {
         return result;
     }
@@ -536,18 +539,22 @@ PackResult ComposeGainmapHdr(const PixelView& base, const PackOptions& baseOptio
     }
     const float weight = std::clamp(options.weight, 0.0f, 1.0f);
     const bool apple = meta.flavor == GainmapFlavor::Apple;
-    // Boost factor per channel for every 8-bit gain value.
+    // Preserve every gain code, including adjacent 10/12/16-bit highlights.
+    const bool wide = gm.bytesPerPixel == 2;
+    const auto maxCode = (1u << gm.sampleBits) - 1u;
+    std::vector<float> wideLut(wide ? maxCode + 1 : 0);
     std::array<std::array<float, 256>, 3> lut{};
-    for (std::size_t c = 0; c < 3; ++c) {
+    for (std::size_t c = 0; c < (wide ? 1u : 3u); ++c) {
+        auto* table = wide ? wideLut.data() : lut[c].data();
         const float invGamma = 1.0f / meta.gamma[c];
-        for (std::size_t v = 0; v < 256; ++v) {
-            const float g = static_cast<float>(v) / 255.0f;
+        for (std::size_t v = 0; v <= maxCode; ++v) {
+            const float g = static_cast<float>(v) / static_cast<float>(maxCode);
             if (apple) {
-                lut[c][v] = 1.0f + (meta.appleHeadroom - 1.0f) * SrgbToLinear(g) * weight;
+                table[v] = 1.0f + (meta.appleHeadroom - 1.0f) * SrgbToLinear(g) * weight;
             } else {
                 const float gg = invGamma == 1.0f ? g : std::pow(g, invGamma);
                 const float logBoost = meta.gainMapMin[c] + (meta.gainMapMax[c] - meta.gainMapMin[c]) * gg;
-                lut[c][v] = std::exp2(logBoost * weight);
+                table[v] = std::exp2(logBoost * weight);
             }
         }
     }
@@ -559,39 +566,69 @@ PackResult ComposeGainmapHdr(const PixelView& base, const PackOptions& baseOptio
         xs[x] = MapAxis(x, base.width, gm.width);
     }
     const LinearRowReader reader(base, baseOptions);
-    std::vector<float> row(static_cast<std::size_t>(base.width) * 4);
     const std::uint32_t bpp = gm.bytesPerPixel;
     const float white = options.sdrWhiteScRgb > 0.0f ? options.sdrWhiteScRgb : 1.0f;
-    bool transparent = false;
-    for (std::uint32_t y = 0; y < base.height; ++y) {
-        reader.ReadRow(y, row.data());
-        const Axis ay = MapAxis(y, base.height, gm.height);
-        const std::uint8_t* r0 = gm.data + static_cast<std::size_t>(ay.i0) * gm.stride;
-        const std::uint8_t* r1 = gm.data + static_cast<std::size_t>(ay.i1) * gm.stride;
-        auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
-        for (std::uint32_t x = 0; x < base.width; ++x) {
-            const Axis& ax = xs[x];
-            const float* px = &row[static_cast<std::size_t>(x) * 4];
-            const float alpha = std::clamp(px[3], 0.0f, 1.0f);
-            if (alpha < 1.0f) {
-                transparent = true;
-            }
-            for (std::size_t c = 0; c < 3; ++c) {
-                const std::size_t gc = bpp == 1 ? 0 : c;
-                const auto& t = lut[bpp == 1 ? 0 : c];
-                const float boost = Bilerp(t[r0[ax.i0 * bpp + gc]], t[r0[ax.i1 * bpp + gc]], t[r1[ax.i0 * bpp + gc]],
-                                           t[r1[ax.i1 * bpp + gc]], ax.f, ay.f);
-                const float sdr = px[c];
-                float hdr = (sdr + offSdr[c]) * boost - offHdr[c];
-                hdr = std::max(hdr, std::min(sdr, 0.0f));
-                if (!std::isfinite(hdr)) {
-                    hdr = 0.0f;
+    // Preserve pixel order and the full precision path even for fitted previews.
+    // Congested decoder pools can cap this at one thread.
+    const unsigned workers = std::clamp(std::min({options.maxWorkers, 4u, std::thread::hardware_concurrency(),
+        static_cast<unsigned>(static_cast<std::uint64_t>(base.width) * base.height / 1000000)}), 1u, 4u);
+    std::array<bool, 4> hasAlpha{};
+    std::array<std::vector<float>, 4> rows;
+    for (unsigned i = 0; i < workers; ++i) rows[i].resize(static_cast<std::size_t>(base.width) * 4);
+    auto compose = [&](unsigned index) {
+        auto& row = rows[index];
+        const auto boundary = [&](unsigned part) {
+            return static_cast<std::uint32_t>(static_cast<std::uint64_t>(base.height) * part / workers);
+        };
+        for (std::uint32_t y = boundary(index); y < boundary(index + 1); ++y) {
+            if (options.cancel.IsCancelled()) return;
+            reader.ReadRow(y, row.data());
+            const Axis ay = MapAxis(y, base.height, gm.height);
+            const std::uint8_t* r0 = gm.data + static_cast<std::size_t>(ay.i0) * gm.stride;
+            const std::uint8_t* r1 = gm.data + static_cast<std::size_t>(ay.i1) * gm.stride;
+            auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
+            for (std::uint32_t x = 0; x < base.width; ++x) {
+                const Axis& ax = xs[x];
+                const float* px = &row[static_cast<std::size_t>(x) * 4];
+                const float alpha = std::clamp(px[3], 0.0f, 1.0f);
+                if (alpha < 1.0f) {
+                    hasAlpha[index] = true;
                 }
-                dst[static_cast<std::size_t>(x) * 4 + c] = FloatToHalf(hdr * white * alpha);
+                float mono = 0;
+                if (bpp <= 2) {
+                    const auto sample = [&](const std::uint8_t* r, std::size_t i) {
+                        if (!wide) return lut[0][r[i]];
+                        const auto code = static_cast<unsigned>(r[2*i]) | (static_cast<unsigned>(r[2*i+1]) << 8);
+                        return wideLut[std::min(code, maxCode)];
+                    };
+                    mono = Bilerp(sample(r0, ax.i0), sample(r0, ax.i1), sample(r1, ax.i0), sample(r1, ax.i1), ax.f, ay.f);
+                }
+                for (std::size_t c = 0; c < 3; ++c) {
+                    const auto& t = lut[c];
+                    const float boost = bpp <= 2 ? mono :
+                        Bilerp(t[r0[ax.i0*bpp+c]], t[r0[ax.i1*bpp+c]], t[r1[ax.i0*bpp+c]], t[r1[ax.i1*bpp+c]], ax.f, ay.f);
+                    const float sdr = px[c];
+                    float hdr = (sdr + offSdr[c]) * boost - offHdr[c];
+                    hdr = std::max(hdr, std::min(sdr, 0.0f));
+                    if (!std::isfinite(hdr)) {
+                        hdr = 0.0f;
+                    }
+                    dst[static_cast<std::size_t>(x) * 4 + c] = FloatToHalf(hdr * white * alpha);
+                }
+                dst[static_cast<std::size_t>(x) * 4 + 3] = FloatToHalf(alpha);
             }
-            dst[static_cast<std::size_t>(x) * 4 + 3] = FloatToHalf(alpha);
         }
+    };
+    {
+        std::array<std::jthread, 3> pool;
+        for (unsigned i = 1; i < workers; ++i) {
+            try { pool[i-1] = std::jthread(compose, i); }
+            catch (const std::system_error&) { compose(i); }
+        }
+        compose(0);
     }
+    if (options.cancel.IsCancelled()) return {};
+    const bool transparent = std::any_of(hasAlpha.begin(), hasAlpha.end(), [](bool value) { return value; });
     result.contentPeakNits = MeasureContentPeakNits(frame);
     result.frame = std::move(frame);
     result.hasTransparency = transparent;

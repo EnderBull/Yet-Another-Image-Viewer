@@ -30,7 +30,7 @@
         <!-- Live Photo playback overlay: the paired .MOV plays once over the still.
              Sized at the image's source dimensions (DIPs) and transformed exactly like
              the software fallback image, so zoom / pan / outer rotation stay aligned. -->
-        <Canvas x:Name="LiveCanvas" IsHitTestVisible="False" Visibility="Collapsed">
+        <Canvas x:Name="LiveCanvas" x:Load="False" IsHitTestVisible="False" Visibility="Collapsed">
             <Image x:Name="LiveStillImage"
                    Stretch="Uniform"
                    IsHitTestVisible="False"

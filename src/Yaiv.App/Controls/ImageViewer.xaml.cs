@@ -35,7 +35,6 @@ internal enum LivePhotoPlayMode
 {
     Once,
     Loop,
-    Bounce,
     /// <summary>Pre-rendered forward+reverse clip: plain native loop, no cross-fade/seek logic.</summary>
     BounceLoop,
 }
@@ -76,8 +75,6 @@ public sealed partial class ImageViewer : UserControl
     private MediaPlayer? _liveMediaPlayer;
     private bool _liveVisible;
     private LivePhotoPlayMode _liveMode;
-    private bool _bounceForward = true;
-    private int _liveGeneration;
     private WriteableBitmap? _liveStillBitmap;
     private MediaPlayer? _liveMediaPlayerB;   // Loop cross-fade partner (always muted)
     private bool _liveActiveIsB;
@@ -230,13 +227,19 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>Raised when the Live Photo movie cannot be opened or decoded (UI thread).</summary>
     internal event Action<string>? LivePlaybackFailed;
 
+    private void EnsureLiveCanvas()
+    {
+        if (LiveCanvas != null) return;
+        _ = FindName("LiveCanvas");
+        LiveCanvas!.Clip = new RectangleGeometry { Rect = new Rect(0, 0, Host.ActualWidth, Host.ActualHeight) };
+    }
+
     internal bool IsLivePhotoPlaying => _liveVisible;
 
     /// <summary>
     /// Plays the paired Live Photo movie over the still image.
     /// <see cref="LivePhotoPlayMode.Once"/> stops and raises <see cref="LivePlaybackEnded"/> at the end;
     /// <see cref="LivePhotoPlayMode.Loop"/> repeats with a tail-to-head cross-fade;
-    /// <see cref="LivePhotoPlayMode.Bounce"/> plays forward then steps backward frame by frame;
     /// <see cref="LivePhotoPlayMode.BounceLoop"/> loops a pre-rendered forward+reverse clip natively.
     /// The overlay is laid out at the still's logical size (DIPs)
     /// and transformed with the same viewport mapping as the software fallback image, so it stays
@@ -247,6 +250,7 @@ public sealed partial class ImageViewer : UserControl
         StopLivePhoto();
         try
         {
+            EnsureLiveCanvas();
             var uri = new Uri(moviePath);
             // Loop is driven by _liveLoopTimer so the clip's tail can cross-dissolve into its
             // head with the second player; native looping (IsLoopingEnabled) would cut hard.
@@ -263,7 +267,6 @@ public sealed partial class ImageViewer : UserControl
             _liveMode = mode;
             _liveActiveIsB = false;
             _liveCrossfadeActive = false;
-            _bounceForward = true;
             LivePlayer.Width = _sourceWidth;
             LivePlayer.Height = _sourceHeight;
             LivePlayerB.Width = _sourceWidth;
@@ -316,6 +319,7 @@ public sealed partial class ImageViewer : UserControl
         StopLivePhoto();
         try
         {
+            EnsureLiveCanvas();
             if (_liveStillBitmap is null || _liveStillBitmap.PixelWidth != width || _liveStillBitmap.PixelHeight != height)
             {
                 _liveStillBitmap = new WriteableBitmap(width, height);
@@ -346,20 +350,20 @@ public sealed partial class ImageViewer : UserControl
     /// <summary>Stops and releases the Live Photo overlay; the still stays on screen.</summary>
     internal void StopLivePhoto()
     {
-        _liveGeneration++;
         MediaPlayer? player = _liveMediaPlayer;
         MediaPlayer? backup = _liveMediaPlayerB;
         _liveMediaPlayer = null;
         _liveMediaPlayerB = null;
         _liveVisible = false;
         _liveMode = LivePhotoPlayMode.Once;
-        _bounceForward = true;
         _liveActiveIsB = false;
         _liveCrossfadeActive = false;
         _liveLoopTimer?.Stop();
+        if (LiveCanvas == null) return;
         LiveCanvas.Visibility = Visibility.Collapsed;
         LiveStillImage.Visibility = Visibility.Collapsed;
         LiveStillImage.Source = null;
+        _liveStillBitmap = null;
         LivePlayer.Opacity = 1;
         LivePlayerB.Opacity = 0;
         LivePlayerB.Visibility = Visibility.Collapsed;
@@ -399,7 +403,7 @@ public sealed partial class ImageViewer : UserControl
         DispatcherQueue.TryEnqueue(() => HandleLiveMediaEnded(sender));
     }
 
-    private async void HandleLiveMediaEnded(MediaPlayer sender)
+    private void HandleLiveMediaEnded(MediaPlayer sender)
     {
         if (_liveMode == LivePhotoPlayMode.Loop)
         {
@@ -432,102 +436,6 @@ public sealed partial class ImageViewer : UserControl
             LivePlaybackEnded?.Invoke();
             return;
         }
-        if (_liveMode != LivePhotoPlayMode.Bounce || !_bounceForward)
-        {
-            return;
-        }
-        // Forward leg reached the end. Negative PlaybackRate is not usable for Live Photo
-        // movies: an lpcm audio track aborts it immediately, and even without audio the
-        // pipeline ends the clip when a later GOP boundary is crossed. Instead, play the
-        // reverse leg by stepping PlaybackSession.Position backwards while paused, paced at
-        // about 30 fps in real time (verified on the paired HEVC MOV).
-        _bounceForward = false;
-        int generation = _liveGeneration;
-        await RunLiveBounceReverseAsync(sender, generation);
-    }
-
-    private async Task RunLiveBounceReverseAsync(MediaPlayer sender, int generation)
-    {
-        MediaPlaybackSession session = sender.PlaybackSession;
-        double durationMs = session.NaturalDuration.TotalMilliseconds;
-        if (durationMs <= 0)
-        {
-            FailLiveBounce(sender, new InvalidOperationException("Live Photo duration is unknown."));
-            return;
-        }
-        const double frameMs = 1000.0 / 30.0;
-        var clock = Stopwatch.StartNew();
-        try
-        {
-            sender.Pause();
-            while (true)
-            {
-                if (!IsLiveBounceCurrent(sender, generation) || _bounceForward)
-                {
-                    return;
-                }
-                double elapsed = clock.Elapsed.TotalMilliseconds;
-                if (elapsed >= durationMs)
-                {
-                    break;
-                }
-                double targetMs = durationMs - elapsed;
-                var seekDone = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-                TypedEventHandler<MediaPlaybackSession, object> onSeek =
-                    (s, args) => seekDone.TrySetResult(true);
-                session.SeekCompleted += onSeek;
-                try
-                {
-                    session.Position = TimeSpan.FromMilliseconds(targetMs);
-                    await Task.WhenAny(seekDone.Task, Task.Delay(120));
-                }
-                finally
-                {
-                    try { session.SeekCompleted -= onSeek; }
-                    catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
-                }
-                if (!IsLiveBounceCurrent(sender, generation) || _bounceForward)
-                {
-                    return;
-                }
-                double nextBoundary = Math.Min(durationMs, elapsed + frameMs);
-                while (clock.Elapsed.TotalMilliseconds < nextBoundary)
-                {
-                    await Task.Delay(2);
-                    if (!IsLiveBounceCurrent(sender, generation) || _bounceForward)
-                    {
-                        return;
-                    }
-                }
-            }
-            if (!IsLiveBounceCurrent(sender, generation))
-            {
-                return;
-            }
-            session.Position = TimeSpan.Zero;
-            session.PlaybackRate = 1.0;
-            sender.Play();
-            _bounceForward = true;
-        }
-        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or ObjectDisposedException)
-        {
-            FailLiveBounce(sender, ex);
-        }
-    }
-
-    private bool IsLiveBounceCurrent(MediaPlayer sender, int generation) =>
-        ReferenceEquals(_liveMediaPlayer, sender) && generation == _liveGeneration &&
-        _liveMode == LivePhotoPlayMode.Bounce;
-
-    private void FailLiveBounce(MediaPlayer sender, Exception ex)
-    {
-        if (!ReferenceEquals(_liveMediaPlayer, sender))
-        {
-            return;
-        }
-        Debug.WriteLine($"[ImageViewer] Live Photo bounce failed: {ex.Message}");
-        StopLivePhoto();
-        LivePlaybackFailed?.Invoke(ex.Message);
     }
 
     private void OnLiveMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
@@ -564,9 +472,9 @@ public sealed partial class ImageViewer : UserControl
                 Volume = 1.0,
                 IsLoopingEnabled = false,
             };
+            _liveMediaPlayerB = backup;
             backup.MediaFailed += OnLiveMediaFailed;
             backup.Source = MediaSource.CreateFromUri(uri);
-            _liveMediaPlayerB = backup;
             LivePlayerB.SetMediaPlayer(backup);
             LivePlayerB.Width = _sourceWidth;
             LivePlayerB.Height = _sourceHeight;
@@ -577,6 +485,7 @@ public sealed partial class ImageViewer : UserControl
         catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or NotImplementedException)
         {
             Debug.WriteLine($"[ImageViewer] Live loop backup player failed: {ex.Message}");
+            ReleaseLivePlayer(LivePlayerB, _liveMediaPlayerB, detachEnded: false);
             _liveMediaPlayerB = null;
             LivePlayerB.Visibility = Visibility.Collapsed;
             return false;
@@ -643,8 +552,9 @@ public sealed partial class ImageViewer : UserControl
             }
             double elapsedMs = (Stopwatch.GetTimestamp() - _liveCrossfadeStart) * 1000.0 / Stopwatch.Frequency;
             double progress = Math.Clamp(elapsedMs / fadeMs, 0.0, 1.0);
-            LivePlayerElementOf(active).Opacity = 1.0 - progress;
-            LivePlayerElementOf(incoming).Opacity = progress;
+            // B is above A. Fading both lets the static picture bleed through.
+            LivePlayer.Opacity = 1;
+            LivePlayerB.Opacity = _liveActiveIsB ? 1.0 - progress : progress;
             if (progress >= 1.0)
             {
                 // Park the finished clip at its head for the next round and hide it. It can sit
@@ -2370,7 +2280,7 @@ public sealed partial class ImageViewer : UserControl
         // WinUI 3 composition (clamping FP16 HDR output). SwapChainPanel clips
         // itself to its own bounds natively.
         PictureCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
-        LiveCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        if (LiveCanvas != null) LiveCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
         UpdateSdrCompositionClip();
         double r = RasterScale;
         ResizeView(e.NewSize.Width * r, e.NewSize.Height * r);

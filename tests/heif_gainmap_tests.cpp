@@ -134,6 +134,7 @@ private:
             Put32(infeBody, type);
             const auto ct = contentTypes_.find(id);
             if (ct != contentTypes_.end()) {
+                infeBody.push_back(0); // empty item_name precedes the MIME type
                 Append(infeBody, Ascii(ct->second));
             }
             infeBody.push_back(0);
@@ -392,6 +393,13 @@ TEST_CASE("heif: XMP describing the gain map item wins over another packet") {
         CHECK(info->source == HeifGainmapSource::AppleXmp);
         CHECK_NEAR(info->metadata.appleHeadroom, 2.713515, 1e-4);
     }
+}
+
+TEST_CASE("heif: gain map belonging to another primary must not be used") {
+    auto b = IPhoneLayout(true, false);
+    b.Primary(55);
+    const auto file = b.Build();
+    CHECK(!FindHeifGainmap(file.data(), file.size()));
 }
 
 TEST_CASE("heif: plain SDR HEIC without any gain map") {

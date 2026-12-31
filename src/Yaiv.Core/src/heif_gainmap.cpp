@@ -182,16 +182,22 @@ void ParseIinf(const std::uint8_t* data, const Box& box, std::map<std::uint32_t,
         if (q[0] == 2) {
             item.id = U16(q + 4);
             item.type = U32(q + 8);
-            item.contentType = CString(q + 12, len - 12);
         } else if (q[0] == 3) {
             if (len < 14) {
                 continue;
             }
             item.id = U32(q + 4);
             item.type = U32(q + 10);
-            item.contentType = CString(q + 14, len - 14);
         } else {
             continue;
+        }
+        if (item.type == kMime) {
+            // infe v2/v3 stores a NUL-terminated item_name before content_type.
+            // Real Apple HEICs use an empty name. Some writers omit the name.
+            const std::size_t start = q[0] == 2 ? 12 : 14;
+            const auto name = CString(q + start, len - start);
+            const auto mime = start + name.size() + 1;
+            item.contentType = mime < len ? CString(q + mime, len - mime) : name;
         }
         Item& dst = items[item.id];
         dst.id = item.id;
@@ -377,6 +383,7 @@ void ParseIloc(const std::uint8_t* data, const Box& box, std::map<std::uint32_t,
         if (!c.Var(baseSize, base)) return;
         std::uint16_t extentCount = 0;
         if (!c.U16(extentCount)) return;
+        if (extentCount > 4096 || dataRef != 0 || lengthSize == 0) return;
         std::vector<Extent> extents;
         extents.reserve(std::min<std::uint16_t>(extentCount, 64));
         for (std::uint16_t e = 0; e < extentCount; ++e) {
@@ -513,10 +520,10 @@ std::optional<HeifGainmapInfo> FindHeifGainmap(const std::uint8_t* data, std::si
             gainmapIds.push_back(id);
         }
     }
-    std::stable_partition(gainmapIds.begin(), gainmapIds.end(), [&](std::uint32_t id) {
+    std::erase_if(gainmapIds, [&](std::uint32_t id) {
         const auto it = auxParents.find(id);
-        return it != auxParents.end() && primaryId != 0 &&
-               std::find(it->second.begin(), it->second.end(), primaryId) != it->second.end();
+        return it == auxParents.end() || primaryId == 0 ||
+               std::find(it->second.begin(), it->second.end(), primaryId) == it->second.end();
     });
 
     // 1. ISO 21496-1: 'tmap' derived image item (version byte 0 + metadata).
@@ -537,11 +544,11 @@ std::optional<HeifGainmapInfo> FindHeifGainmap(const std::uint8_t* data, std::si
         }
         std::uint32_t gainId = 0;
         const auto dimg = derivedInputs.find(id);
-        if (dimg != derivedInputs.end() && dimg->second.size() >= 2 &&
-            items.find(dimg->second[1]) != items.end()) {
+        if (dimg != derivedInputs.end()) {
+            if (!primaryId || dimg->second.size() != 2 || dimg->second[0] != primaryId ||
+                dimg->second[1] == primaryId || !items.contains(dimg->second[1])) continue;
             gainId = dimg->second[1];
-        }
-        if (gainId == 0 && !gainmapIds.empty()) {
+        } else if (gainmapIds.size() == 1) {
             gainId = gainmapIds.front();
         }
         if (gainId == 0) {
@@ -580,7 +587,7 @@ std::optional<HeifGainmapInfo> FindHeifGainmap(const std::uint8_t* data, std::si
                 std::find(cdsc->second.begin(), cdsc->second.end(), gainId) != cdsc->second.end()) {
                 return info;  // XMP describing the gain map item itself
             }
-            if (!fallback) {
+            if (!fallback && cdsc == describes.end()) {
                 fallback = std::move(info);
             }
         }

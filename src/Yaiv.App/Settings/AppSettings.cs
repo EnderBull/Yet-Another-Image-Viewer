@@ -336,7 +336,8 @@ internal sealed class BrowseSettings
     public int WindowDisplay { get; set; }
     public bool FullScreenEdge { get; set; }
     public bool FullScreenInfo { get; set; }
-    /// <summary>Mute the paired Live Photo movie (independent of other sound).</summary>
+    public bool DetectLivePhotos { get; set; } = true;
+    public int LivePhotoEffect { get; set; }
     public bool LivePhotoMuted { get; set; }
     public PhotoFields FullScreenFields { get; set; } = PhotoFields.All;
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;

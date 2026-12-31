@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-using System.Buffers;
 using System.Runtime.InteropServices;
-using System.Text;
 using Windows.Graphics.Imaging;
 using Windows.Media.Editing;
-using Windows.Media.MediaProperties;
-using Windows.Media.Transcoding;
 using Windows.Storage;
 
 namespace Yaiv.App;
@@ -20,97 +16,10 @@ internal enum LivePhotoMode
     Off,
 }
 
-/// <summary>
-/// iPhone Live Photo pairing. iOS stores the still (HEIC / JPEG) next to its short
-/// QuickTime movie with the same base name; the movie carries Apple's Live Photo
-/// timed metadata (<c>com.apple.quicktime.still-image-time</c>) and content
-/// identifier (<c>com.apple.quicktime.content.identifier</c>). The still's XMP may
-/// or may not repeat the identifier (transferred / processed HEICs often drop it),
-/// so pairing is by sibling name plus the movie's own Live Photo markers.
-/// </summary>
 internal static class LivePhoto
 {
-    private static ReadOnlySpan<byte> ContentIdentifier => "com.apple.quicktime.content.identifier"u8;
-    private static ReadOnlySpan<byte> StillImageTime => "com.apple.quicktime.still-image-time"u8;
-
-    /// <summary>
-    /// Returns the paired <c>.MOV</c> path when <paramref name="imagePath"/> has a
-    /// same-name sibling movie that is a Live Photo, otherwise null. Safe to call
-    /// from a background thread.
-    /// </summary>
-    internal static string? FindPairedMovie(string imagePath)
-    {
-        try
-        {
-            string? directory = Path.GetDirectoryName(imagePath);
-            string? stem = Path.GetFileNameWithoutExtension(imagePath);
-            if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(stem))
-            {
-                return null;
-            }
-            // Windows file systems are case-insensitive: one probe covers .MOV / .mov.
-            string movie = Path.Combine(directory, stem + ".MOV");
-            if (!File.Exists(movie) || string.Equals(movie, imagePath, StringComparison.OrdinalIgnoreCase))
-            {
-                return null;
-            }
-            return HasLivePhotoMarkers(movie) ? movie : null;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-        {
-            return null;
-        }
-    }
-
-    private static bool HasLivePhotoMarkers(string path)
-    {
-        const int ChunkSize = 1 << 20;
-        const int Overlap = 64;  // longer than either marker
-        byte[] buffer = ArrayPool<byte>.Shared.Rent(ChunkSize + Overlap);
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read,
-                FileShare.ReadWrite | FileShare.Delete, 1 << 16, FileOptions.SequentialScan);
-            int head = stream.Read(buffer, 0, 12);
-            // ISO BMFF / QuickTime: a box header with the 'ftyp' fourcc at offset 4.
-            if (head < 12 || buffer[4] != (byte)'f' || buffer[5] != (byte)'t' ||
-                buffer[6] != (byte)'y' || buffer[7] != (byte)'p')
-            {
-                return false;
-            }
-            bool identifier = false;
-            bool stillTime = false;
-            int carry = head;
-            while (true)
-            {
-                int read = stream.Read(buffer, carry, ChunkSize);
-                if (read <= 0)
-                {
-                    break;
-                }
-                ReadOnlySpan<byte> span = buffer.AsSpan(0, carry + read);
-                if (!identifier && span.IndexOf(ContentIdentifier) >= 0)
-                {
-                    identifier = true;
-                }
-                if (!stillTime && span.IndexOf(StillImageTime) >= 0)
-                {
-                    stillTime = true;
-                }
-                if (identifier && stillTime)
-                {
-                    return true;
-                }
-                carry = Math.Min(Overlap, span.Length);
-                span[^carry..].CopyTo(buffer);
-            }
-            return identifier && stillTime;
-        }
-        finally
-        {
-            ArrayPool<byte>.Shared.Return(buffer);
-        }
-    }
+    // Serialize memory-intensive effects across windows. Plain playback never queues here.
+    internal static readonly SemaphoreSlim EffectGate = new(1);
 
     /// <summary>Aligned Long Exposure result: 8-bit BGRA pixels plus their canvas size.</summary>
     internal readonly record struct LongExposureResult(byte[] Pixels, int Width, int Height);
@@ -126,7 +35,7 @@ internal static class LivePhoto
     /// the movie's own (rotation-aware) aspect ratio is preserved, so portrait Live
     /// Photos produce a portrait still instead of a letterboxed landscape one. The
     /// default 1920 keeps iPhone Live Photos (1920x1440 / 1440x1920) at native size.</param>
-    internal static async Task<LongExposureResult?> RenderLongExposureAsync(string moviePath, int longSide = 1920, int frames = 12)
+    internal static async Task<LongExposureResult?> RenderLongExposureAsync(string moviePath, CancellationToken token, IProgress<int> progress, int longSide = 1920, int frames = 12)
     {
         try
         {
@@ -135,7 +44,7 @@ internal static class LivePhoto
             var composition = new MediaComposition();
             composition.Clips.Add(clip);
             double seconds = clip.OriginalDuration.TotalSeconds;
-            if (seconds <= 0 || frames <= 0 || longSide <= 0)
+            if (seconds is <= 0 or > 15 || frames <= 0 || longSide <= 0)
             {
                 return null;
             }
@@ -145,7 +54,7 @@ internal static class LivePhoto
             // black side bars. Probe the natural size once, then scale it to `longSide`.
             int naturalWidth, naturalHeight;
             using (var probeStream = await composition.GetThumbnailAsync(
-                TimeSpan.FromSeconds(seconds * 0.5), 0, 0, VideoFramePrecision.NearestFrame))
+                TimeSpan.FromSeconds(seconds * 0.5), 0, 0, VideoFramePrecision.NearestFrame).AsTask(token))
             {
                 BitmapDecoder probe = await BitmapDecoder.CreateAsync(probeStream);
                 naturalWidth = (int)probe.PixelWidth;
@@ -163,8 +72,10 @@ internal static class LivePhoto
             var captured = new List<byte[]>(frames);
             for (int i = 0; i < frames; i++)
             {
+                token.ThrowIfCancellationRequested();
+                progress.Report(i * 80 / frames);
                 TimeSpan at = TimeSpan.FromSeconds(seconds * (i + 0.5) / frames);
-                using var stream = await composition.GetThumbnailAsync(at, width, height, VideoFramePrecision.NearestFrame);
+                using var stream = await composition.GetThumbnailAsync(at, width, height, VideoFramePrecision.NearestFrame).AsTask(token);
                 BitmapDecoder decoder = await BitmapDecoder.CreateAsync(stream);
                 PixelDataProvider pixels = await decoder.GetPixelDataAsync(
                     BitmapPixelFormat.Bgra8, BitmapAlphaMode.Ignore, new BitmapTransform(),
@@ -191,8 +102,10 @@ internal static class LivePhoto
                 }
                 return new LongExposureResult(copy, width, height);
             }
-            FrameTransform[] transforms = ComputeAlignmentTransforms(captured, width, height);
-            return new LongExposureResult(CompositeAligned(captured, transforms, width, height), width, height);
+            progress.Report(80);
+            FrameTransform[] transforms = ComputeAlignmentTransforms(captured, width, height, token);
+            progress.Report(95);
+            return new LongExposureResult(CompositeAligned(captured, transforms, width, height, token), width, height);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
             or NotSupportedException or InvalidOperationException or COMException)
@@ -201,99 +114,30 @@ internal static class LivePhoto
         }
     }
 
-    /// <summary>
-    /// Renders a forward + reverse "bounce" video (H.264 MP4, no audio) for the paired movie.
-    /// The reversed half is built from one-frame trimmed clones of the source clip placed in
-    /// reverse timeline order, so the bounce can be played as ordinary forward playback —
-    /// smooth at the source frame rate, with no negative-rate playback or seek stepping.
-    /// Returns true when <paramref name="outputPath"/> was written.
-    /// </summary>
-    internal static async Task<bool> RenderBounceAsync(string moviePath, string outputPath)
-    {
-        try
-        {
-            StorageFile sourceFile = await StorageFile.GetFileFromPathAsync(moviePath);
-            MediaClip clip = await MediaClip.CreateFromFileAsync(sourceFile);
-            VideoEncodingProperties properties = clip.GetVideoEncodingProperties();
-            double fps = properties.FrameRate.Denominator > 0
-                ? (double)properties.FrameRate.Numerator / properties.FrameRate.Denominator
-                : 30.0;
-            if (fps < 1.0 || fps > 240.0)
-            {
-                fps = 30.0;
-            }
-            double seconds = clip.OriginalDuration.TotalSeconds;
-            if (seconds <= 0 || properties.Width == 0 || properties.Height == 0)
-            {
-                return false;
-            }
-            int frames = Math.Max(2, (int)Math.Round(seconds * fps));
-            double ticksPerFrame = clip.OriginalDuration.Ticks / (double)frames;
-            var composition = new MediaComposition();
-            composition.Clips.Add(clip);
-            // Reversed half: frames N-2 … 0 (frame N-1 already shows at the end of the forward clip).
-            for (int i = frames - 2; i >= 0; i--)
-            {
-                MediaClip part = clip.Clone();
-                long start = (long)Math.Round(i * ticksPerFrame);
-                long end = (long)Math.Round((i + 1) * ticksPerFrame);
-                part.TrimTimeFromStart = TimeSpan.FromTicks(start);
-                part.TrimTimeFromEnd = clip.OriginalDuration - TimeSpan.FromTicks(end);
-                composition.Clips.Add(part);
-            }
-            string? folder = Path.GetDirectoryName(outputPath);
-            if (string.IsNullOrEmpty(folder))
-            {
-                return false;
-            }
-            Directory.CreateDirectory(folder);
-            StorageFolder outFolder = await StorageFolder.GetFolderFromPathAsync(folder);
-            StorageFile outFile = await outFolder.CreateFileAsync(Path.GetFileName(outputPath), CreationCollisionOption.ReplaceExisting);
-            MediaEncodingProfile profile = MediaEncodingProfile.CreateMp4(VideoEncodingQuality.HD1080p);
-            profile.Audio = null;  // Bounce is always muted
-            // Keep the movie's displayed aspect; cap the long side at 1920 and keep even sizes for H.264.
-            double scale = Math.Min(1.0, 1920.0 / Math.Max(properties.Width, properties.Height));
-            profile.Video.Width = (uint)Math.Max(2, (int)Math.Round(properties.Width * scale) & ~1);
-            profile.Video.Height = (uint)Math.Max(2, (int)Math.Round(properties.Height * scale) & ~1);
-            profile.Video.Bitrate = (uint)Math.Max(8_000_000u, properties.Bitrate);
-            TranscodeFailureReason reason = await composition.RenderToFileAsync(outFile, MediaTrimmingPreference.Precise, profile);
-            if (reason != TranscodeFailureReason.None)
-            {
-                try { await outFile.DeleteAsync(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or COMException) { }
-                return false;
-            }
-            PruneBounceCache(folder, outputPath);
-            return true;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException
-            or NotSupportedException or InvalidOperationException or COMException)
-        {
-            return false;
-        }
-    }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate int BounceProgress(int percent);
 
-    /// <summary>Drops cached bounce videos older than 30 days (never the one just written).</summary>
-    private static void PruneBounceCache(string folder, string keepPath)
-    {
-        try
+    [DllImport("Yaiv.Native.dll", CharSet = CharSet.Unicode, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
+    private static extern int yaiv_live_bounce(string source, string target, BounceProgress callback);
+
+    internal static Task<bool> RenderBounceAsync(string moviePath, string outputPath, CancellationToken token, IProgress<int>? progress = null)
+        => Task.Run(() =>
         {
-            DateTime cutoff = DateTime.UtcNow.AddDays(-30);
-            foreach (string file in Directory.EnumerateFiles(folder, "*.bounce.mp4"))
+            int last = -1;
+            int hr = yaiv_live_bounce(moviePath, outputPath, percent =>
             {
-                if (string.Equals(file, keepPath, StringComparison.OrdinalIgnoreCase))
+                if (token.IsCancellationRequested) return 0;
+                if (percent / 5 != last)
                 {
-                    continue;
+                    last = percent / 5;
+                    progress?.Report(percent);
                 }
-                if (File.GetLastWriteTimeUtc(file) < cutoff)
-                {
-                    File.Delete(file);
-                }
-            }
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-        {
-        }
-    }
+                return 1;
+            });
+            token.ThrowIfCancellationRequested();
+            if (hr < 0) throw new IOException($"来回播放生成失败（{hr:X8}）");
+            return true;
+        }, token);
 
     private const double MaxRotationDegrees = 3.0;
     private const double CoarseRotationStepDegrees = 0.6;
@@ -342,7 +186,7 @@ internal static class LivePhoto
     /// luminance; translation then comes from the half-resolution phase correlation run on
     /// the de-rotated luminance. Frames are processed in parallel (one scratch set per worker).
     /// </summary>
-    private static FrameTransform[] ComputeAlignmentTransforms(List<byte[]> frames, int width, int height)
+    private static FrameTransform[] ComputeAlignmentTransforms(List<byte[]> frames, int width, int height, CancellationToken token)
     {
         int len = frames.Count;
         int refIdx = len / 2;
@@ -365,6 +209,7 @@ internal static class LivePhoto
         var lum = new float[len][];
         for (int f = 0; f < len; f++)
         {
+            token.ThrowIfCancellationRequested();
             lum[f] = DownsampleLuminance(frames[f], width, height, w, h, 2);
         }
         float[] refRe = new float[n * n];
@@ -383,6 +228,7 @@ internal static class LivePhoto
         var qlum = new float[len][];
         for (int f = 0; f < len; f++)
         {
+            token.ThrowIfCancellationRequested();
             qlum[f] = DownsampleLuminance(frames[f], width, height, qw, qh, 4);
         }
         float[] qRefRe = new float[qn * qn];
@@ -396,6 +242,7 @@ internal static class LivePhoto
         Parallel.For(
             0,
             len,
+            new ParallelOptions { CancellationToken = token, MaxDegreeOfParallelism = 3 },
             () => new AlignmentScratch(qw, qh, qn, w, h, n, fineSteps),
             (f, _, scratch) =>
             {
@@ -659,7 +506,7 @@ internal static class LivePhoto
         return count > 0 ? sum / count : 0;
     }
 
-    private static byte[] CompositeAligned(List<byte[]> frames, FrameTransform[] transforms, int width, int height)
+    private static byte[] CompositeAligned(List<byte[]> frames, FrameTransform[] transforms, int width, int height, CancellationToken token)
     {
         int len = frames.Count;
         int pixels = width * height;
@@ -671,6 +518,7 @@ internal static class LivePhoto
         double cy = height * 0.5;
         for (int f = 0; f < len; f++)
         {
+            token.ThrowIfCancellationRequested();
             byte[] px = frames[f];
             FrameTransform t = transforms[f];
             double ca = Math.Cos(t.Angle);

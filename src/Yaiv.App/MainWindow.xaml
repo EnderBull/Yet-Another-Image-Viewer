@@ -577,12 +577,12 @@
                                 AutomationProperties.Name="播放 Live">
                             <Button.ContextFlyout>
                                 <MenuFlyout x:Name="LiveModeFlyout" Placement="Top">
-                                    <ToggleMenuFlyoutItem x:Name="LiveModeLiveItem" Text="Live" Click="LiveModeItem_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="LiveModeLoopItem" Text="Loop" Click="LiveModeItem_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="LiveModeBounceItem" Text="Bounce" Click="LiveModeItem_Click" />
-                                    <ToggleMenuFlyoutItem x:Name="LiveModeLongItem" Text="Long Exposure" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeLiveItem" Text="实况" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeLoopItem" Text="循环播放" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeBounceItem" Text="来回播放" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeLongItem" Text="长曝光" Click="LiveModeItem_Click" />
                                     <MenuFlyoutSeparator />
-                                    <ToggleMenuFlyoutItem x:Name="LiveModeOffItem" Text="Live Off" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeOffItem" Text="关闭实况" Click="LiveModeItem_Click" />
                                 </MenuFlyout>
                             </Button.ContextFlyout>
                             <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">

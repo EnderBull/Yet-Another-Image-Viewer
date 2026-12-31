@@ -508,7 +508,7 @@ public sealed partial class MainWindow
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         StopAnimationPlayback();
-        StopLivePhotoPlayback();
+        ResetLivePhoto();
         HideFilmstrip();
         SetInfoOpen(false);
         SetTreeOpen(false);
@@ -1075,6 +1075,7 @@ public sealed partial class MainWindow
         }
         string stem = Path.GetFileNameWithoutExtension(path);
         string? dest = PickExportDestination(path, stem, choice.Format);
+        if (await WouldDiscardMotionAsync(path, dest)) return;
         if (string.IsNullOrEmpty(dest))
         {
             return;
@@ -1142,6 +1143,7 @@ public sealed partial class MainWindow
         string stem = string.Create(CultureInfo.InvariantCulture,
             $"{Path.GetFileNameWithoutExtension(path)}_{choice.Width}x{choice.Height}");
         string? dest = PickExportDestination(path, stem, choice.Format);
+        if (await WouldDiscardMotionAsync(path, dest)) return;
         if (string.IsNullOrEmpty(dest))
         {
             return;
@@ -1226,6 +1228,7 @@ public sealed partial class MainWindow
             string stem = string.Create(CultureInfo.InvariantCulture,
                 $"{Path.GetFileNameWithoutExtension(path)}_{choice.Width}x{choice.Height}");
             string? dest = PickExportDestination(path, stem, choice.Format);
+            if (await WouldDiscardMotionAsync(path, dest)) return;
             if (string.IsNullOrEmpty(dest))
             {
                 return;

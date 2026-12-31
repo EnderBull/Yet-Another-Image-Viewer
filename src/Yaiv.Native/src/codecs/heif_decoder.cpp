@@ -59,9 +59,9 @@ struct HeifResources {
 // shared core::ComposeGainmapHdr(). Returns false (use the SDR base) when the
 // auxiliary picture cannot be decoded or the composition fails.
 bool ComposeHeifGainmapHdr(heif_context* ctx, const heif_image_handle* primary, const core::HeifGainmapInfo& info,
-                           const core::PixelView& baseView, std::span<const std::uint8_t> baseIcc,
+                           const color::ConvertRequest& base,
                            const core::DecodeRequest& request, core::DecodedImage& out) {
-    if (info.gainmapItemId == 0 || request.cancel.IsCancelled()) {
+    if (info.gainmapItemId == 0 || info.metadata.multiChannel || request.cancel.IsCancelled()) {
         return false;
     }
     heif_image_handle* aux = nullptr;
@@ -108,44 +108,20 @@ bool ComposeHeifGainmapHdr(heif_context* ctx, const heif_image_handle* primary, 
     core::GainmapImage gm;
     gm.width = static_cast<std::uint32_t>(gw);
     gm.height = static_cast<std::uint32_t>(gh);
-    gm.bytesPerPixel = 1;
-    std::vector<std::uint8_t> grey8;
-    if (gmBits <= 8) {
-        if (gmStride < gm.width) {
-            return false;
-        }
-        gm.data = gmPlane;
-        gm.stride = gmStride;
-    } else if (gmBits <= 16 && gmStride >= static_cast<std::size_t>(gw) * 2) {
-        // High bit depth gain map: native little-endian samples scaled to 8 bits.
-        const auto gmW = static_cast<std::size_t>(gw);
-        const auto gmH = static_cast<std::size_t>(gh);
-        const std::uint32_t maxValue = (1u << gmBits) - 1u;
-        try {
-            grey8.resize(gmW * gmH);
-        } catch (const std::bad_alloc&) {
-            return false;
-        }
-        for (std::size_t y = 0; y < gmH; ++y) {
-            const std::uint8_t* row = gmPlane + y * gmStride;
-            std::uint8_t* dst = grey8.data() + y * gmW;
-            for (std::size_t x = 0; x < gmW; ++x) {
-                const std::uint32_t v =
-                    static_cast<std::uint32_t>(row[2 * x]) | (static_cast<std::uint32_t>(row[2 * x + 1]) << 8);
-                dst[x] = static_cast<std::uint8_t>((std::min(v, maxValue) * 255u + maxValue / 2u) / maxValue);
-            }
-        }
-        gm.data = grey8.data();
-        gm.stride = gmW;
-    } else {
-        return false;
-    }
-
+    if (gmBits < 1 || gmBits > 16) return false;
+    gm.bytesPerPixel = gmBits <= 8 ? 1 : 2;
+    gm.sampleBits = gmBits <= 8 ? 8u : static_cast<unsigned>(gmBits);
+    gm.data = gmPlane;
+    gm.stride = gmStride;
     core::PixelView linearView;
     core::PackOptions linearOptions;
     std::vector<float> storage;
-    color::DescribeLinearBase(baseView, baseIcc, linearView, linearOptions, storage);
-    core::PackResult packed = core::ComposeGainmapHdr(linearView, linearOptions, gm, info.metadata);
+    color::DescribeLinearBase(base.view, base.icc, linearView, linearOptions, storage);
+    if (base.icc.empty()) linearOptions = base.fallback;
+    core::GainmapComposeOptions options;
+    options.cancel = request.cancel;
+    options.maxWorkers = core::ScopedDecodeThreadLimit::Cap(4);
+    core::PackResult packed = core::ComposeGainmapHdr(linearView, linearOptions, gm, info.metadata, options);
     if (!packed.frame.Valid() || request.cancel.IsCancelled()) {
         return false;
     }
@@ -278,9 +254,10 @@ DecodeResult HeifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     if (!cr.hdr && request.allowHdrPromotion) {
         if (const std::optional<core::HeifGainmapInfo> gainmap =
                 core::FindHeifGainmap(file.bytes.data(), file.bytes.size())) {
-            composedGainmap = ComposeHeifGainmapHdr(res.ctx, res.handle, *gainmap, cr.view, icc, request, image);
+            composedGainmap = ComposeHeifGainmapHdr(res.ctx, res.handle, *gainmap, cr, request, image);
         }
     }
+    if (request.cancel.IsCancelled()) return Fail(DecodeStatus::Cancelled, "cancelled");
     if (!composedGainmap) {
         const DecodeStatus s = color::ConvertToImage(image, cr);
         if (s != DecodeStatus::Ok) {
