@@ -109,6 +109,21 @@ float MeasureContentPeakNits(const FrameBuffer& frame, std::uint32_t sampleLimit
     return histogram.PeakNits();
 }
 
+namespace {
+constexpr int kLutSize = 4096;
+const auto& SrgbEncodeTable() {
+    static const auto table = [] {
+        std::array<int, kLutSize + 1> encode{};
+        for (int i = 0; i <= kLutSize; ++i) {
+            const float e = LinearToSrgb(static_cast<float>(i) / kLutSize);
+            encode[static_cast<std::size_t>(i)] = static_cast<int>(std::lround(std::clamp(e, 0.0f, 1.0f) * 255.0f));
+        }
+        return encode;
+    }();
+    return table;
+}
+} // namespace
+
 #if defined(_M_X64)
 namespace {
 bool HasExportSimd() noexcept {
@@ -127,8 +142,7 @@ bool HasExportSimd() noexcept {
 
 // Eight independent copies of the default HDR -> SDR curve. Stop at the
 // first nonopaque block so all alpha handling stays on the scalar path.
-std::size_t MapOpaque(const FrameBuffer& src, FrameBuffer& out, float white, const int* table) {
-    const auto n = src.SizeBytes() / 8;
+std::size_t MapOpaque(const FrameBuffer& src, FrameBuffer& out, float white, const int* table, std::size_t n) {
     const auto zero = _mm256_setzero_ps();
     const auto one = _mm256_set1_ps(1.0f);
     const auto knee = _mm256_set1_ps(kToneMapKnee);
@@ -192,6 +206,14 @@ std::size_t MapOpaque(const FrameBuffer& src, FrameBuffer& out, float white, con
     return i;
 }
 } // namespace
+
+bool ConvertOpaqueHdrPrefix(const FrameBuffer& src, FrameBuffer& dst, std::size_t pixels, float peakNits) {
+    if (!HasExportSimd() || !src.Valid() || !dst.Valid() || pixels % 8 ||
+        src.Format() != PixelFormat::Rgba16FloatPremultiplied || dst.Format() != PixelFormat::Bgra8Premultiplied ||
+        pixels > src.SizeBytes() / 8 || pixels > dst.SizeBytes() / 4 || !(peakNits > 0)) return false;
+    const float white = std::max(peakNits / kHdrReferenceWhiteNits, 1.0f);
+    return MapOpaque(src, dst, white, SrgbEncodeTable().data(), pixels) == pixels;
+}
 #endif
 
 template<bool ReuseColors>
@@ -207,12 +229,7 @@ static FrameBuffer ConvertHalfFrame(const FrameBuffer& src, const ToBgra8Options
         return {};
     }
     // Linear [0,1] -> 8-bit sRGB through a 4096 entry table.
-    constexpr int kLutSize = 4096;
-    std::array<int, kLutSize + 1> encode{};
-    for (int i = 0; i <= kLutSize; ++i) {
-        const float e = LinearToSrgb(static_cast<float>(i) / kLutSize);
-        encode[static_cast<std::size_t>(i)] = static_cast<std::uint8_t>(std::lround(std::clamp(e, 0.0f, 1.0f) * 255.0f));
-    }
+    const auto& encode = SrgbEncodeTable();
     const float peakNits = options.contentPeakNits > 0.0f ? options.contentPeakNits : kHlgNominalPeakNits;
     const float contentScale = options.hdrContent ? kScRgbWhiteNits / kHdrReferenceWhiteNits : 1.0f;
     const float white = std::max(peakNits / kHdrReferenceWhiteNits, 1.0f);
@@ -220,7 +237,7 @@ static FrameBuffer ConvertHalfFrame(const FrameBuffer& src, const ToBgra8Options
 #if defined(_M_X64)
     if constexpr (ReuseColors) {
         if (options.hdrContent && options.op == ToneMapOperator::ReinhardJodie && HasExportSimd())
-            start = MapOpaque(src, out, white, encode.data());
+            start = MapOpaque(src, out, white, encode.data(), src.SizeBytes() / 8);
     }
 #endif
 

@@ -403,6 +403,34 @@ public:
         request.cancel = cancel;
         request.allowHdrPromotion = hdr;
         request.hdrPeakSamples = 65536;
+#if defined(_M_X64)
+        // Only the offline GIF reader consumes SDR pixels here. Playback
+        // and all other AVIF users keep their original full FP16 frames.
+        if (offline && !dense_ && hdr && width >= 512 && width % core::kSparsePqBlock == 0 &&
+            uint64_t(width) * height >= 1'000'000 && img->width == width && img->height == height &&
+            CanConvertPq420Rgb(*img) && img->transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084 &&
+            !img->gainMap && !(img->transformFlags & ~AVIF_TRANSFORM_PASP)) {
+            core::PackOptions options;
+            options.transfer = core::TransferFunction::Pq;
+            options.hdrPeakSamples = request.hdrPeakSamples;
+            const auto cp = core::PrimariesFromCicp(static_cast<uint8_t>(img->colorPrimaries));
+            options.primaries = cp == core::ColorPrimaries::Unknown ? core::ColorPrimaries::Bt709 : cp;
+            auto& dst = frame.pixels;
+            constexpr auto bgra = core::PixelFormat::Bgra8Premultiplied;
+            if (!dst.Valid() || dst.Format() != bgra || dst.Width() != width || dst.Height() != height)
+                dst = core::FrameBuffer::Allocate(width, height, bgra);
+            const Pq420Rgb reader(*img);
+            if (core::PackSparsePqToBgra8(dst, options, &reader, Pq420Rgb::SparseRow, compact_)) {
+                frame.delayMs = delays[index];
+                frame.blend = core::BlendMode::Replace;
+                frame.disposal = core::DisposalMethod::None;
+                return DecodeStatus::Ok;
+            }
+            compact_ = {};
+            dst = {};
+            dense_ = true;
+        }
+#endif
         DecodeResult decoded = DecodeFrame(img, request, pixels_, std::move(frame.pixels),
                                            readAhead ? &sequence_ : nullptr, reuseBlocks);
         if (decoded.status != DecodeStatus::Ok) {
@@ -472,6 +500,8 @@ private:
     }
 
     mutable std::mutex snapshotMutex_;
+    core::SparsePqScratch compact_;
+    bool dense_ = false;
     std::shared_ptr<SavedPlanes> saved_;
     size_t failedPlane_ = SIZE_MAX;
     std::uint64_t savedBytes_ = 0;

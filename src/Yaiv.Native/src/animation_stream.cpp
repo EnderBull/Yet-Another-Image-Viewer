@@ -653,7 +653,7 @@ DecodeStatus AnimationStream::Compose(core::AnimationFrame frame, float peak, Im
     next->sourceHeight = source_->height;
     next->frameCount = static_cast<std::uint32_t>(frameCount_);
     next->flags = core::kImageFlagAnimated | (source_->hasAlpha ? core::kImageFlagHasAlpha : 0u);
-    if (source_->hdr) {
+    if (source_->hdr && next->frame.Format() == core::PixelFormat::Rgba16FloatPremultiplied) {
         next->flags |= core::kImageFlagHdr | core::kImageFlagHighBitDepth;
         next->contentPeakNits = peak;
     }

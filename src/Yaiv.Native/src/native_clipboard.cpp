@@ -18,6 +18,7 @@
 #include <future>
 #include <memory>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <thread>
 #include <wincodec.h>
@@ -91,8 +92,11 @@ struct CloseGif {
 // Preserve small palettes exactly. For photographic frames use WIC's adaptive
 // palette and error diffusion. The last index is reserved for transparent pixels.
 struct IndexedFrame {
+    // A histogram key while counting colors, then its final palette index.
+    struct Run { uint16_t value, length; };
     std::array<GifColorType, 256> colors{};
     Bytes indices;
+    std::vector<Run> indexedRuns;
     bool transparent = false;
 
     static size_t RunEnd(const uint32_t* pixels, size_t i, size_t count, uint32_t color) noexcept {
@@ -181,9 +185,18 @@ struct IndexedFrame {
         const auto* pixels = reinterpret_cast<const uint32_t*>(frame.Data());
         const auto n = indices.size();
         if (n < 262144) return false;
-        size_t changes = 0;
-        for (size_t i = 1; i < n; i += 61) changes += pixels[i] != pixels[i - 1];
-        if (changes > n / (61 * 8)) return false;
+        // Keep the original sample grid and threshold. A photographic prefix
+        // merits the full check before building bins. Otherwise count sampled
+        // transitions at run starts and avoid another read of the whole frame.
+        constexpr size_t sample = 61;
+        const size_t probeEnd = std::min<size_t>(n, 65536);
+        size_t changes = 0, probe = 1;
+        for (; probe < probeEnd; probe += sample) changes += pixels[probe] != pixels[probe - 1];
+        if (changes > probeEnd / (sample * 8)) {
+            for (; probe < n; probe += sample) changes += pixels[probe] != pixels[probe - 1];
+            if (changes > n / (sample * 8)) return false;
+        }
+        changes = 0;
 
         struct Bin {
             uint32_t count = 0;
@@ -198,12 +211,13 @@ struct IndexedFrame {
         std::vector<Bin*> used;
         // Keep a compact list of palette bins while counting the runs. Avoid
         // looking up every single pixel in a large histogram a second time.
-        struct Run { uint16_t key, length; };
-        std::vector<Run> runs;
+        // Borrow the slot's capacity. A fallback must leave no visible runs.
+        auto runs = std::exchange(indexedRuns, {});
         runs.reserve(n / 24);
         for (size_t i = 0; i < n;) {
             const auto p = pixels[i];
             if (p < 0xff000000u) return false;
+            if (i % sample == 1 && ++changes > n / (sample * 8)) return false;
             const auto begin = i;
             i = RunEnd(pixels, i + 1, n, p);
             const auto id = static_cast<uint16_t>(key(p));
@@ -213,7 +227,7 @@ struct IndexedFrame {
             bin.count += length;
             for (unsigned c = 0; c < 3; ++c) bin.sums[c] += uint64_t(uint8_t(p >> (16 - c * 8))) * length;
             if (runs.size() > n / 8) continue;
-            if (!runs.empty() && runs.back().key == id && runs.back().length + length <= 65535) {
+            if (!runs.empty() && runs.back().value == id && runs.back().length + length <= 65535) {
                 runs.back().length += static_cast<uint16_t>(length);
             } else {
                 for (uint32_t j = 0; j < length; j += 65535)
@@ -270,15 +284,20 @@ struct IndexedFrame {
         }
         transparent = false;
         if (runs.size() <= n / 8) {
-            auto* dest = indices.data();
-            for (const auto& run : runs) {
-                std::memset(dest, bins[run.key].index, run.length);
-                dest += run.length;
-            }
+            for (auto& run : runs) run.value = bins[run.value].index;
+            indexedRuns = std::move(runs);
         } else {
             for (size_t i = 0; i < n; ++i) indices[i] = bins[key(pixels[i])].index;
         }
         return true;
+    }
+
+    void ExpandRuns() {
+        auto* dest = indices.data();
+        for (const auto& run : indexedRuns) {
+            std::memset(dest, run.value, run.length);
+            dest += run.length;
+        }
     }
 };
 
@@ -290,6 +309,7 @@ struct GifBlock {
 struct Scratch {
     core::FrameBuffer sdr;
     Bytes indices;
+    std::vector<IndexedFrame::Run> runs;
 };
 
 // DecodeAnimation returns frame rectangles for GIF and WebP. Consume these
@@ -325,7 +345,7 @@ public:
 // dictionary chain one pixel at a time. For flat art we also remember the
 // codes for A, AA, AAA, ... and take the longest matching run in one step.
 // Mixed strings, width changes and dictionary clears still use normal LZW.
-bool WriteRuns(GifFileType* gif, const Bytes& indices, core::CancellationToken cancel) {
+bool WriteRuns(GifFileType* gif, const IndexedFrame& frame, core::CancellationToken cancel) {
     constexpr unsigned clear = 256, end = 257;
     unsigned next = end + 1, bits = 9, pending = 0, available = 0;
     std::array<uint8_t, 256> block{};
@@ -349,17 +369,9 @@ bool WriteRuns(GifFileType* gif, const Bytes& indices, core::CancellationToken c
     std::array<uint32_t, 8192> dictionary{};
     std::array<std::vector<uint16_t>, 256> chains;
     if (!emit(clear)) return false;
-    unsigned prefix = indices.front();
-    const auto* p = indices.data() + 1;
-    const auto* stop = indices.data() + indices.size();
-    while (p < stop) {
-        const uint8_t color = *p;
+    unsigned prefix = 0;
+    const auto consume = [&](uint8_t color, size_t remaining) {
         auto& chain = chains[color];
-        const auto* begin = p++;
-        const uint64_t eight = color * 0x0101010101010101ull;
-        while (stop - p >= 8 && std::memcmp(p, &eight, 8) == 0) p += 8;
-        while (p < stop && *p == color) ++p;
-        auto remaining = static_cast<size_t>(p - begin);
         while (remaining) {
             if (prefix == color && !chain.empty()) {
                 const size_t extra = std::min(remaining, chain.size());
@@ -388,6 +400,31 @@ bool WriteRuns(GifFileType* gif, const Bytes& indices, core::CancellationToken c
                 dictionary[slot] = (key << 12) | next++;
             }
             prefix = color;
+        }
+        return true;
+    };
+    const auto& runs = frame.indexedRuns;
+    if (!runs.empty()) {
+        // Adjacent bins may share an index. Join these and runs split at
+        // 65535 pixels, yielding exactly the same input as a pixel scan.
+        prefix = runs.front().value;
+        for (size_t i = 0; i < runs.size();) {
+            const auto color = runs[i].value;
+            size_t length = runs[i].length - (i == 0);
+            while (++i < runs.size() && runs[i].value == color) length += runs[i].length;
+            if (!consume(static_cast<uint8_t>(color), length)) return false;
+        }
+    } else {
+        prefix = frame.indices.front();
+        const auto* p = frame.indices.data() + 1;
+        const auto* stop = frame.indices.data() + frame.indices.size();
+        while (p < stop) {
+            const uint8_t color = *p;
+            const auto* begin = p++;
+            const uint64_t eight = color * 0x0101010101010101ull;
+            while (stop - p >= 8 && std::memcmp(p, &eight, 8) == 0) p += 8;
+            while (p < stop && *p == color) ++p;
+            if (!consume(color, static_cast<size_t>(p - begin))) return false;
         }
     }
     if (!emit(prefix) || !emit(end)) return false;
@@ -447,6 +484,8 @@ public:
         }
         IndexedFrame frame;
         frame.indices = std::move(scratch.indices);
+        frame.indexedRuns = std::move(scratch.runs);
+        frame.indexedRuns.clear();
         if (!frame.Map(factory_.Get(), sdr.Valid() ? sdr : pixels) || cancel.IsCancelled()) return false;
         const auto w = (turns_ & 1) ? height_ : width_;
         const auto h = (turns_ & 1) ? width_ : height_;
@@ -458,11 +497,14 @@ public:
         if (EGifPutImageDesc(gif_.get(), 0, 0, w, h, false, &map) == GIF_ERROR) return false;
         size_t changes = 0;
         const size_t n = frame.indices.size();
-        if (!turns_ && n >= 65536) {
+        // MapFlat already checked the same sample positions against a stricter
+        // 1/8 threshold. Remapping equal colors cannot introduce a change.
+        if (turns_) frame.ExpandRuns();
+        else if (frame.indexedRuns.empty() && n >= 65536) {
             for (size_t i = 1; i < n; i += 61) changes += frame.indices[i] != frame.indices[i - 1];
         }
         const bool runs = !turns_ && n >= 65536 && changes < n / (61 * 6);
-        if (runs && !WriteRuns(gif_.get(), frame.indices, cancel)) return false;
+        if (runs && !WriteRuns(gif_.get(), frame, cancel)) return false;
         Bytes row(turns_ ? w : 0);
         for (uint32_t y = 0; !runs && y < h; ++y) {
             auto* line = frame.indices.data() + size_t(y) * w;
@@ -482,6 +524,7 @@ public:
         block.bytes = std::move(output_.bytes);
         block.transparent = frame.transparent;
         scratch.indices = std::move(frame.indices);
+        scratch.runs = std::move(frame.indexedRuns);
         return true;
     }
 
@@ -602,6 +645,12 @@ public:
                 if (slots_[i] == groups.distinct.size()) groups.distinct.push_back(i);
             const auto jobs = slots_.empty() ? count : groups.distinct.size();
             const auto* cache = opened->snapshot;
+            // A cached APNG canvas may be a later occurrence of the same
+            // independent frame. ReplaySlots has verified all compressed bytes.
+            if (cache && !slots_.empty() && cache->canvases.size() == slots_.size()) {
+                for (size_t i = 0; i < slots_.size(); ++i)
+                    if (cache->canvases[i]) groups.distinct[slots_[i]] = i;
+            }
             const bool complete = !slots_.empty() || (cache && cache->planes && cache->planes->ready == count);
             // Leave room for the player's decoder and texture uploads while
             // the user is watching. Two slots overlap read and compression.

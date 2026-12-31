@@ -11,6 +11,7 @@
 #include "test_harness.h"
 #include "yaiv/core/color_transfer.h"
 #include "yaiv/core/pixel_convert.h"
+#include "yaiv/core/pixel_pack.h"
 
 using namespace yaiv::core;
 
@@ -245,6 +246,43 @@ TEST_CASE("convert: robust content peak ignores isolated hot pixels") {
     FrameBuffer clear = FrameBuffer::Allocate(2, 2, PixelFormat::Rgba16FloatPremultiplied);
     CHECK_NEAR(MeasureContentPeakNits(clear), 0.0, 1e-9);  // fully transparent
 }
+
+#if defined(_M_X64)
+TEST_CASE("convert: sparse PQ export preserves the peak grid, edges and changing blocks") {
+    constexpr std::uint32_t width = 1024, height = 131;
+    auto src = FrameBuffer::Allocate(width, height, PixelFormat::Rgba16FloatPremultiplied);
+    auto out = FrameBuffer::Allocate(width, height, PixelFormat::Bgra8Premultiplied);
+    REQUIRE(src.Valid() && out.Valid());
+    for (std::uint32_t y = 0; y < height; ++y) {
+        for (std::uint32_t x = 0; x < width; ++x) {
+            const auto edge = x < 2 || x >= width - kSparsePqBlock + 2;
+            const float v = float((x * 13 + (edge ? y : y / 19)) % 67) / 4;
+            PutHalf4(src, x, y, v, v / 5, 1 - v, 1);
+        }
+    }
+    if (!ConvertOpaqueHdrPrefix(src, out, 8, 1000)) return; // AVX2 / F16C required.
+    const auto write = [](const void* context, std::uint32_t y, std::uint16_t* row,
+                          const float*, const Matrix3&, std::uint8_t* same) noexcept {
+        const auto& image = *static_cast<const FrameBuffer*>(context);
+        std::memcpy(row, image.Row(y), image.Stride());
+        std::memset(same, y % 19 != 0, image.Width() / kSparsePqBlock - 1);
+    };
+    PackOptions options;
+    options.transfer = TransferFunction::Pq;
+    options.hdrPeakSamples = 2017;
+    const auto peak = MeasureContentPeakNits(src, options.hdrPeakSamples);
+    auto expected = ConvertToBgra8(src, ToBgra8Options{true, peak});
+    REQUIRE(expected.Valid());
+    SparsePqScratch scratch;
+    REQUIRE(PackSparsePqToBgra8(out, options, &src, write, scratch));
+    CHECK(std::memcmp(out.Data(), expected.Data(), out.SizeBytes()) == 0);
+    const auto dense = [](const void*, std::uint32_t, std::uint16_t*, const float*,
+                          const Matrix3&, std::uint8_t* same) noexcept {
+        std::memset(same, 0, 1024 / kSparsePqBlock - 1);
+    };
+    CHECK(!PackSparsePqToBgra8(out, options, &src, dense, scratch));
+}
+#endif
 
 TEST_CASE("convert: repeated colors and collisions in offline HDR export match normal conversion") {
     FrameBuffer fb = FrameBuffer::Allocate(259, 64, PixelFormat::Rgba16FloatPremultiplied);

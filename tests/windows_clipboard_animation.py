@@ -127,11 +127,21 @@ def test(dll, folder):
     path = folder / 'palette.webp'
     art[0].save(path, save_all=True, append_images=art[1:], lossless=True, loop=0, duration=40)
     output = Image.open(io.BytesIO(encode(dll, path, 0)))
-    assert output.n_frames == len(art)
+    # 512 source colors force MapFlat. Its optimized encoder consumes the
+    # indexed runs directly, but a quarter turn must expand them before
+    # transposing. Both paths must use precisely the same quantized colors.
+    rotated = Image.open(io.BytesIO(encode(dll, path, 1)))
+    assert output.n_frames == rotated.n_frames == len(art)
+    assert rotated.size == (384, 1024)
+    assert rotated.info.get('loop') == output.info.get('loop') == 0
     for index, frame in enumerate(ImageSequence.Iterator(output)):
         diff = ImageChops.difference(frame.convert('RGB'), art[index])
         assert max(hi for _, hi in diff.getextrema()) <= 1, (index, diff.getextrema())
-    print('PASS long color runs, weighted palette, parallel WebP frame composition')
+        rotated.seek(index)
+        expected = frame.convert('RGBA').transpose(Image.Transpose.ROTATE_270)
+        assert rotated.convert('RGBA').tobytes() == expected.tobytes(), index
+        assert rotated.info['duration'] == frame.info['duration'] == 40
+    print('PASS long color runs, weighted palette, parallel WebP frame composition and 90-degree rotation')
 
 
 def test_replay(lib, source):

@@ -2,11 +2,14 @@
 #pragma once
 
 #if defined(_M_X64)
+#include "yaiv/core/pixel_pack.h"
+
 #include <immintrin.h>
 #include <intrin.h>
 
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <new>
 #include <system_error>
 #include <thread>
@@ -85,6 +88,11 @@ public:
         static_cast<const Pq420Rgb*>(source)->Row<true, true>(y, output, pq, &matrix);
     }
 
+    static void SparseRow(const void* source, std::uint32_t y, std::uint16_t* output,
+                          const float* pq, const core::Matrix3& matrix, std::uint8_t* same) noexcept {
+        static_cast<const Pq420Rgb*>(source)->Row<true, true, true>(y, output, pq, &matrix, same);
+    }
+
 private:
     static constexpr float kRed = .2627f;
     static constexpr float kBlue = .0593f;
@@ -127,9 +135,9 @@ private:
         return _mm_packus_epi32(_mm256_castsi256_si128(code), _mm256_extracti128_si256(code, 1));
     }
 
-    template <bool Linear = false, bool Reuse = false>
+    template <bool Linear = false, bool Reuse = false, bool Sparse = false>
     void Row(std::uint32_t y, std::uint16_t* out, const float* pq = nullptr,
-             const core::Matrix3* matrix = nullptr) const noexcept {
+             const core::Matrix3* matrix = nullptr, std::uint8_t* same = nullptr) const noexcept {
         const auto chromaRows = (image_.height + 1) / 2;
         const auto chromaCols = (image_.width + 1) / 2;
         const auto cy = y / 2;
@@ -139,6 +147,12 @@ private:
         const auto* v = Plane(2, cy);
         const auto* uNext = Plane(1, ny);
         const auto* vNext = Plane(2, ny);
+        const auto* prevLuma = Sparse && y ? Plane(0, y - 1) : nullptr;
+        // For odd y the previous row had the same center chroma and
+        // the opposite neighbor. For even y the two taps trade places.
+        const auto other = y % 2 ? cy - (cy != 0) : cy;
+        const auto* prevU = Sparse ? Plane(1, other) : nullptr;
+        const auto* prevV = Sparse ? Plane(2, other) : nullptr;
         const auto scalar = [&](std::uint32_t x) {
             const auto k = x / 2;
             const auto n = x % 2 ? std::min(k + 1, chromaCols - 1) : k - (k != 0);
@@ -174,6 +188,22 @@ private:
         std::uint32_t x = 2;
         for (; x / 2 + 6 < chromaCols; x += 8) {
             const auto k = x / 2 - 1;
+            if constexpr (Sparse) {
+                constexpr auto block = core::kSparsePqBlock;
+                if (x % block == 2 && x + block < image_.width) {
+                    // Include both bilinear neighbors on each chroma plane.
+                    // The rolling scratch row still holds y-1.
+                    const bool repeat = prevLuma &&
+                        !std::memcmp(luma + x, prevLuma + x, block * 2) &&
+                        !std::memcmp(uNext + k, prevU + k, block + 4) &&
+                        !std::memcmp(vNext + k, prevV + k, block + 4);
+                    same[x / block] = repeat;
+                    if (repeat) {
+                        x += block - 8;
+                        continue;
+                    }
+                }
+            }
             if constexpr (Reuse) {
                 // Compare every tap used by both chroma rows, including the
                 // bilinear neighbors. Never reuse a block on a luma match alone.

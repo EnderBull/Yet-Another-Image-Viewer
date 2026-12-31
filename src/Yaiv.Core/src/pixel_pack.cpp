@@ -85,6 +85,19 @@ bool PackPqBand(const PixelView& view, const PackOptions& options, FrameBuffer& 
         const auto* src = static_cast<const std::uint8_t*>(view.data) + static_cast<std::size_t>(y) * view.stride;
         auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
         for (std::uint32_t x = 0; x < view.width; ++x, src += HasAlpha ? 8 : 6, dst += 4) {
+            if constexpr (Swap) {
+                // PQ APNG after unfiltering. Only compare within this worker's
+                // band. Equal bytes include alpha, already counted on y-1.
+                constexpr unsigned block = 64, bytes = HasAlpha ? 8 : 6;
+                if (y != first && x % block == 0 && view.width - x >= block &&
+                    !std::memcmp(src, src - view.stride, block * bytes)) {
+                    std::memcpy(dst, frame.Row(y - 1) + x * 8, block * 8);
+                    x += block - 1;
+                    src += (block - 1) * bytes;
+                    dst += (block - 1) * 4;
+                    continue;
+                }
+            }
             std::uint16_t samples[HasAlpha ? 4 : 3];
             if constexpr (Swap && HasAlpha) {
                 std::uint64_t pixel;
@@ -691,6 +704,82 @@ static const auto& OpaquePeakBins() noexcept {
         return bins;
     }();
     return table;
+}
+
+bool PackSparsePqToBgra8(FrameBuffer& frame, const PackOptions& options, const void* source,
+                         SparsePqRowWriter write, SparsePqScratch& scratch) {
+    if (!source || !write || !HasF16c() || !frame.Valid() || frame.Format() != PixelFormat::Bgra8Premultiplied ||
+        !options.hdrPeakSamples || options.transfer != TransferFunction::Pq) return false;
+    const auto width = frame.Width(), height = frame.Height();
+    constexpr auto block = kSparsePqBlock;
+    constexpr auto right = block - 2;
+    if (width < 512 || width % block || height < 64) return false;
+    const auto pixels = static_cast<std::uint64_t>(width) * height;
+    const auto step = ((pixels + options.hdrPeakSamples - 1) / options.hdrPeakSamples) | 1u;
+    const auto blocks = width / block - 1;
+    const auto capacity = height / 4;
+    const auto ensure = [&](FrameBuffer& storage, PixelFormat format) {
+        if (!storage.Valid() || storage.Format() != format || storage.Width() != width || storage.Height() != capacity)
+            storage = FrameBuffer::Allocate(width, capacity, format);
+        return storage.Valid();
+    };
+    if (!ensure(scratch.linear, PixelFormat::Rgba16FloatPremultiplied) ||
+        !ensure(scratch.sdr, PixelFormat::Bgra8Premultiplied)) return false;
+    try {
+        scratch.row.resize(size_t(width) * 4);
+        scratch.same.resize(size_t(blocks) * height);
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+    auto* row = scratch.row.data();
+    auto* linear = reinterpret_cast<std::uint16_t*>(scratch.linear.Data());
+    const auto* pq = PqTable().data();
+    const auto& m = PrimariesToBt709(options.primaries);
+    const auto& bins = OpaquePeakBins();
+    HdrPeakHistogram histogram;
+    size_t used = 0;
+    std::uint64_t index = 0;
+    for (std::uint32_t y = 0; y < height; ++y) {
+        // Leave space for a whole row. Abort early on detailed photographs.
+        if (used + width > size_t(width) * capacity || (y == 16 && used > size_t(width) * 8)) return false;
+        auto* same = scratch.same.data() + size_t(y) * blocks;
+        write(source, y, row, pq, m, same);
+        const auto base = static_cast<std::uint64_t>(y) * width;
+        // Sample the original global grid, including all repeated pixels.
+        for (; index < base + width; index += step) {
+            const auto* p = row + 4 * (index - base);
+            const auto positive = [](std::uint16_t v) { return (v & 0x8000) ? 0u : v; };
+            histogram.Add(bins[std::max({positive(p[0]), positive(p[1]), positive(p[2])})]);
+        }
+        // The bilinear vector loop begins at x=2. Bundle both margins in
+        // a single block, then append only changed interior blocks.
+        std::memcpy(linear + used * 4, row, 2 * 8);
+        std::memcpy(linear + (used + 2) * 4, row + (width - right) * 4, right * 8);
+        used += block;
+        for (std::uint32_t b = 0; b < blocks; ++b) {
+            if (y && same[b]) continue;
+            std::memcpy(linear + used * 4, row + (2 + b * block) * 4, block * 8);
+            used += block;
+        }
+    }
+    if (!ConvertOpaqueHdrPrefix(scratch.linear, scratch.sdr, used, histogram.PeakNits())) return false;
+    auto* src = scratch.sdr.Data();
+    for (std::uint32_t y = 0; y < height; ++y) {
+        auto* dest = frame.Row(y);
+        const auto* same = scratch.same.data() + size_t(y) * blocks;
+        std::memcpy(dest, src, 2 * 4);
+        std::memcpy(dest + (width - right) * 4, src + 2 * 4, right * 4);
+        src += block * 4;
+        dest += 2 * 4;
+        for (std::uint32_t b = 0; b < blocks; ++b, dest += block * 4) {
+            if (y && same[b]) std::memcpy(dest, dest - frame.Stride(), block * 4);
+            else {
+                std::memcpy(dest, src, block * 4);
+                src += block * 4;
+            }
+        }
+    }
+    return true;
 }
 
 bool PackOpaquePqFrame(FrameBuffer& frame, const PackOptions& options, const void* source,

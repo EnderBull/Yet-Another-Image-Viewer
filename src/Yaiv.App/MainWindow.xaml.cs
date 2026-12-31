@@ -2544,6 +2544,7 @@ public sealed partial class MainWindow : Window
         if (changed != 0)
         {
             PresentAnimationFrame();
+            _copyFrameSignal?.Presented();
         }
         if (_animation.State.Playing == 0 && !_animation.HasPendingFrame)
         {

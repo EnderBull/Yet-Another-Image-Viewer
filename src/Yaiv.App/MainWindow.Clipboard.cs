@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Runtime.InteropServices;
+using System.Diagnostics;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
 using Yaiv.App.Interop;
@@ -12,6 +13,31 @@ public sealed partial class MainWindow
     private DecodeCancellation? _pendingCopy;
     private bool _copyingImage => _pendingCopy != null;
     private bool _closeAfterCopy;
+    private CopyFrameSignal? _copyFrameSignal;
+
+    // Large SetClipboardData transfers can briefly stall window messaging
+    // even on a worker. Start the handoff just after a display update. Never
+    // wait for a paused player or hold the rendering thread on the worker.
+    private sealed class CopyFrameSignal
+    {
+        private long _lastFrame;
+        private TaskCompletionSource? _waiting;
+
+        public void Presented()
+        {
+            Volatile.Write(ref _lastFrame, Stopwatch.GetTimestamp());
+            Interlocked.Exchange(ref _waiting, null)?.TrySetResult();
+        }
+
+        public async Task WaitAsync()
+        {
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _waiting, ready);
+            double elapsed = Stopwatch.GetElapsedTime(Volatile.Read(ref _lastFrame)).TotalMilliseconds;
+            if (elapsed is > 4 and < 40)
+                await Task.WhenAny(ready.Task, Task.Delay(33)).ConfigureAwait(false);
+        }
+    }
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
@@ -47,12 +73,18 @@ public sealed partial class MainWindow
             try
             {
                 if (cancel.IsCancelled) return;
-                var task = Task.Run(() => picture.PublishAsync(file, includeFile, animated, cancel, window, expected));
+                var signal = _copyFrameSignal = animated && Viewer.SourceWidth * (double)Viewer.SourceHeight >= 4_000_000
+                    ? new CopyFrameSignal() : null;
+                var task = Task.Run(() => picture.PublishAsync(file, includeFile, animated, cancel, window, expected, signal));
                 if (!animated && !task.IsCompleted && await Task.WhenAny(task, Task.Delay(160)) != task &&
                     !cancel.IsCancelled && !_closing) ShowHint("正在复制图片…");
                 result = await task;
             }
-            finally { _copyWorker.Release(); }
+            finally
+            {
+                _copyFrameSignal = null;
+                _copyWorker.Release();
+            }
             if (_closing || cancel.IsCancelled) return;
             if (result == CopyResult.Superseded)
             {
@@ -157,10 +189,11 @@ public sealed partial class MainWindow
         // render thread. The caller also disposes the safe handle if cancelled
         // while queued, before this worker is started.
         public async Task<CopyResult> PublishAsync(ViewedFile file, bool includeFile, bool animated,
-            DecodeCancellation cancel, nint window, uint expected)
+            DecodeCancellation cancel, nint window, uint expected, CopyFrameSignal? signal)
         {
             using var snapshot = Snapshot;
             using var data = await PrepareAsync(file, includeFile, animated, cancel).ConfigureAwait(false);
+            if (data != null && signal != null && !cancel.IsCancelled) await signal.WaitAsync().ConfigureAwait(false);
             for (int attempt = 0; ; ++attempt)
             {
                 if (cancel.IsCancelled || expected != GetClipboardSequenceNumber()) return CopyResult.Superseded;

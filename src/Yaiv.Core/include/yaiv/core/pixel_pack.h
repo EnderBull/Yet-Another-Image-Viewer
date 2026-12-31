@@ -145,6 +145,19 @@ using LinearPqRowWriter = void (*)(const void* source, std::uint32_t y, std::uin
                                    const float* pq, const Matrix3& matrix) noexcept;
 bool PackOpaquePqFrame(FrameBuffer& frame, const PackOptions& options, const void* source,
                        LinearPqRowWriter write, float& peak);
+
+// Offline only. The decoder marks unchanged blocks and leaves
+// their previous row pixels intact. Edge pixels always travel separately.
+inline constexpr std::uint32_t kSparsePqBlock = 32;
+using SparsePqRowWriter = void (*)(const void*, std::uint32_t, std::uint16_t*, const float*,
+                                  const Matrix3&, std::uint8_t*) noexcept;
+struct SparsePqScratch {
+    FrameBuffer linear, sdr;
+    std::vector<std::uint16_t> row;
+    std::vector<std::uint8_t> same;
+};
+bool PackSparsePqToBgra8(FrameBuffer& frame, const PackOptions& options, const void* source,
+                         SparsePqRowWriter write, SparsePqScratch& scratch);
 #endif
 
 // Downscales `frame` in place to fit the box when it is larger. Returns false

@@ -39,4 +39,9 @@ struct ToBgra8Options {
 FrameBuffer ConvertToBgra8(const FrameBuffer& src, const ToBgra8Options& options);
 FrameBuffer ConvertToBgra8(const FrameBuffer& src, const ToBgra8Options& options, FrameBuffer destination);
 
+#if defined(_M_X64)
+// The compact PQ path only initializes the leading blocks in its scratch buffer.
+bool ConvertOpaqueHdrPrefix(const FrameBuffer& src, FrameBuffer& dst, std::size_t pixels, float peakNits);
+#endif
+
 }  // namespace yaiv::core
