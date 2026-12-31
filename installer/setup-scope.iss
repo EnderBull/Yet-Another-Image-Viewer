@@ -45,6 +45,8 @@ chinesesimplified.CurrentScope=仅为我安装
 english.CurrentScope=Install for me only
 chinesesimplified.MachineScope=为所有用户安装
 english.MachineScope=Install for all users
+chinesesimplified.PreparingViewer=正在准备…
+english.PreparingViewer=Preparing…
 chinesesimplified.UseCurrentInstead=已取消管理员授权。改为仅为当前用户安装盯帧吗？
 english.UseCurrentInstead=Administrator approval was cancelled. Install for the current user instead?
 chinesesimplified.MachineFailed=无法启动全用户安装（错误 %1，%2）。改为仅为当前用户安装盯帧吗？
@@ -144,6 +146,30 @@ begin
   ScopePage.Add(CustomMessage('CurrentScope'));
   ScopePage.Add(CustomMessage('MachineScope'));
   ScopePage.SelectedValueIndex := Ord(Machine);
+
+  { The launcher only unpacks a temporary installer. Never paint an
+    installation progress page or a temporary file name for that step. }
+  WizardForm.ProgressGauge.Visible := False;
+  WizardForm.StatusLabel.Visible := False;
+  WizardForm.FilenameLabel.Visible := False;
+  PageFromID(wpInstalling).Caption := ScopePage.Caption;
+  PageFromID(wpInstalling).Description := ScopePage.Description;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  if CurPageID = wpInstalling then
+  begin
+    { Keep the selection on screen without changing Setup's logical step. }
+    ScopePage.CheckListBox.Enabled := False;
+    WizardForm.InnerNotebook.ActivePage := ScopePage.Surface;
+    WizardForm.NextButton.Enabled := False;
+    WizardForm.NextButton.Caption := CustomMessage('PreparingViewer');
+    WizardForm.NextButton.Visible := True;
+    WizardForm.Cursor := crHourGlass;
+  end
+  else if CurPageID = wpFinished then
+    WizardForm.Cursor := crDefault;
 end;
 
 function NextButtonClick(CurPageID: Integer): Boolean;
