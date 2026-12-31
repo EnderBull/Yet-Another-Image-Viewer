@@ -8,16 +8,19 @@
 #include <algorithm>
 #include <bit>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "codecs/codec_common.h"
 #include "color/icc_transform.h"
 #include "yaiv/core/heif_gainmap.h"
 #include "yaiv/core/image_probe.h"
+#include "yaiv/core/memory_budget.h"
 
 namespace yaiv::native::codecs {
 
@@ -51,6 +54,50 @@ struct HeifResources {
         if (ctx != nullptr) heif_context_free(ctx);
     }
 };
+
+// Gain-map and wide-gamut display pixels cannot recover the exact SDR base.
+// Keep the already upright RGBA plane (or the normalised 16-bit samples)
+// without keeping the file, decoder context or a second rendered frame.
+void RetainSdrBase(core::DecodedImage& image, HeifResources& res, color::ConvertRequest cr,
+                   std::vector<std::uint16_t>& wide, std::vector<std::uint8_t>& icc) {
+    constexpr std::size_t limit = 128 * core::kMiB;
+    if (!cr.view.Valid() || cr.view.stride > limit / cr.view.height) return;
+    const std::size_t bytes = (wide.empty() ? cr.view.stride * cr.view.height
+                                            : wide.capacity() * sizeof(std::uint16_t)) +
+                              (cr.icc.empty() ? 0 : icc.capacity());
+    const auto memory = core::QuerySystemMemory();
+    if (bytes > limit || !memory || memory->availablePhysical < 2 * core::kGiB + 4 * bytes) return;
+
+    struct Base {
+        std::unique_ptr<heif_image, decltype(&heif_image_release)> plane{nullptr, heif_image_release};
+        std::vector<std::uint16_t> samples;
+        std::vector<std::uint8_t> profile;
+    };
+    try {
+        auto base = std::make_shared<Base>();
+        if (wide.empty()) base->plane.reset(std::exchange(res.image, nullptr));
+        else base->samples = std::move(wide);
+        if (!cr.icc.empty()) base->profile = std::move(icc);
+        cr.icc = {};
+        cr.cancel = {};  // The original decoder's cancellation flag expires with its job.
+        cr.allowWideGamut = false;
+        // The plane's address survives ownership transfer. The vector's data
+        // belongs to base as well. Only read these buffers in the callback.
+        image.sdrBase = [base = std::move(base), cr](core::CancellationToken cancel) {
+            auto copy = cr;
+            copy.icc = base->profile;
+            if (!base->samples.empty()) copy.view.data = base->samples.data();
+            copy.cancel = cancel;
+            core::DecodedImage sdr;
+            if (cancel.IsCancelled() || color::ConvertToImage(sdr, copy) != DecodeStatus::Ok)
+                return core::FrameBuffer{};
+            return std::move(sdr.frame);
+        };
+        image.sdrBaseBytes = bytes;
+    } catch (const std::bad_alloc&) {
+        // Optional: failure to retain must not invalidate the displayed image.
+    }
+}
 
 // HDR gain map (iPhone HDR HEIC): the primary item is an SDR base image, the
 // auxiliary hdrgainmap item holds the gain map and the ISO 21496-1 metadata
@@ -269,6 +316,13 @@ DecodeResult HeifDecoder::Decode(std::string_view utf8Path, const core::DecodeRe
     }
     if (FinishFrame(image, 1, uw, uh, request) != DecodeStatus::Ok || !ApplyFormatPolicy(image, request)) {
         return Fail(DecodeStatus::OutOfMemory, "HEIF: out of memory");
+    }
+    if (request.quality == core::QualityTier::Full && request.allowHdrPromotion &&
+        image.frame.Format() == core::PixelFormat::Rgba16FloatPremultiplied &&
+        image.frame.Width() == uw && image.frame.Height() == uh) {
+        // A PQ/HLG primary uses the very same half-float tone map on SDR decode.
+        if (cr.hdr) image.directHdrSdr = true;
+        else RetainSdrBase(image, res, cr, wide, icc);
     }
     DecodeResult r;
     r.status = DecodeStatus::Ok;

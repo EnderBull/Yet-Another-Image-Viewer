@@ -351,6 +351,21 @@ TEST_CASE("folder transition: seed both directions and discard the previous scan
     }
 }
 
+TEST_CASE("prefetch engine: standalone full frame uses only spare current-slot capacity") {
+    Harness h(30, 400, 4);
+    const auto preview = MakeEntry(kPreviewEdge);
+    const auto full = MakeEntry(kPreviewEdge * 2);
+    h.engine->SetList(MakePaths(2), 0, preview);
+    REQUIRE(h.engine->WaitForIdle(5000ms));
+    CHECK(!h.engine->SeedFull(1, full));
+    CHECK(!h.engine->SeedFull(0, {}));
+    REQUIRE(h.engine->SeedFull(0, full));
+    CHECK(!h.engine->SeedFull(0, preview));
+    CHECK(h.engine->TryGet(0, QualityTier::Preview).entry == preview);
+    CHECK(h.engine->TryGet(0, QualityTier::Full).entry == full);
+    CHECK(h.engine->TryGet(1, QualityTier::Preview).state == LookupState::Ready);
+}
+
 TEST_CASE("prefetch engine: reuse the first preview and reserve capacity for a foreground request") {
     Harness h(30, 400, 4);
     const auto first = MakeEntry(kPreviewEdge);

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
 #include <vector>
 
 #include "test_harness.h"
@@ -136,6 +137,41 @@ TEST_CASE("RawToneMatch: rejects uncorrelated preview and falls back cleanly wit
     REQUIRE(out.Valid());
     const auto* rightPx = reinterpret_cast<const std::uint16_t*>(out.Row(kH / 2)) + (kW - 2) * 4;
     CHECK(HalfToFloat(rightPx[1]) > 0.7f);
+}
+
+TEST_CASE("RawToneMatch: compact rounding bits preserve both full display and independent SDR pixels") {
+    // Visit every 16-bit code, including an incomplete last group and rows
+    // that cross group boundaries. Exercise both single and multiple workers.
+    for (const unsigned width : {257u, 4097u}) {
+        constexpr unsigned height = 257;
+        const std::size_t pixels = width * height;
+        std::vector<std::uint16_t> raw(pixels * 3);
+        for (std::size_t i = 0; i < raw.size(); ++i)
+            raw[i] = static_cast<std::uint16_t>(i * 137);
+        RawToneCurve curve = FitRawToneCurve(raw.data(), width, height, nullptr);
+        curve.channelGain = {1.1f, 0.93f, 1.0f};
+        DecodedImage image;
+        image.sourceWidth = width;
+        image.sourceHeight = height;
+        image.frame = ApplyRawToneCurve(raw.data(), width, height, curve, true, {}, &image.rawCopy);
+        REQUIRE(image.frame.Valid());
+        REQUIRE(image.rawCopy.Size() == (pixels + 7) / 8 * 3);
+        const auto display = ApplyRawToneCurve(raw.data(), width, height, curve, true);
+        REQUIRE(display.Valid());
+        CHECK_EQ(std::memcmp(image.frame.Data(), display.Data(), display.SizeBytes()), 0);
+        const auto expected = ApplyRawToneCurve(raw.data(), width, height, curve, false);
+        const auto actual = RestoreRawBgra8(image);
+        REQUIRE(actual.Valid() && expected.Valid() && actual.SizeBytes() == expected.SizeBytes());
+        CHECK_EQ(std::memcmp(actual.Data(), expected.Data(), expected.SizeBytes()), 0);
+        image.flags |= kImageFlagEmbeddedPreview;
+        CHECK(!RestoreRawBgra8(image).Valid());
+        image.flags = 0;
+        std::int32_t cancelled = 1;
+        CHECK(!ApplyRawToneCurve(raw.data(), width, height, curve, true,
+                                 CancellationToken(&cancelled), &image.rawCopy).Valid());
+        CHECK(!image.rawCopy.Valid());
+        CHECK(!RestoreRawBgra8(image).Valid());
+    }
 }
 
 YAIV_TEST_MAIN()

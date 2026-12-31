@@ -93,6 +93,8 @@ internal sealed class NativeFrameCache : IDisposable
         }
     }
 
+    public void SeedFull(int index, NativeImage image) => NativeMethods.CacheSeedFull(Handle, index, image);
+
     /// <summary>
     /// Non-blocking lookup. Returns <see cref="NativeStatus.Ok"/> with an owned image,
     /// <see cref="NativeStatus.Pending"/> while decoding, or the cached decode error.

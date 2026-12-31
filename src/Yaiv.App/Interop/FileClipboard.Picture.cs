@@ -24,7 +24,7 @@ internal static partial class FileClipboard
             byte* src = pixels.Pixels;
             if (info.PixelFormat != NativePixelFormat.Bgra8Premultiplied || src == null ||
                 info.Stride < row || width <= 0 || height <= 0) throw new InvalidDataException();
-            bool solid = true;
+            int solid = 1;
             _bitmap = Allocate(checked(40 + size), ptr =>
             {
                 // BITMAPINFOHEADER, 32-bit bottom-up BGRA. Copy only active pixels.
@@ -34,17 +34,30 @@ internal static partial class FileClipboard
                 Marshal.WriteInt16(ptr, 12, 1);
                 Marshal.WriteInt16(ptr, 14, 32);
                 Marshal.WriteInt32(ptr, 20, size);
-                for (int y = 0; y < height; y++)
+                // Fault in and fill disjoint bands in parallel on large images. Leave
+                // cores for the viewer and keep small copies on the calling worker.
+                int bands = Math.Clamp(size / (4 << 20), 1,
+                    Math.Min(height, Math.Min(4, (Environment.ProcessorCount + 1) / 2)));
+                void CopyBand(int band)
                 {
-                    var input = new ReadOnlySpan<byte>(src + (long)y * info.Stride, row);
-                    input.CopyTo(new Span<byte>((byte*)ptr + 40 + (height - 1 - y) * row, row));
-                    // Alpha may be present even when every pixel is opaque.
-                    if (solid && MemoryMarshal.Cast<byte, uint>(input).ContainsAnyExceptInRange(0xff000000u, uint.MaxValue))
-                        solid = false;
+                    int start = height * band / bands;
+                    int end = height * (band + 1) / bands;
+                    bool allOpaque = true;
+                    for (int y = start; y < end; y++)
+                    {
+                        var input = new ReadOnlySpan<byte>(src + (long)y * info.Stride, row);
+                        input.CopyTo(new Span<byte>((byte*)ptr + 40 + (height - 1 - y) * row, row));
+                        // Test real alpha while this row is hot. Ignore source padding.
+                        if (allOpaque && MemoryMarshal.Cast<byte, uint>(input).ContainsAnyExceptInRange(0xff000000u, uint.MaxValue))
+                            allOpaque = false;
+                    }
+                    if (!allOpaque) Interlocked.Exchange(ref solid, 0);
                 }
+                if (bands == 1) CopyBand(0);
+                else Parallel.For(0, bands, CopyBand);
             });
             GC.KeepAlive(pixels);
-            opaque = solid;
+            opaque = solid != 0;
             if (path == null) return;
             _file = AllocateFileList([path]);
             _effect = Allocate(4, p => Marshal.WriteInt32(p, 1)); // copy, never move
@@ -54,12 +67,11 @@ internal static partial class FileClipboard
         public unsafe bool TryUseSource(string path, long size, string kind, bool includeFile)
         {
             if (size is < 8 or > MaxEncoded || !includeFile) return false;
-            var ext = Path.GetExtension(path.AsSpan());
-            bool png = ext.Equals(".png", StringComparison.OrdinalIgnoreCase);
+            var ext = Path.GetExtension(path).ToLowerInvariant();
+            bool png = ext == ".png";
             bool gif = kind == "GIF";
-            if (gif ? !ext.Equals(".gif", StringComparison.OrdinalIgnoreCase)
-                    : !png && (kind != "JFIF" || !(ext.Equals(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                                                  ext.Equals(".jpeg", StringComparison.OrdinalIgnoreCase)))) return false;
+            bool jpeg = kind == "JFIF" && ext is ".jpg" or ".jpeg" or ".jpe" or ".jfif" or ".jif" or ".jfi";
+            if (gif ? ext != ".gif" : !png && !jpeg) return false;
             if (png) kind = "PNG";
             bool valid = false;
             try
@@ -69,8 +81,13 @@ internal static partial class FileClipboard
                 _encoded = Allocate((int)size, p =>
                 {
                     var bytes = new Span<byte>((void*)p, (int)size);
+                    if (png)
+                    {
+                        valid = ReadStaticPng(file, bytes);
+                        return;
+                    }
                     file.ReadExactly(bytes);
-                    valid = png ? StaticPng(bytes) : gif
+                    valid = gif
                         ? bytes.StartsWith("GIF89a"u8) || bytes.StartsWith("GIF87a"u8)
                         : bytes[0] == 255 && bytes[1] == 216 && bytes[2] == 255;
                 });
@@ -88,19 +105,32 @@ internal static partial class FileClipboard
             return true;
         }
 
-        private static bool StaticPng(ReadOnlySpan<byte> bytes)
+        private static bool ReadStaticPng(Stream file, Span<byte> bytes)
         {
+            // Profiles, orientation and animation are often signalled in the
+            // first few chunks. Avoid reading a large IDAT that we will discard.
+            int loaded = Math.Min(bytes.Length, 4096);
+            file.ReadExactly(bytes[..loaded]);
             if (!bytes.StartsWith(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) return false;
-            bytes = bytes[8..];
-            while (bytes.Length >= 12)
+            int offset = 8;
+            while (offset <= bytes.Length - 12)
             {
-                uint length = BinaryPrimitives.ReadUInt32BigEndian(bytes);
-                if (length > bytes.Length - 12) return false;
-                var type = bytes.Slice(4, 4);
+                if (offset + 8 > loaded)
+                {
+                    file.ReadExactly(bytes[loaded..]);
+                    loaded = bytes.Length;
+                }
+                uint length = BinaryPrimitives.ReadUInt32BigEndian(bytes[offset..]);
+                if (length > bytes.Length - offset - 12) return false;
+                var type = bytes.Slice(offset + 4, 4);
                 if (type.SequenceEqual("acTL"u8) || type.SequenceEqual("cICP"u8) ||
                     type.SequenceEqual("eXIf"u8) || type.SequenceEqual("iCCP"u8)) return false;
-                if (type.SequenceEqual("IDAT"u8)) return true;
-                bytes = bytes[(12 + (int)length)..];
+                if (type.SequenceEqual("IDAT"u8))
+                {
+                    file.ReadExactly(bytes[loaded..]);
+                    return true;
+                }
+                offset += 12 + (int)length;
             }
             return false;
         }
@@ -109,6 +139,13 @@ internal static partial class FileClipboard
         {
             _format = RegisterClipboardFormat("JFIF");
             _encoded = NativeMethods.ClipboardJpeg(pixels);
+            return _encoded != 0;
+        }
+
+        public bool EncodePng(NativeImage pixels)
+        {
+            _format = RegisterClipboardFormat("PNG");
+            _encoded = NativeMethods.ClipboardPng(pixels);
             return _encoded != 0;
         }
 

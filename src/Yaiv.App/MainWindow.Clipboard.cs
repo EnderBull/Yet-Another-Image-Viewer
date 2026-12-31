@@ -64,7 +64,7 @@ public sealed partial class MainWindow
                 return;
             }
 
-            using var picture = CapturePicture(path, file);
+            using var captured = CapturePicture(path, file);
             var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
             if (animated) ShowHint("正在准备 GIF…");
             // Snapshot before yielding. A later navigation must not change the frame.
@@ -75,6 +75,13 @@ public sealed partial class MainWindow
                 if (cancel.IsCancelled) return;
                 var signal = _copyFrameSignal = animated && Viewer.SourceWidth * (double)Viewer.SourceHeight >= 4_000_000
                     ? new CopyFrameSignal() : null;
+                // If the requested full frame is already decoding, share that
+                // job instead of launching another multi-second RAW decode.
+                // Freeze the original turns and file, even across navigation.
+                using var pending = !animated && !captured.Selected && captured.Snapshot == null
+                    ? await PendingCopyPixelsAsync(file, sequence, cancel, expected) : null;
+                if (cancel.IsCancelled) return;
+                var picture = pending == null ? captured : captured with { Snapshot = pending };
                 var task = Task.Run(() => picture.PublishAsync(file, includeFile, animated, cancel, window, expected, signal));
                 if (!animated && !task.IsCompleted && await Task.WhenAny(task, Task.Delay(160)) != task &&
                     !cancel.IsCancelled && !_closing) ShowHint("正在复制图片…");
@@ -127,9 +134,48 @@ public sealed partial class MainWindow
         bool selected = _animation is not null || _shownMultiSize || _ddsCurrent is not null;
         NativeImage? snapshot = _animation is not null ? _animation.RenderFrame(forCopy: file != null)
             : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain();
-        if (!selected && file is { } current && !ImageIsAstronomical && !_shownAnimated)
+        if (!selected && file is { } current && !_shownAnimated)
             snapshot = RetainCopyPixels(current);
         return new(path, CurrentTurns, ImageIsAstronomical && _fitsLinear, selected, snapshot);
+    }
+
+    private async Task<NativeImage?> PendingCopyPixelsAsync(ViewedFile file, int sequence,
+        DecodeCancellation cancel, uint expected)
+    {
+        if (_cache is not { } cache || !_cacheListBound || _currentIndex < 0 || ImageIsAstronomical) return null;
+        bool raw;
+        using (var preview = Viewer.RetainBaseImage())
+        {
+            raw = preview is { IsEmbeddedPreview: true, IsDocumentPreview: false };
+            if (raw && Math.Max(preview!.Info.SourceWidth, preview.Info.SourceHeight) > Imaging.ImageLoader.MaxTextureEdge)
+                return null;
+        }
+        if (!raw && (_awaitFullIndex != _currentIndex || _awaitFullSequence != sequence)) return null;
+        long start = Stopwatch.GetTimestamp();
+        bool hinted = false, requested = false;
+        int limit = raw ? 20000 : 1500;
+        while (!cancel.IsCancelled && _sequence == sequence && _cache == cache && !_closing)
+        {
+            if (expected != GetClipboardSequenceNumber()) return null;
+            int status = cache.TryGet(_currentIndex, QualityTier.Full, out var ready);
+            ready?.Dispose();
+            if (status != NativeStatus.Pending) break;
+            if (!raw && _awaitFullIndex != _currentIndex) break;
+            // An explicit RAW copy needs full pixels even when automatic
+            // refinement is disabled. Let a standalone decode seed the slot
+            // first. Request() joins any in-flight cache job for this frame.
+            if (raw && !requested && !_loader.FullPending)
+            {
+                cache.Request(_currentIndex, QualityTier.Full);
+                requested = true;
+            }
+            double elapsed = Stopwatch.GetElapsedTime(start).TotalMilliseconds;
+            if (elapsed >= limit) break;
+            if (!hinted && elapsed >= 160) { ShowHint("正在复制图片…"); hinted = true; }
+            await Task.Delay(24);
+        }
+        return !cancel.IsCancelled && !_closing && IsShownFile(file.Path, sequence)
+            ? RetainCopyPixels(file) : null;
     }
 
     private NativeImage? RetainCopyPixels(ViewedFile file)
@@ -137,15 +183,26 @@ public sealed partial class MainWindow
         // Even a full-sized JPEG preview may use fast IDCT. Only the full
         // tier is guaranteed equivalent to the independent decoder for JPEG.
         NativeImage? image = null;
-        _cache?.TryGet(_currentIndex, QualityTier.Full, out image);
+        // Outside grid mode the astronomical cache contains Auto-STF only.
+        // Never reuse a previous stretch while the linear version is loading.
+        if (ImageIsAstronomical && _fitsLinear && !AstroGridUsesCache) return null;
+        if (_shownIndex == _currentIndex) _cache?.TryGet(_currentIndex, QualityTier.Full, out image);
         bool fullTier = image != null;
-        image ??= Viewer.RetainBaseImage();
+        if (!fullTier && ImageIsAstronomical)
+        {
+            if (_shownIndex == _currentIndex) _cache?.TryGet(_currentIndex, QualityTier.Preview, out image);
+        }
+        else image ??= Viewer.RetainBaseImage();
         if (image == null) return null;
         var info = image.Info;
-        if ((fullTier || image.FormatName is "PNG" or "BMP") &&
-            info.PixelFormat == NativePixelFormat.Bgra8Premultiplied &&
+        const NativeImageFlags allowed = NativeImageFlags.HasAlpha | NativeImageFlags.HighBitDepth |
+            NativeImageFlags.Vector | NativeImageFlags.Fits | NativeImageFlags.Xisf | NativeImageFlags.Hdr;
+        bool scene = image.FormatName is "OpenEXR" or "Radiance HDR";
+        if ((fullTier || scene || image.IsVector || image.IsAstronomical || image.FormatName is "PNG" or "BMP") &&
+            image.IsAstronomical == ImageIsAstronomical &&
+            (info.PixelFormat == NativePixelFormat.Bgra8Premultiplied || fullTier || scene) &&
             info.Width == info.SourceWidth && info.Height == info.SourceHeight &&
-            (info.Flags & ~NativeImageFlags.HasAlpha) == 0 &&
+            (info.Flags & ~allowed) == 0 &&
             NativeMethods.ImageGetSourceVersion(image, out var version) != 0 && version == file.Version)
             return image;
         image.Dispose();
@@ -159,15 +216,22 @@ public sealed partial class MainWindow
         private NativeImage? Pixels(DecodeCancellation? cancel)
         {
             NativeImage? decoded = null;
-            if (!Selected && Snapshot == null)
+            var source = Snapshot;
+            if (!Selected && source?.Info.PixelFormat == NativePixelFormat.Rgba16FloatPremultiplied)
+            {
+                var exact = NativeMethods.ClipboardPixels(source);
+                if (exact != 0) NativeImage.Adopt(exact, out decoded);
+                source = decoded;
+            }
+            if (!Selected && source == null && cancel?.IsCancelled != true)
             {
                 var flags = NativeDecodeFlags.NoHdrPromotion;
                 if (Linear) flags |= NativeDecodeFlags.FitsLinear;
                 NativeImage.Decode(Path, NativePixelFormat.Bgra8Premultiplied, 0, 0, cancel,
                                    out decoded, decodeFlags: flags);
+                source = decoded;
             }
             using var owned = decoded;
-            var source = Snapshot ?? decoded;
             if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels ||
                 cancel?.IsCancelled == true) return null;
             if (cancel == null || Turns == 0) return RotatedBitmap(source, Turns);
@@ -192,15 +256,20 @@ public sealed partial class MainWindow
             DecodeCancellation cancel, nint window, uint expected, CopyFrameSignal? signal)
         {
             using var snapshot = Snapshot;
+            if (cancel.IsCancelled || expected != GetClipboardSequenceNumber()) return CopyResult.Superseded;
             using var data = await PrepareAsync(file, includeFile, animated, cancel).ConfigureAwait(false);
             if (data != null && signal != null && !cancel.IsCancelled) await signal.WaitAsync().ConfigureAwait(false);
+            long start = Stopwatch.GetTimestamp();
             for (int attempt = 0; ; ++attempt)
             {
                 if (cancel.IsCancelled || expected != GetClipboardSequenceNumber()) return CopyResult.Superseded;
                 if (data == null) return CopyResult.NoPixels;
                 if (data.TryPublish(window, expected, cancel)) return data.IsGif ? CopyResult.Gif : CopyResult.Image;
-                if (attempt >= 4) throw new IOException();
-                await Task.Delay(12).ConfigureAwait(false);
+                // Clipboard listeners may still be reading the previous large
+                // bitmap. Retry only the handoff, never hold the clipboard open.
+                if (Stopwatch.GetElapsedTime(start).TotalMilliseconds >= 1200) throw new IOException();
+                await Task.Delay(Math.Min(40, 8 + attempt * 4)).ConfigureAwait(false);
+                if (!file.Matches(Path)) throw new IOException();
             }
         }
 
@@ -224,7 +293,7 @@ public sealed partial class MainWindow
                 {
                     bool reused = Turns == 0 && !Selected && pixels.Info.ExifOrientation <= 1 &&
                         data.TryUseSource(file.Path, file.Version.Length, opaque ? "JFIF" : "PNG", includeFile);
-                    if (!reused && (!opaque || !data.EncodeJpeg(pixels)))
+                    if (!reused && (!opaque || !data.EncodeJpeg(pixels)) && !data.EncodePng(pixels))
                     {
                         using var stream = await EncodeClipboardPngAsync(pixels);
                         data.SetPng(stream.AsStreamForRead());

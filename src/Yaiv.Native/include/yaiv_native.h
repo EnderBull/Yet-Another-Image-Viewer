@@ -296,9 +296,11 @@ YAIV_API yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* ima
 #ifdef _WIN32
 /* Lossless quarter turns of an already decoded bitmap. Own with yaiv_image_release. */
 YAIV_API yaiv_image* YAIV_CALL yaiv_clipboard_rotate(const yaiv_image* image, int32_t turns);
+YAIV_API yaiv_image* YAIV_CALL yaiv_clipboard_pixels(const yaiv_image* image);
 /* Ready-to-transfer GMEM_MOVEABLE handles. Caller owns each non-null
  * result until SetClipboardData succeeds, otherwise release with GlobalFree. */
 YAIV_API void* YAIV_CALL yaiv_clipboard_jpeg(const yaiv_image* bgra);
+YAIV_API void* YAIV_CALL yaiv_clipboard_png(const yaiv_image* bgra);
 /* Optional snapshot must have been captured from this same source version. */
 YAIV_API void* YAIV_CALL yaiv_clipboard_gif(const char* utf8_path, int32_t turns, int32_t* cancel_flag,
                                           const yaiv_image* snapshot);
@@ -461,6 +463,8 @@ YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_burst(yaiv_cache* cache, int32_t e
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_set_astro_grid(yaiv_cache* cache, int32_t enabled, int32_t linear);
 /* Asynchronous top-priority decode of one frame. */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_request(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier);
+/* Optionally share a matching standalone full frame with the current slot. */
+YAIV_API yaiv_status YAIV_CALL yaiv_cache_seed_full(yaiv_cache* cache, int32_t index, const yaiv_image* image);
 /* Non-blocking. YAIV_OK + *out_image (release with yaiv_image_release), YAIV_E_PENDING,
  * or the cached decode error (YAIV_E_CORRUPT, YAIV_E_UNSUPPORTED, ...). */
 YAIV_API yaiv_status YAIV_CALL yaiv_cache_try_get(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier,

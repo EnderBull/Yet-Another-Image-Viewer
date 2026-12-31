@@ -64,6 +64,12 @@ RawToneCurve FitRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, st
 // a 65,536-entry per-channel LUT. Returns an invalid FrameBuffer on OOM or
 // cancellation.
 FrameBuffer ApplyRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
-                              const RawToneCurve& curve, bool toScRgb, CancellationToken cancel = {});
+                              const RawToneCurve& curve, bool toScRgb, CancellationToken cancel = {},
+                              PageAlignedBuffer* rawCopy = nullptr);
+
+// Reconstruct the exact BGRA8 rendition of this full RAW, including values
+// whose FP16 display rounding crossed an sRGB quantisation threshold.
+// An empty result means that a separate decode is needed.
+FrameBuffer RestoreRawBgra8(const DecodedImage& image);
 
 }  // namespace yaiv::core

@@ -1731,7 +1731,16 @@ public sealed partial class MainWindow : Window
             {
                 return;  // (FITS: the stretch toggle supplies its own full-resolution rendition)
             }
-            ShowFullFrame(frame.Image!);
+            // A small embedded preview may request detail before the folder
+            // has been indexed. Keep the finished RAW in the same bounded
+            // cache that a normal post-indexing refinement would populate.
+            var image = frame.Image!;
+            if (_shownIsEmbeddedPreview && !image.IsEmbeddedPreview && _cacheListBound &&
+                _cache != null && _currentIndex >= 0 && _currentIndex == _shownIndex &&
+                _displayedFile is { } file && file.Path == frame.Path &&
+                NativeMethods.ImageGetSourceVersion(image, out var version) != 0 && version == file.Version)
+                _cache.SeedFull(_currentIndex, image);
+            ShowFullFrame(image);
         }
     }
 

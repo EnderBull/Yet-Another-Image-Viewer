@@ -123,6 +123,10 @@ public:
     // the user dwells on an image). Returns false for an invalid index.
     bool Request(std::int64_t index, QualityTier tier);
 
+    // Reuse an already decoded standalone full frame without displacing
+    // neighbours, replacing a cache job, or changing the current selection.
+    bool SeedFull(std::int64_t index, PrefetchCache::Entry frame);
+
     // Non-blocking lookup.
     FrameLookup TryGet(std::int64_t index, QualityTier tier) const;
     // Blocking lookup (requests the frame when needed). Pending on timeout.

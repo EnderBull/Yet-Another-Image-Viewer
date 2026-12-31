@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <limits>
 #include <new>
+#include <system_error>
+#include <thread>
+#include <utility>
 #include <vector>
 
 #include "yaiv/core/color_transfer.h"
@@ -391,8 +394,78 @@ RawToneCurve FitRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, st
     }
 }
 
+namespace {
+
+// For a nonnegative half in [0,1], the original sRGB byte is either the
+// floor of the reconstructed value or one greater. Check this for every
+// entry in the per-image LUT before relying on it, not just sampled pixels.
+const auto& RawSrgbFloor() noexcept {
+    static const auto table = [] {
+        std::array<std::uint8_t, 65536> values{};
+        for (std::uint16_t h = 0; h <= 0x3c00; ++h)
+            values[h] = static_cast<std::uint8_t>(Clamp01(LinearToSrgb(HalfToFloat(h))) * 255.0f);
+        return values;
+    }();
+    return table;
+}
+
+// FrameBuffer rows are tightly packed. Group eight pixels into three bytes,
+// so each worker writes whole, independent groups including across rows.
+template <class Work>
+void RawGroups(std::size_t pixels, const Work& work) {
+    const auto groups = (pixels + 7) / 8;
+    const auto count = pixels < 1'000'000 ? 1u :
+        std::clamp(ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency()), 1u, 4u);
+    std::array<std::jthread, 3> helpers;
+    std::size_t first = 0;
+    try {
+        for (unsigned i = 1; i < count; ++i) {
+            const auto end = groups * i / count;
+            helpers[i - 1] = std::jthread(work, first, end);
+            first = end;
+        }
+    } catch (const std::system_error&) {
+        // Finish all unstarted groups on this thread.
+    } catch (const std::bad_alloc&) {
+    }
+    work(first, groups);
+}
+
+}  // namespace
+
+FrameBuffer RestoreRawBgra8(const DecodedImage& image) {
+    const auto& frame = image.frame;
+    if (!frame.Valid() || frame.Format() != PixelFormat::Rgba16FloatPremultiplied ||
+        frame.Width() != image.sourceWidth || frame.Height() != image.sourceHeight ||
+        (image.flags & (kImageFlagDownscaled | kImageFlagEmbeddedPreview)) != 0) return {};
+    const auto pixels = frame.SizeBytes() / 8;
+    if (image.rawCopy.Size() != (pixels + 7) / 8 * 3) return {};
+    FrameBuffer output = FrameBuffer::Allocate(frame.Width(), frame.Height(), PixelFormat::Bgra8Premultiplied);
+    if (!output.Valid()) return {};
+    const auto* bits = reinterpret_cast<const std::uint8_t*>(image.rawCopy.Data());
+    const auto* floor = RawSrgbFloor().data();
+    RawGroups(pixels, [&](std::size_t first, std::size_t end) {
+        const auto* src = reinterpret_cast<const std::uint16_t*>(frame.Data()) + first * 32;
+        auto* dst = reinterpret_cast<std::uint8_t*>(output.Data()) + first * 32;
+        for (auto g = first; g < end; ++g) {
+            const auto* b = bits + g * 3;
+            unsigned mask = b[0] | (b[1] << 8) | (b[2] << 16);
+            const auto n = std::min<std::size_t>(8, pixels - g * 8);
+            for (std::size_t i = 0; i < n; ++i, mask >>= 3, src += 4, dst += 4) {
+                dst[0] = static_cast<std::uint8_t>(floor[src[2]] + ((mask >> 2) & 1));
+                dst[1] = static_cast<std::uint8_t>(floor[src[1]] + ((mask >> 1) & 1));
+                dst[2] = static_cast<std::uint8_t>(floor[src[0]] + (mask & 1));
+                dst[3] = 255;
+            }
+        }
+    });
+    return output;
+}
+
 FrameBuffer ApplyRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
-                              const RawToneCurve& curve, bool toScRgb, CancellationToken cancel) {
+                              const RawToneCurve& curve, bool toScRgb, CancellationToken cancel,
+                              PageAlignedBuffer* rawCopy) {
+    if (rawCopy) rawCopy->Reset();
     if (rgb16 == nullptr || width == 0 || height == 0) {
         return {};
     }
@@ -407,26 +480,65 @@ FrameBuffer ApplyRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, s
             std::vector<std::uint16_t> lutR(65536);
             std::vector<std::uint16_t> lutG(65536);
             std::vector<std::uint16_t> lutB(65536);
+            const auto pixels = frame.SizeBytes() / 8;
+            bool exact = rawCopy != nullptr;
+            const auto* floor = rawCopy ? RawSrgbFloor().data() : nullptr;
+            const auto encode = [&](float lin, unsigned channel) {
+                const auto u = curve.EvalPerceptual(LinearToSrgb(Clamp01(lin * curve.channelGain[channel])));
+                const auto h = FloatToHalf(Clamp01(SrgbToLinear(u)));
+                if (!exact) return h;
+                const int delta = static_cast<int>(u * 255.0f + 0.5f) - floor[h];
+                if (delta < 0 || delta > 1) {
+                    exact = false;
+                    return h;
+                }
+                // The sign bit is unused in this nonnegative LUT. Separate
+                // it before writing the unmodified FP16 display pixels.
+                return static_cast<std::uint16_t>(h | (delta << 15));
+            };
             for (std::uint32_t i = 0; i < 65536; ++i) {
                 const float lin = static_cast<float>(i) * kInv65535;
-                lutR[i] = FloatToHalf(curve.EvalLinear(0, lin));
-                lutG[i] = FloatToHalf(curve.EvalLinear(1, lin));
-                lutB[i] = FloatToHalf(curve.EvalLinear(2, lin));
+                lutR[i] = encode(lin, 0);
+                lutG[i] = encode(lin, 1);
+                lutB[i] = encode(lin, 2);
             }
             const std::uint16_t halfOne = FloatToHalf(1.0f);
-            for (std::uint32_t y = 0; y < height; ++y) {
-                if ((y & 63u) == 0 && cancel.IsCancelled()) {
-                    return {};
+            auto corrections = PageAlignedBuffer::Allocate(exact ? (pixels + 7) / 8 * 3 : 0);
+            auto* bits = reinterpret_cast<std::uint8_t*>(corrections.Data());
+            RawGroups(pixels, [&](std::size_t first, std::size_t end) {
+                const auto* src = rgb16 + first * 24;
+                auto* dst = reinterpret_cast<std::uint16_t*>(frame.Data()) + first * 32;
+                if (!bits) {
+                    // Previews and memory-pressure fallback need no mask packing.
+                    const auto limit = std::min(pixels, end * 8);
+                    for (auto p = first * 8; p < limit; ++p, src += 3, dst += 4) {
+                        if ((p & 32767u) == 0 && cancel.IsCancelled()) return;
+                        dst[0] = lutR[src[0]] & 0x7fff;
+                        dst[1] = lutG[src[1]] & 0x7fff;
+                        dst[2] = lutB[src[2]] & 0x7fff;
+                        dst[3] = halfOne;
+                    }
+                    return;
                 }
-                const std::uint16_t* src = rgb16 + static_cast<std::size_t>(y) * width * 3;
-                auto* dst = reinterpret_cast<std::uint16_t*>(frame.Row(y));
-                for (std::uint32_t x = 0; x < width; ++x, src += 3, dst += 4) {
-                    dst[0] = lutR[src[0]];
-                    dst[1] = lutG[src[1]];
-                    dst[2] = lutB[src[2]];
-                    dst[3] = halfOne;
+                for (auto g = first; g < end; ++g) {
+                    if ((g & 4095u) == 0 && cancel.IsCancelled()) return;
+                    unsigned mask = 0;
+                    const auto n = std::min<std::size_t>(8, pixels - g * 8);
+                    for (std::size_t i = 0; i < n; ++i, src += 3, dst += 4) {
+                        const unsigned r = lutR[src[0]], green = lutG[src[1]], b = lutB[src[2]];
+                        dst[0] = static_cast<std::uint16_t>(r & 0x7fff);
+                        dst[1] = static_cast<std::uint16_t>(green & 0x7fff);
+                        dst[2] = static_cast<std::uint16_t>(b & 0x7fff);
+                        dst[3] = halfOne;
+                        mask |= ((r >> 15) | ((green >> 15) << 1) | ((b >> 15) << 2)) << (3 * i);
+                    }
+                    bits[g * 3] = static_cast<std::uint8_t>(mask);
+                    bits[g * 3 + 1] = static_cast<std::uint8_t>(mask >> 8);
+                    bits[g * 3 + 2] = static_cast<std::uint8_t>(mask >> 16);
                 }
-            }
+            });
+            if (cancel.IsCancelled()) return {};
+            if (rawCopy) *rawCopy = std::move(corrections);
         } else {
             std::vector<std::uint8_t> lutR(65536);
             std::vector<std::uint8_t> lutG(65536);

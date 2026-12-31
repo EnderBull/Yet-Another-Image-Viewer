@@ -6,7 +6,9 @@
 #pragma once
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -157,6 +159,12 @@ struct DecodedImage {
     SourceFileVersion sourceVersion{};
     // Internal scheduling hint, never part of the public image flags.
     bool expensiveDngPreview = false;
+    // Optional full-frame copy data. Count these with the frame in the cache,
+    // but keep pixels_size and the display surface strictly pixel-only.
+    PageAlignedBuffer rawCopy;
+    std::function<FrameBuffer(CancellationToken)> sdrBase;
+    std::size_t sdrBaseBytes = 0;
+    bool directHdrSdr = false;
 };
 
 struct DecodeResult {

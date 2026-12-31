@@ -118,6 +118,11 @@ internal sealed class ImageLoader : IDisposable
         }, null);
     }
 
+    public bool FullPending
+    {
+        get { lock (_gate) return _fullCancellation != null; }
+    }
+
     public void CancelFull()
     {
         lock (_gate)

@@ -311,6 +311,20 @@ bool PrefetchEngine::Request(std::int64_t index, QualityTier tier) {
     return true;
 }
 
+bool PrefetchEngine::SeedFull(std::int64_t index, PrefetchCache::Entry frame) {
+    std::lock_guard lock(mutex_);
+    if (!frame || !frame->Ok() || stop_ || suspended_ || index != current_ || !IndexValidLocked(index))
+        return false;
+    const auto key = KeyLocked(index, QualityTier::Full);
+    if (cache_.Contains(key) || InflightLocked(key)) return false;
+    const auto budget = BudgetLocked();
+    const auto used = cache_.BytesUsed() + InflightBytesLocked();
+    if (used >= budget || frame->Bytes() > budget - used) return false;
+    if (!cache_.Insert(key, std::move(frame), budget, ContextLocked())) return false;
+    readyCv_.notify_all();
+    return true;
+}
+
 FrameLookup PrefetchEngine::TryGet(std::int64_t index, QualityTier tier) const {
     std::lock_guard lock(mutex_);
     FrameLookup result;

@@ -3,6 +3,7 @@
 #include "yaiv_native.h"
 #include "abi_types.h"
 #include "animation_stream.h"
+#include "clipboard_jpeg_strips.h"
 #include "platform_decoders.h"
 #include "wic/com_init.h"
 #include "yaiv/core/animation.h"
@@ -29,6 +30,10 @@
 #if defined(YAIV_HAVE_TURBOJPEG)
 #include <turbojpeg.h>
 #endif
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+#include <libdeflate.h>
+#include <zlib.h>
+#endif
 #if defined(YAIV_HAVE_GIFLIB)
 #include <gif_lib.h>
 #endif
@@ -50,10 +55,6 @@ void* Transfer(const void* data, size_t size) {
     return nullptr;
 }
 
-#if defined(YAIV_HAVE_GIFLIB)
-using Microsoft::WRL::ComPtr;
-using Bytes = std::vector<uint8_t>;
-
 // std::async may borrow a pool thread. Restore its priority before returning
 // it to the pool, also on cancellation, allocation failure or encoder errors.
 class ExportPriority {
@@ -65,6 +66,129 @@ public:
         if (changed_) SetThreadPriority(GetCurrentThread(), previous_);
     }
 };
+
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+// Match BitmapEncoder's PBGRA -> straight RGBA conversion, including its
+// truncated reciprocal. A floating-point divide changes some channels by 1.
+void FilterPngRow(const uint8_t* src, uint32_t width, uint8_t* out) {
+    static constexpr auto scale = [] {
+        std::array<unsigned, 256> factor{};
+        factor[0] = 1u << 16;
+        for (unsigned i = 1; i < 256; ++i) factor[i] = (255u << 16) / i;
+        return factor;
+    }();
+    *out++ = 1; // PNG Sub filter. Each row can be prepared independently.
+    unsigned r = 0, g = 0, b = 0, a = 0;
+    for (uint32_t x = 0; x < width; ++x, src += 4) {
+        const auto f = scale[src[3]];
+        const auto channel = [f](unsigned v) { return std::min(255u, (v * f) >> 16); };
+        const auto red = channel(src[2]), green = channel(src[1]), blue = channel(src[0]);
+        *out++ = static_cast<uint8_t>(red - r);
+        *out++ = static_cast<uint8_t>(green - g);
+        *out++ = static_cast<uint8_t>(blue - b);
+        *out++ = static_cast<uint8_t>(src[3] - a);
+        r = red; g = green; b = blue; a = src[3];
+    }
+}
+
+struct PngStrip {
+    std::unique_ptr<uint8_t[]> bytes;
+    uint32_t size = 0, rawSize = 0, checksum = 0;
+
+    bool Encode(const core::FrameBuffer& frame, uint32_t begin, uint32_t end) {
+        const uint32_t row = frame.Width() * 4 + 1;
+        rawSize = row * (end - begin);
+        auto raw = std::make_unique_for_overwrite<uint8_t[]>(rawSize);
+        for (uint32_t y = begin; y < end; ++y)
+            FilterPngRow(reinterpret_cast<const uint8_t*>(frame.Row(y)), frame.Width(), raw.get() + (y - begin) * row);
+        checksum = libdeflate_adler32(1, raw.get(), rawSize);
+
+        // One raw DEFLATE stream, assembled in row order. SYNC_FLUSH ends
+        // each intermediate piece on a byte boundary, without a final block.
+        z_stream z{};
+        if (deflateInit2(&z, Z_BEST_SPEED, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) return false;
+        struct End { z_stream* z; ~End() { deflateEnd(z); } } guard{&z};
+        z.avail_out = deflateBound(&z, rawSize) + 16;
+        bytes = std::make_unique_for_overwrite<uint8_t[]>(z.avail_out);
+        z.next_in = raw.get();
+        z.avail_in = rawSize;
+        z.next_out = bytes.get();
+        const bool last = end == frame.Height();
+        const int result = deflate(&z, last ? Z_FINISH : Z_SYNC_FLUSH);
+        size = z.total_out;
+        return result == (last ? Z_STREAM_END : Z_OK) && !z.avail_in && z.avail_out;
+    }
+};
+
+void* EncodePng(const core::FrameBuffer& frame) {
+    const auto width = frame.Width(), height = frame.Height();
+    if (!width || !height || !frame.Valid() || frame.Format() != core::PixelFormat::Bgra8Premultiplied ||
+        uint64_t(width) * height > (128ull << 20)) return nullptr;
+    const auto rows = std::max(1u, (1u << 20) / (4 * width + 1));
+    const auto count = (height + rows - 1) / rows;
+    const auto workers = std::min(count, std::clamp(std::thread::hardware_concurrency() / 2, 1u, 10u));
+    std::vector<PngStrip> strips(count);
+    auto encode = [&](unsigned first) {
+        ExportPriority priority;
+        for (unsigned i = first; i < count; i += workers)
+            if (!strips[i].Encode(frame, rows * i, std::min(height, rows * (i + 1)))) return false;
+        return true;
+    };
+    std::vector<std::future<bool>> tasks;
+    for (unsigned i = 1; i < workers; ++i) tasks.emplace_back(std::async(std::launch::async, encode, i));
+    if (!encode(0)) return nullptr;
+    for (auto& task : tasks) if (!task.get()) return nullptr;
+
+    // The six chunks, signature and zlib wrapper are the only overhead.
+    // Fill the final, movable handle directly, before opening the clipboard.
+    constexpr size_t overhead = 8 + 6 * 12 + 13 + 1 + 4 + 9 + 6;
+    size_t size = overhead;
+    uint32_t checksum = 1;
+    for (const auto& strip : strips) {
+        size += strip.size;
+        if (size > kMaxBytes) return nullptr;
+        checksum = adler32_combine(checksum, strip.checksum, strip.rawSize);
+    }
+    const auto memory = GlobalAlloc(GMEM_MOVEABLE, size);
+    auto* p = static_cast<uint8_t*>(GlobalLock(memory));
+    if (!p) { GlobalFree(memory); return nullptr; }
+    const auto put = [&](const void* data, size_t n) { std::memcpy(p, data, n); p += n; };
+    const auto word = [&](uint32_t n) {
+        *p++ = static_cast<uint8_t>(n >> 24);
+        *p++ = static_cast<uint8_t>(n >> 16);
+        *p++ = static_cast<uint8_t>(n >> 8);
+        *p++ = static_cast<uint8_t>(n);
+    };
+    const auto chunk = [&](const char* type, auto body) {
+        auto* length = p;
+        p += 4;
+        put(type, 4);
+        body();
+        auto* end = p;
+        p = length;
+        word(static_cast<uint32_t>(end - length - 8));
+        p = end;
+        word(libdeflate_crc32(0, length + 4, end - length - 4));
+    };
+    put("\x89PNG\r\n\x1a\n", 8);
+    chunk("IHDR", [&] { word(width); word(height); put("\x08\x06\0\0\0", 5); });
+    chunk("sRGB", [&] { *p++ = 0; });
+    chunk("gAMA", [&] { word(45455); });
+    chunk("pHYs", [&] { word(3779); word(3779); *p++ = 1; }); // 96 DPI
+    chunk("IDAT", [&] {
+        put("\x78\x01", 2);
+        for (const auto& strip : strips) put(strip.bytes.get(), strip.size);
+        word(checksum);
+    });
+    chunk("IEND", [] {});
+    GlobalUnlock(memory);
+    return memory;
+}
+#endif
+
+#if defined(YAIV_HAVE_GIFLIB)
+using Microsoft::WRL::ComPtr;
+using Bytes = std::vector<uint8_t>;
 
 struct Output {
     Bytes bytes;
@@ -731,6 +855,7 @@ void* YAIV_CALL yaiv_clipboard_jpeg(const yaiv_image* image) {
     if (!image || !image->image) return nullptr;
     const auto& frame = image->image->frame;
     if (!frame.Valid() || frame.Format() != core::PixelFormat::Bgra8Premultiplied) return nullptr;
+    if (auto* encoded = yaiv::native::TryClipboardJpegStrips(frame)) return encoded;
     const auto tj = tj3Init(TJINIT_COMPRESS);
     if (!tj) return nullptr;
     unsigned char* data = nullptr;
@@ -742,6 +867,17 @@ void* YAIV_CALL yaiv_clipboard_jpeg(const yaiv_image* image) {
     tj3Free(data);
     tj3Destroy(tj);
     return result;
+#else
+    return nullptr;
+#endif
+}
+
+void* YAIV_CALL yaiv_clipboard_png(const yaiv_image* image) {
+#if defined(YAIV_HAVE_PNG_LIBDEFLATE)
+    if (!image || !image->image) return nullptr;
+    try {
+        return EncodePng(image->image->frame);
+    } catch (...) { return nullptr; }
 #else
     return nullptr;
 #endif

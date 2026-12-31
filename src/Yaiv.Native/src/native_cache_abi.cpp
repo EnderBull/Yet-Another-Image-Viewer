@@ -271,6 +271,16 @@ yaiv_status YAIV_CALL yaiv_cache_request(yaiv_cache* cache, int32_t index, yaiv_
     }
 }
 
+yaiv_status YAIV_CALL yaiv_cache_seed_full(yaiv_cache* cache, int32_t index, const yaiv_image* image) {
+    if (!cache || index < 0 || !image || !image->image) return YAIV_E_INVALID_ARG;
+    return Guard([&] {
+        auto frame = std::make_shared<yaiv::core::CachedFrame>();
+        frame->status = yaiv::core::DecodeStatus::Ok;
+        frame->image = image->image;
+        return cache->engine->SeedFull(index, std::move(frame)) ? YAIV_OK : YAIV_E_FAILED;
+    });
+}
+
 yaiv_status YAIV_CALL yaiv_cache_try_get(yaiv_cache* cache, int32_t index, yaiv_quality_tier tier,
                                          yaiv_image** outImage) {
     if (outImage == nullptr) {

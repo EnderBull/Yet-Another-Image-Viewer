@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "raw/raw_decoder.h"
 
+#include <algorithm>
 #include <memory>
 #include <new>
 #include <span>
@@ -144,17 +145,26 @@ DecodeResult RenderRaw(std::string_view utf8Path, const core::DecodeRequest& req
     refPreview = {};
 
     const bool toScRgb = request.allowHdrPromotion || request.format == core::PixelFormat::Rgba16FloatPremultiplied;
-    core::FrameBuffer frame =
-        core::ApplyRawToneCurve(rgb16, bufferWidth, bufferHeight, curve, toScRgb, request.cancel);
+    core::DecodedImage image;
+    // The compact rounding bits are useful only for full, unscaled images
+    // that fit the clipboard's pixel limit. Avoid extra commit under pressure.
+    const auto pixels = static_cast<std::uint64_t>(width) * height;
+    MEMORYSTATUSEX mem{sizeof(mem)};
+    const bool keepCopy = toScRgb && request.quality == core::QualityTier::Full &&
+                          (!request.maxWidth || width <= request.maxWidth) &&
+                          (!request.maxHeight || height <= request.maxHeight) &&
+                          bufferWidth == width && bufferHeight == height &&
+                          pixels <= (128ull << 20) && GlobalMemoryStatusEx(&mem) &&
+                          (std::min)(mem.ullAvailPhys, mem.ullAvailPageFile) > (1ull << 30) + pixels * 9;
+    image.frame = core::ApplyRawToneCurve(rgb16, bufferWidth, bufferHeight, curve, toScRgb, request.cancel,
+                                          keepCopy ? &image.rawCopy : nullptr);
     if (request.cancel.IsCancelled()) {
         return Make(DecodeStatus::Cancelled, "cancelled");
     }
-    if (!frame.Valid()) {
+    if (!image.frame.Valid()) {
         return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
     }
 
-    core::DecodedImage image;
-    image.frame = std::move(frame);
     image.formatName = Upper(core::ExtractExtension(utf8Path));
     image.flags |= core::kImageFlagHighBitDepth;
     // dcraw_make_mem_image already applied the flip: the buffer is upright.

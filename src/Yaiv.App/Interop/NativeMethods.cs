@@ -763,6 +763,12 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_jpeg")]
     public static partial nint ClipboardJpeg(NativeImage bgra);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_png")]
+    public static partial nint ClipboardPng(NativeImage bgra);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_pixels")]
+    public static partial nint ClipboardPixels(NativeImage image);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_gif", StringMarshalling = StringMarshalling.Utf8)]
     public static partial nint ClipboardGif(string path, int turns, int* cancelFlag, nint snapshot);
 
@@ -914,6 +920,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_request")]
     public static partial int CacheRequest(nint cache, int index, QualityTier tier);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_seed_full")]
+    public static partial int CacheSeedFull(nint cache, int index, NativeImage image);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_cache_try_get")]
     public static partial int CacheTryGet(nint cache, int index, QualityTier tier, out nint image);

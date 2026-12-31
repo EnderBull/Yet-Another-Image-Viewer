@@ -47,7 +47,9 @@ struct CachedFrame {
 
     bool Ok() const noexcept { return status == DecodeStatus::Ok && image && image->frame.Valid(); }
     // Bytes of OS memory held by this entry (whole pages).
-    std::uint64_t Bytes() const noexcept { return Ok() ? image->frame.CommittedBytes() : 0; }
+    std::uint64_t Bytes() const noexcept {
+        return Ok() ? image->frame.CommittedBytes() + image->rawCopy.CommittedBytes() + image->sdrBaseBytes : 0;
+    }
 };
 
 // Where the user is and where they are heading — drives eviction order.

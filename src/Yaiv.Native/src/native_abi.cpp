@@ -26,6 +26,7 @@
 #include "yaiv/core/natural_sort.h"
 #include "yaiv/core/pixel_convert.h"
 #include "yaiv/core/pixel_pack.h"
+#include "yaiv/core/raw_tone_match.h"
 #include "yaiv/core/viewport.h"
 #include "yaiv/core/utf8.h"
 
@@ -694,6 +695,35 @@ yaiv_image* YAIV_CALL yaiv_image_retain(const yaiv_image* image) {
         return nullptr;
     }
     return new (std::nothrow) yaiv_image{image->image};
+}
+
+// Only use display pixels where we can reconstruct the exact NoHdrPromotion
+// rendition. A tone-mapped gain map or rounded RAW is not the SDR original.
+yaiv_image* YAIV_CALL yaiv_clipboard_pixels(const yaiv_image* image) {
+    if (!image || !image->image) return nullptr;
+    try {
+        const auto& src = *image->image;
+        if (src.frame.Format() != PixelFormat::Rgba16FloatPremultiplied) return nullptr;
+        auto copy = std::make_shared<yaiv::core::DecodedImage>();
+        if (src.directHdrSdr || src.formatName == "Radiance HDR" || src.formatName == "OpenEXR") {
+            yaiv::core::ToBgra8Options options;
+            options.hdrContent = (src.flags & yaiv::core::kImageFlagHdr) != 0;
+            options.contentPeakNits = src.contentPeakNits;
+            options.reuseColors = true; // Same exact SIMD mapping as animation export.
+            copy->frame = yaiv::core::ConvertToBgra8(src.frame, options);
+        } else if (src.sdrBase) copy->frame = src.sdrBase({});
+        else if (src.rawCopy.Valid()) copy->frame = yaiv::core::RestoreRawBgra8(src);
+        else return nullptr;
+        if (!copy->frame.Valid() || copy->frame.Format() != PixelFormat::Bgra8Premultiplied ||
+            copy->frame.Width() != src.frame.Width() || copy->frame.Height() != src.frame.Height()) return nullptr;
+        copy->sourceWidth = src.sourceWidth;
+        copy->sourceHeight = src.sourceHeight;
+        copy->sourceVersion = src.sourceVersion;
+        copy->exifOrientation = src.exifOrientation;
+        copy->formatName = src.formatName;
+        copy->flags = src.flags & ~static_cast<uint32_t>(yaiv::core::kImageFlagHdr);
+        return new yaiv_image{std::move(copy)};
+    } catch (...) { return nullptr; }
 }
 
 yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_image** outImage) {
