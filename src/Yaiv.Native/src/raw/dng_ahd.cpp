@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Built only into the optional Windows DNG SDK reader.
+// Shared by the Windows DNG SDK reader and the main camera RAW decoder.
+#if defined(YAIV_MAIN_RAW_AHD)
+#include "yaiv/core/image_decoder.h"
+#endif
 #define LIBRAW_LIBRARY_BUILD
 #include <libraw/libraw.h>
 
@@ -23,14 +26,24 @@ struct Scratch {
 
 int WorkerCount(int width, int height, int rows) {
     const auto pixels = std::uint64_t(width) * height;
-    if (pixels < 12000000 || rows < 3) return 1;
+#if defined(YAIV_MAIN_RAW_AHD)
+    // Older camera RAWs often have just 5–10 MP, but even those spend
+    // hundreds of milliseconds in AHD. Limit their scratch space to 3 tiles.
+    if (pixels < 4'000'000 || rows < 3) return 1;
+#else
+    if (pixels < 12'000'000 || rows < 3) return 1;
+#endif
     MEMORYSTATUSEX mem{sizeof(mem)};
     if (!GlobalMemoryStatusEx(&mem)) return 1;
     // Leave space for RGB16 output, display conversion and the desktop.
     const auto reserve = (2ull << 30) + pixels * 16;
     const auto available = std::min(mem.ullAvailPhys, mem.ullAvailPageFile);
     if (available <= reserve) return 1;
-    const auto capacity = std::min<std::uint64_t>(maxWorkers, (available - reserve) / sizeof(Scratch));
+    auto capacity = std::min<std::uint64_t>(maxWorkers, (available - reserve) / sizeof(Scratch));
+#if defined(YAIV_MAIN_RAW_AHD)
+    if (pixels < 12'000'000) capacity = std::min<std::uint64_t>(capacity, 3);
+    capacity = yaiv::core::ScopedDecodeThreadLimit::Cap(static_cast<unsigned>(capacity));
+#endif
     return std::max(1, std::min({int(capacity), int(std::thread::hardware_concurrency() / 2), (rows + 1) / 2}));
 }
 } // namespace
@@ -76,6 +89,8 @@ void LibRaw::ahd_interpolate() {
             try {
                 tasks[i - 1] = std::async(std::launch::async, run, i);
             } catch (const std::system_error&) {
+                run(i);
+            } catch (const std::bad_alloc&) {
                 run(i);
             }
         }

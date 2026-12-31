@@ -146,10 +146,12 @@ if ((Test-Path $vcpkgToolchain) -and (Test-Path (Join-Path $vcpkgInstalled 'x64-
 } elseif ($RequireReleaseCodecs) {
     throw 'Release codecs require the vcpkg toolchain and x64-windows-static packages. Follow the dependency setup in README.md.'
 }
+$rawSource = ''
 if ($WithDngReader) {
     if ($DngReaderDll) { throw 'Choose either -WithDngReader or -DngReaderDll.' }
     & "$PSScriptRoot/build-dng-windows.ps1" -Dependencies "$vcpkgInstalled/x64-windows-static"
     $DngReaderDll = "$RepoRoot/.cache/dng-reader/build/Yaiv.Dng.dll"
+    $rawSource = "$RepoRoot/.cache/dng-reader/src/LibRaw-0.22.3"
 }
 # Reset the CMake cache even when the previous build supplied a DLL.
 $reader = ''
@@ -165,6 +167,7 @@ if (!$reader -and (Test-Path -LiteralPath $stagedReader)) {
     Remove-Item -LiteralPath $stagedReader
 }
 $cmakeArgs += "-DYAIV_DNG_READER_DLL:FILEPATH=$reader"
+$cmakeArgs += "-DYAIV_LIBRAW_SOURCE:PATH=$rawSource"
 Invoke-Checked 'cmake' $cmakeArgs
 
 Write-Step 'Building Yaiv.Core / native DLLs / unit tests'

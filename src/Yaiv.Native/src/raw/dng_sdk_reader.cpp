@@ -17,10 +17,16 @@
 #endif
 #include <windows.h>
 #include <libraw/libraw.h>
+#if defined(YAIV_DNG_CONCURRENT)
+#include "raw_color.h"
+#endif
 #include <dng_host.h>
 #include <dng_area_task.h>
 #include <dng_abort_sniffer.h>
 #include <dng_exceptions.h>
+#if defined(YAIV_DNG_CONCURRENT) && qDNGThreadSafe
+#include <dng_opcode_list.h>
+#endif
 
 namespace {
 // Keep full renders separate from bounded background previews.
@@ -38,37 +44,101 @@ bool HasHeadroom(std::uint64_t estimate) {
            std::min(mem.ullAvailPhys, mem.ullAvailPageFile) > (2ull << 30) + 4 * estimate;
 }
 
-// SDK 1.7.1 gives each reader a 16x16 work item. Its synchronized queue
-// assigns compressed tiles and checks the abort sniffer between tiles.
-// Keep other area tasks (including camera opcodes) in their original order.
 struct TileHost final : dng_host {
     uint32 threads = 1;
+    bool fullLinear = false;
     explicit TileHost(dng_abort_sniffer* cancel) : dng_host(nullptr, cancel) {}
     uint32 PerformAreaTaskThreads() override { return threads; }
+
+    void ApplyOpcodeList(dng_opcode_list& list, dng_negative& negative, AutoPtr<dng_image>& image) override {
+        // The SDK uses the same task name for many different in-place opcodes.
+        // Only allow an entire Stage 2 list of pointwise polynomial mappings.
+        bool safe = fullLinear && list.NotEmpty();
+        for (uint32 i = 0; safe && i < list.Count(); ++i) {
+            const auto& op = list.Entry(i);
+            safe = op.Stage() == 2 && op.OpcodeID() == dngOpcode_MapPolynomial;
+        }
+        struct Restore {
+            bool& flag;
+            bool previous;
+            ~Restore() { flag = previous; }
+        } restore{polynomialList, polynomialList};
+        polynomialList = safe;
+        dng_host::ApplyOpcodeList(list, negative, image);
+    }
+
     void PerformAreaTask(dng_area_task& task, const dng_rect& area, dng_area_task_progress* progress) override {
-        const auto n = area.W() / 16;
-        if (threads < 2 || progress || n < 2 || n > threads || n > maxReaders || n > task.MaxThreads() ||
-            area != dng_rect(0, 0, 16, 16 * n) || !task.Name() || std::string_view(task.Name()) != "dng_read_tiles_task") {
+        if (threads < 2 || progress || !task.Name()) {
             dng_host::PerformAreaTask(task, area, progress);
             return;
         }
-        const auto tile = task.FindTileSize(area);
+        const std::string_view name(task.Name());
+        const uint32 limit = std::min({threads, task.MaxThreads(), maxReaders});
+        if (name == "dng_read_tiles_task") {
+            // SDK 1.7.1 gives each reader a 16x16 work item and a synchronized queue.
+            const auto n = area.W() / 16;
+            if (n >= 2 && n <= limit && area == dng_rect(0, 0, 16, 16 * n)) {
+                Run(task, area, task.FindTileSize(area), n, [](uint32 i) {
+                    return dng_rect(0, 16 * i, 16, 16 * (i + 1));
+                });
+                return;
+            }
+        } else if (fullLinear && area.t == 0 && area.l == 0 && std::uint64_t(area.W()) * area.H() >= 8000000 &&
+                   (name == "dng_linearization_image" || (polynomialList && name == "dng_inplace_opcode_task"))) {
+            // Linearization reads immutable tables and writes a separate image.
+            // MapPolynomial uses a per-thread SDK buffer. Keep whole SDK tile
+            // rows together and join before the next opcode reads the image.
+            const auto tile = task.FindTileSize(area);
+            const auto rows = (area.H() + tile.v - 1) / tile.v;
+            const auto n = std::min(limit, rows);
+            if (n >= 2) {
+                Run(task, area, tile, n, [&](uint32 i) {
+                    auto band = area;
+                    band.t = static_cast<int32>(std::uint64_t(rows) * i / n * tile.v);
+                    if (i + 1 < n) band.b = static_cast<int32>(std::uint64_t(rows) * (i + 1) / n * tile.v);
+                    return band;
+                });
+                return;
+            }
+        }
+        dng_host::PerformAreaTask(task, area, progress);
+    }
+
+private:
+    bool polynomialList = false;
+
+    template<class Partition>
+    void Run(dng_area_task& task, const dng_rect& area, const dng_point& tile, uint32 n, Partition partition) {
         task.Start(n, area, tile, &Allocator(), Sniffer());
         auto run = [&](uint32 i) {
-            task.ProcessOnThread(i, dng_rect(0, 16 * i, 16, 16 * (i + 1)), tile, Sniffer(), nullptr);
+            task.ProcessOnThread(i, partition(i), tile, Sniffer(), nullptr);
         };
         // Futures join even when a decoder throws or navigation cancels.
         std::array<std::future<void>, maxReaders - 1> workers;
-        for (uint32 i = 1; i < n; ++i) workers[i - 1] = std::async(std::launch::async, run, i);
+        for (uint32 i = 1; i < n; ++i) {
+            try {
+                workers[i - 1] = std::async(std::launch::async, run, i);
+            } catch (const std::system_error&) {
+                run(i);
+            } catch (const std::bad_alloc&) {
+                run(i);
+            }
+        }
         run(0);
-        for (uint32 i = 1; i < n; ++i) workers[i - 1].get();
+        for (auto& worker : workers) if (worker.valid()) worker.get();
         task.Finish(n);
     }
 };
 #endif
 
-struct Reader final : LibRaw {
-    Reader() : LibRaw(0) {}
+#if defined(YAIV_DNG_CONCURRENT)
+using ReaderBase = yaiv::native::raw::YaivRaw;
+#else
+using ReaderBase = LibRaw;
+#endif
+
+struct Reader final : ReaderBase {
+    Reader() : ReaderBase(0) {}
     void ReleaseSensor() {
         // dcraw_process is finished. Only imgdata.image and the transfer
         // curve are needed by make_mem_image. Use LibRaw's own allocator.
@@ -161,6 +231,8 @@ extern "C" __declspec(dllexport) int yaiv_dng_read(
         if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
         if (pixels >= 8000000 && HasHeadroom(estimate))
             host.threads = std::clamp(cpu / (half ? 4u : 2u), 1u, half ? 3u : maxReaders);
+        host.fullLinear = host.threads >= 2 && !half && !raw->imgdata.idata.filters &&
+                          raw->imgdata.idata.colors == 3 && !raw->is_floating_point();
 #endif
         // Linear JXL DNG can require per-plane polynomials (OpcodeList2)
         // before white balance. For CFA, keep LibRaw's active-area handling.
@@ -175,7 +247,11 @@ extern "C" __declspec(dllexport) int yaiv_dng_read(
         if (status) return status;
         if (cancel.requested()) return LIBRAW_CANCELLED_BY_CALLBACK;
         raw->ReleaseSensor();
+#if defined(YAIV_DNG_CONCURRENT)
+        auto* image = raw->MakeLinearImage(&status);
+#else
         auto* image = raw->dcraw_make_mem_image(&status);
+#endif
         if (!image || status || image->type != LIBRAW_IMAGE_BITMAP || image->colors != 3 ||
             image->bits != 16 || !image->width || !image->height ||
             image->data_size != 6ull * image->width * image->height) {

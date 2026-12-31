@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string>
 #include <utility>
@@ -26,6 +27,7 @@
 
 #if defined(YAIV_HAVE_LIBRAW)
 #include "libraw_preview.h"
+#include "raw_unpack.h"
 #include "dng_sdk_reader.h"
 #include <windows.h>
 #include <filesystem>
@@ -127,6 +129,25 @@ int LibRawProgress(void* data, enum LibRaw_progress, int, int) {
     const auto* cancel = static_cast<const core::CancellationToken*>(data);
     return cancel != nullptr && cancel->IsCancelled() ? 1 : 0;
 }
+
+// Nikon's bit reader consumes a byte at a time without progress callbacks.
+// Relay navigation cancellation into its own row check, on the decoding
+// thread, without posting a timer or racing LibRaw's recycle().
+class NikonInput final : public LibRaw_buffer_datastream {
+public:
+    NikonInput(const void* data, size_t bytes, core::CancellationToken cancel)
+        : LibRaw_buffer_datastream(data, bytes), cancel_(cancel) {}
+    void BeginUnpack(LibRaw& raw) noexcept { raw_ = &raw; }
+    int get_char() override {
+        if (++bytes_ == 0 && raw_ && cancel_.IsCancelled()) raw_->setCancelFlag();
+        return LibRaw_buffer_datastream::get_char();
+    }
+
+private:
+    core::CancellationToken cancel_;
+    LibRaw* raw_ = nullptr;
+    std::uint16_t bytes_ = 0; // Poll every 64 KiB.
+};
 
 struct ProcessedImage {
     libraw_processed_image_t* image = nullptr;
@@ -299,7 +320,10 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
     }
 
     try {
-        auto raw = std::make_unique<LibRaw>(0);
+        std::optional<NikonInput> nikon;
+        if (!halfSize && core::ExtractExtension(utf8Path) == "nef")
+            nikon.emplace(file.bytes.data(), file.bytes.size(), request.cancel);
+        auto raw = std::make_unique<CameraRaw>(file.bytes.data(), file.bytes.size());
         libraw_output_params_t& p = raw->imgdata.params;
         p.half_size = halfSize ? 1 : 0;
         p.use_camera_wb = 1;
@@ -313,7 +337,7 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         p.highlight = 0;      // clean clip without magenta highlight artefacts
         p.user_flip = request.applyExifOrientation ? -1 : 0;
         raw->set_progress_handler(LibRawProgress, const_cast<core::CancellationToken*>(&request.cancel));
-        int status = raw->open_buffer(file.bytes.data(), file.bytes.size());
+        int status = nikon ? raw->open_datastream(&*nikon) : raw->open_buffer(file.bytes.data(), file.bytes.size());
         const bool dng = raw->imgdata.idata.dng_version || core::ExtractExtension(utf8Path) == "dng";
         // JPEG XL has no native LibRaw unpacker. Preserve an uncompressed
         // camera preview as a tone reference before unpack() resets the state.
@@ -338,7 +362,10 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
             raw.reset();
             return DecodeDng(utf8Path, request, file, refPreview);
         }
-        if (status == LIBRAW_SUCCESS) status = raw->unpack();
+        if (status == LIBRAW_SUCCESS) {
+            if (nikon) nikon->BeginUnpack(*raw);
+            status = raw->unpack();
+        }
         if (request.cancel.IsCancelled() || status == LIBRAW_CANCELLED_BY_CALLBACK)
             return Make(DecodeStatus::Cancelled, "cancelled");
         if (status == LIBRAW_UNSUFFICIENT_MEMORY) return Make(DecodeStatus::OutOfMemory, "RAW: out of memory");
@@ -362,7 +389,7 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         }
         int error = 0;
         ProcessedImage out;
-        out.image = raw->dcraw_make_mem_image(&error);
+        out.image = raw->MakeLinearImage(&error);
         if (out.image == nullptr || error != LIBRAW_SUCCESS || out.image->type != LIBRAW_IMAGE_BITMAP ||
             out.image->colors != 3 || out.image->bits != 16 || out.image->width == 0 || out.image->height == 0) {
             return Make(DecodeStatus::Unsupported, "LibRaw: unexpected output image");

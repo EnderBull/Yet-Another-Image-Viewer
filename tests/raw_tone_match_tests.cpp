@@ -163,7 +163,14 @@ TEST_CASE("RawToneMatch: compact rounding bits preserve both full display and in
         const auto actual = RestoreRawBgra8(image);
         REQUIRE(actual.Valid() && expected.Valid() && actual.SizeBytes() == expected.SizeBytes());
         CHECK_EQ(std::memcmp(actual.Data(), expected.Data(), expected.SizeBytes()), 0);
+        std::vector<std::uint8_t> dib(expected.SizeBytes());
+        CHECK(!RestoreRawBgra8Into(image, {dib.data(), dib.size() - 1}, true));
+        REQUIRE(RestoreRawBgra8Into(image, dib, true));
+        for (unsigned y = 0; y < height; ++y) {
+            CHECK_EQ(std::memcmp(dib.data() + (height - y - 1) * width * 4, expected.Row(y), width * 4), 0);
+        }
         image.flags |= kImageFlagEmbeddedPreview;
+        CHECK(!RestoreRawBgra8Into(image, dib, true));
         CHECK(!RestoreRawBgra8(image).Valid());
         image.flags = 0;
         std::int32_t cancelled = 1;

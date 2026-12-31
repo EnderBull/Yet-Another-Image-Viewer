@@ -297,6 +297,8 @@ YAIV_API yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* ima
 /* Lossless quarter turns of an already decoded bitmap. Own with yaiv_image_release. */
 YAIV_API yaiv_image* YAIV_CALL yaiv_clipboard_rotate(const yaiv_image* image, int32_t turns);
 YAIV_API yaiv_image* YAIV_CALL yaiv_clipboard_pixels(const yaiv_image* image);
+// Full RAW only. On success the caller owns both movable global handles.
+YAIV_API void* YAIV_CALL yaiv_clipboard_raw(const yaiv_image* image, void** dib);
 /* Ready-to-transfer GMEM_MOVEABLE handles. Caller owns each non-null
  * result until SetClipboardData succeeds, otherwise release with GlobalFree. */
 YAIV_API void* YAIV_CALL yaiv_clipboard_jpeg(const yaiv_image* bgra);

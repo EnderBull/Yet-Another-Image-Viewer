@@ -276,12 +276,20 @@ public sealed partial class MainWindow
         private async Task<FileClipboard.Picture?> PrepareAsync(ViewedFile file, bool includeFile,
             bool animated, DecodeCancellation cancel)
         {
-            using var pixels = Pixels(cancel);
-            if (pixels is null || cancel.IsCancelled) return null;
             var data = new FileClipboard.Picture();
             try
             {
                 string? original = includeFile ? Path : null;
+                if (!animated && !Selected && Turns == 0 && !cancel.IsCancelled &&
+                    Snapshot is { } source && source.Info.PixelFormat == NativePixelFormat.Rgba16FloatPremultiplied &&
+                    (ulong)source.Info.Width * source.Info.Height <= MaxCopyPixels &&
+                    data.TryPrepareRaw(source, original))
+                {
+                    if (cancel.IsCancelled || !file.Matches(Path)) throw new IOException();
+                    return data;
+                }
+                using var pixels = Pixels(cancel);
+                if (pixels is null || cancel.IsCancelled) { data.Dispose(); return null; }
                 data.PrepareBitmap(pixels, original, out bool opaque);
                 if (cancel.IsCancelled) throw new OperationCanceledException();
                 if (animated)

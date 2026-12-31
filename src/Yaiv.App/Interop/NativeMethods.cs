@@ -763,6 +763,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_jpeg")]
     public static partial nint ClipboardJpeg(NativeImage bgra);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_raw")]
+    public static partial nint ClipboardRaw(NativeImage image, out nint dib);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_png")]
     public static partial nint ClipboardPng(NativeImage bgra);
 

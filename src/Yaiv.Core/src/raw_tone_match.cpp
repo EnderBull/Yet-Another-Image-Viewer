@@ -414,9 +414,11 @@ const auto& RawSrgbFloor() noexcept {
 template <class Work>
 void RawGroups(std::size_t pixels, const Work& work) {
     const auto groups = (pixels + 7) / 8;
+    const auto cores = std::thread::hardware_concurrency();
+    const auto limit = pixels >= 16'000'000 && cores >= 12 ? std::min(8u, cores / 2) : 4u;
     const auto count = pixels < 1'000'000 ? 1u :
-        std::clamp(ScopedDecodeThreadLimit::Cap(std::thread::hardware_concurrency()), 1u, 4u);
-    std::array<std::jthread, 3> helpers;
+        std::clamp(ScopedDecodeThreadLimit::Cap(cores), 1u, limit);
+    std::array<std::jthread, 7> helpers;
     std::size_t first = 0;
     try {
         for (unsigned i = 1; i < count; ++i) {
@@ -435,31 +437,46 @@ void RawGroups(std::size_t pixels, const Work& work) {
 
 FrameBuffer RestoreRawBgra8(const DecodedImage& image) {
     const auto& frame = image.frame;
+    if (!image.rawCopy.Valid()) return {};
+    auto output = FrameBuffer::Allocate(frame.Width(), frame.Height(), PixelFormat::Bgra8Premultiplied);
+    if (!output.Valid() || !RestoreRawBgra8Into(image,
+        {reinterpret_cast<std::uint8_t*>(output.Data()), output.SizeBytes()}, false)) return {};
+    return output;
+}
+
+bool RestoreRawBgra8Into(const DecodedImage& image, std::span<std::uint8_t> output, bool bottomUp) {
+    const auto& frame = image.frame;
     if (!frame.Valid() || frame.Format() != PixelFormat::Rgba16FloatPremultiplied ||
         frame.Width() != image.sourceWidth || frame.Height() != image.sourceHeight ||
         (image.flags & (kImageFlagDownscaled | kImageFlagEmbeddedPreview)) != 0) return {};
     const auto pixels = frame.SizeBytes() / 8;
-    if (image.rawCopy.Size() != (pixels + 7) / 8 * 3) return {};
-    FrameBuffer output = FrameBuffer::Allocate(frame.Width(), frame.Height(), PixelFormat::Bgra8Premultiplied);
-    if (!output.Valid()) return {};
+    if (image.rawCopy.Size() != (pixels + 7) / 8 * 3 || output.size() != pixels * 4) return false;
+    const std::size_t width = frame.Width();
     const auto* bits = reinterpret_cast<const std::uint8_t*>(image.rawCopy.Data());
     const auto* floor = RawSrgbFloor().data();
     RawGroups(pixels, [&](std::size_t first, std::size_t end) {
         const auto* src = reinterpret_cast<const std::uint16_t*>(frame.Data()) + first * 32;
-        auto* dst = reinterpret_cast<std::uint8_t*>(output.Data()) + first * 32;
-        for (auto g = first; g < end; ++g) {
-            const auto* b = bits + g * 3;
-            unsigned mask = b[0] | (b[1] << 8) | (b[2] << 16);
-            const auto n = std::min<std::size_t>(8, pixels - g * 8);
-            for (std::size_t i = 0; i < n; ++i, mask >>= 3, src += 4, dst += 4) {
-                dst[0] = static_cast<std::uint8_t>(floor[src[2]] + ((mask >> 2) & 1));
-                dst[1] = static_cast<std::uint8_t>(floor[src[1]] + ((mask >> 1) & 1));
-                dst[2] = static_cast<std::uint8_t>(floor[src[0]] + (mask & 1));
-                dst[3] = 255;
+        const auto limit = std::min(end * 8, pixels);
+        for (auto p = first * 8; p < limit;) {
+            const auto row = p / width;
+            const auto stop = std::min(limit, (row + 1) * width);
+            const auto offset = bottomUp ? pixels - (row + 1) * width + (p % width) : p;
+            auto* dst = output.data() + offset * 4;
+            // A correction group may straddle two rows, even inside a band.
+            while (p < stop) {
+                const auto* b = bits + p / 8 * 3;
+                unsigned mask = (b[0] | (b[1] << 8) | (b[2] << 16)) >> (3 * (p % 8));
+                const auto next = std::min(stop, (p | 7) + 1);
+                for (; p < next; ++p, mask >>= 3, src += 4, dst += 4) {
+                    dst[0] = static_cast<std::uint8_t>(floor[src[2]] + ((mask >> 2) & 1));
+                    dst[1] = static_cast<std::uint8_t>(floor[src[1]] + ((mask >> 1) & 1));
+                    dst[2] = static_cast<std::uint8_t>(floor[src[0]] + (mask & 1));
+                    dst[3] = 255;
+                }
             }
         }
     });
-    return output;
+    return true;
 }
 
 FrameBuffer ApplyRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,

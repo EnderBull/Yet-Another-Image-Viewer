@@ -28,6 +28,7 @@
 
 #include <array>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 #include "yaiv/core/frame_buffer.h"
@@ -71,5 +72,7 @@ FrameBuffer ApplyRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, s
 // whose FP16 display rounding crossed an sRGB quantisation threshold.
 // An empty result means that a separate decode is needed.
 FrameBuffer RestoreRawBgra8(const DecodedImage& image);
+// A tightly packed Windows DIB can be filled in place without a second frame.
+bool RestoreRawBgra8Into(const DecodedImage& image, std::span<std::uint8_t> output, bool bottomUp);
 
 }  // namespace yaiv::core

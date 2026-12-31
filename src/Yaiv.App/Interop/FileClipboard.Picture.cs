@@ -16,6 +16,15 @@ internal static partial class FileClipboard
         private uint _format;
         public bool IsGif { get; private set; }
 
+        public bool TryPrepareRaw(NativeImage image, string? path)
+        {
+            _encoded = NativeMethods.ClipboardRaw(image, out _bitmap);
+            if (_encoded == 0) return false;
+            _format = RegisterClipboardFormat("JFIF");
+            PrepareFile(path);
+            return true;
+        }
+
         public unsafe void PrepareBitmap(NativeImage pixels, string? path, out bool opaque)
         {
             var info = pixels.Info;
@@ -58,6 +67,11 @@ internal static partial class FileClipboard
             });
             GC.KeepAlive(pixels);
             opaque = solid != 0;
+            PrepareFile(path);
+        }
+
+        private void PrepareFile(string? path)
+        {
             if (path == null) return;
             _file = AllocateFileList([path]);
             _effect = Allocate(4, p => Marshal.WriteInt32(p, 1)); // copy, never move

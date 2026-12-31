@@ -10,6 +10,7 @@
 #include "yaiv/core/extension_filter.h"
 #include "yaiv/core/memory_budget.h"
 #include "yaiv/core/pixel_convert.h"
+#include "yaiv/core/raw_tone_match.h"
 
 #include <algorithm>
 #include <array>
@@ -848,6 +849,39 @@ yaiv_image* YAIV_CALL yaiv_clipboard_rotate(const yaiv_image* image, int32_t tur
         copy->formatName = src.formatName;
         return new yaiv_image{std::move(copy)};
     } catch (...) { return nullptr; }
+}
+
+void* YAIV_CALL yaiv_clipboard_raw(const yaiv_image* image, void** dib) {
+    if (!dib) return nullptr;
+    *dib = nullptr;
+#if defined(YAIV_HAVE_TURBOJPEG)
+    if (!image || !image->image) return nullptr;
+    const auto& src = *image->image;
+    if (!src.rawCopy.Valid() || src.sdrBase || src.directHdrSdr) return nullptr;
+    const auto w = src.frame.Width(), h = src.frame.Height();
+    const size_t size = size_t(w) * h * 4;
+    if (w > 65500 || h > 65500 || size < 4'000'000 || size > INT_MAX - sizeof(BITMAPINFOHEADER))
+        return nullptr;
+    auto handle = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPINFOHEADER) + size);
+    if (!handle) return nullptr;
+    void* jpeg = nullptr;
+    if (auto* header = static_cast<BITMAPINFOHEADER*>(GlobalLock(handle))) {
+        *header = {sizeof(BITMAPINFOHEADER), LONG(w), LONG(h), 1, 32, BI_RGB, DWORD(size)};
+        auto* pixels = reinterpret_cast<unsigned char*>(header + 1);
+        try {
+            // Exact SDR pixels go straight into CF_DIB. Encode from that same
+            // buffer before either handle becomes visible to the clipboard.
+            if (core::RestoreRawBgra8Into(src, {pixels, size}, true))
+                jpeg = native::jpeg_strips::Encode(pixels, w, h, w * 4, true);
+        } catch (...) { /* Let the regular copy path retry. */ }
+        GlobalUnlock(handle);
+    }
+    if (jpeg) *dib = handle;
+    else GlobalFree(handle);
+    return jpeg;
+#else
+    return nullptr;
+#endif
 }
 
 void* YAIV_CALL yaiv_clipboard_jpeg(const yaiv_image* image) {

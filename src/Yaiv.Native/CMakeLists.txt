@@ -162,6 +162,21 @@ endif()
 if(TARGET libraw::raw_r)
     target_link_libraries(Yaiv.Native PRIVATE libraw::raw_r)
     target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_LIBRAW=1 LIBRAW_NODLL)
+    # The Windows reader build already verifies the matching LibRaw source.
+    # Supply the complete AHD translation unit before the static archive so
+    # the linker does not pull its serial counterpart. Other builds and
+    # Shell providers keep the regular vcpkg implementation.
+    set(YAIV_LIBRAW_SOURCE "" CACHE PATH "Verified LibRaw 0.22.3 sources")
+    if(MSVC AND YAIV_LIBRAW_SOURCE AND libraw_VERSION VERSION_EQUAL "0.22.3")
+        include("${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/dng/ahd.cmake")
+        yaiv_ahd_kernels("${YAIV_LIBRAW_SOURCE}")
+        set(ahdUnits "${CMAKE_CURRENT_BINARY_DIR}/ahd_demosaic.cpp" src/raw/dng_ahd.cpp)
+        target_sources(Yaiv.Native PRIVATE ${ahdUnits})
+        set_source_files_properties(${ahdUnits} PROPERTIES
+            INCLUDE_DIRECTORIES "${YAIV_LIBRAW_SOURCE}"
+            COMPILE_DEFINITIONS "YAIV_MAIN_RAW_AHD=1")
+        message(STATUS "Camera RAW: using bounded AHD tile workers")
+    endif()
     list(APPEND _yaiv_codecs_enabled "LIBRAW")
     set(YAIV_DNG_READER_DLL "" CACHE FILEPATH "Optional x64 LibRaw/Adobe DNG SDK reader")
     if(YAIV_DNG_READER_DLL)
