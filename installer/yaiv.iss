@@ -186,6 +186,13 @@ Root: HKA; Subkey: "Software\Classes\{#FormatProgId(FormatIndex)}\shell\open\com
 #endsub
 #for {FormatIndex = 0; FormatIndex < DimOf(Formats); FormatIndex++} RegisterFormat
 
+; TypeOverlay is applied by Explorer, not burned into the cached thumbnail.
+; Keep the resource IDs in sync with Yaiv.Native.rc. Never modify Adobe's ProgIDs.
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.PSD"; ValueType: string; ValueName: "TypeOverlay"; ValueData: """{app}\Yaiv.Native.dll"",-201"; Tasks: assoc; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.PSB"; ValueType: string; ValueName: "TypeOverlay"; ValueData: """{app}\Yaiv.Native.dll"",-202"; Tasks: assoc; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.AI"; ValueType: string; ValueName: "TypeOverlay"; ValueData: """{app}\Yaiv.Native.dll"",-203"; Tasks: assoc; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Yaiv.Image.EPS"; ValueType: string; ValueName: "TypeOverlay"; ValueData: """{app}\Yaiv.Native.dll"",-204"; Tasks: assoc; Flags: uninsdeletevalue
+
 ; Comic archives only. General-purpose archives keep their existing handlers.
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe\SupportedTypes"; ValueType: string; ValueName: ".cbz"; ValueData: ""; Tasks: assoc
 Root: HKA; Subkey: "Software\YetAnotherImageViewer\Capabilities\FileAssociations"; ValueType: string; ValueName: ".cbz"; ValueData: "Yaiv.Comic.CBZ"; Tasks: assoc

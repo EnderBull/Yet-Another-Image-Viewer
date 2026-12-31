@@ -12,6 +12,7 @@
       ]
     },
     "libraw",
+    "giflib",
     { "name": "directxtex", "default-features": false },
     "zlib",
     "libjxl",

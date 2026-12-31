@@ -13,20 +13,25 @@ internal static partial class FileClipboard
     private static readonly uint PreferredEffect = RegisterClipboardFormat("Preferred DropEffect");
     internal static bool HasFiles => IsClipboardFormatAvailable(DropFiles);
 
-    public static uint Publish(nint owner, string[] paths, bool cut, uint expected)
+    private static nint AllocateFileList(string[] paths)
     {
         if (paths.Length == 0 || PreferredEffect == 0) throw new IOException();
         byte[] names = Encoding.Unicode.GetBytes(string.Join('\0', paths) + "\0\0");
         // DROPFILES contains a 20-byte header followed by double-NUL terminated names.
+        return Allocate(checked(20 + names.Length), p =>
+        {
+            Marshal.WriteInt32(p, 20);
+            Marshal.WriteInt32(p, 16, 1);
+            Marshal.Copy(names, 0, p + 20, names.Length);
+        });
+    }
+
+    public static uint Publish(nint owner, string[] paths, bool cut, uint expected)
+    {
         nint list = 0, effect = 0;
         try
         {
-            list = Allocate(checked(20 + names.Length), p =>
-            {
-                Marshal.WriteInt32(p, 20);
-                Marshal.WriteInt32(p, 16, 1);
-                Marshal.Copy(names, 0, p + 20, names.Length);
-            });
+            list = AllocateFileList(paths);
             effect = Allocate(4, p => Marshal.WriteInt32(p, cut ? 2 : 1));
             if (!OpenClipboard(owner)) throw new IOException();
             try

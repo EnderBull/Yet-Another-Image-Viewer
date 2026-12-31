@@ -80,6 +80,11 @@ public:
         static_cast<const Pq420Rgb*>(source)->Row<true>(y, output, pq, &matrix);
     }
 
+    static void ExportRow(const void* source, std::uint32_t y, std::uint16_t* output,
+                          const float* pq, const core::Matrix3& matrix) noexcept {
+        static_cast<const Pq420Rgb*>(source)->Row<true, true>(y, output, pq, &matrix);
+    }
+
 private:
     static constexpr float kRed = .2627f;
     static constexpr float kBlue = .0593f;
@@ -122,7 +127,7 @@ private:
         return _mm_packus_epi32(_mm256_castsi256_si128(code), _mm256_extracti128_si256(code, 1));
     }
 
-    template <bool Linear = false>
+    template <bool Linear = false, bool Reuse = false>
     void Row(std::uint32_t y, std::uint16_t* out, const float* pq = nullptr,
              const core::Matrix3* matrix = nullptr) const noexcept {
         const auto chromaRows = (image_.height + 1) / 2;
@@ -169,6 +174,25 @@ private:
         std::uint32_t x = 2;
         for (; x / 2 + 6 < chromaCols; x += 8) {
             const auto k = x / 2 - 1;
+            if constexpr (Reuse) {
+                // Compare every tap used by both chroma rows, including the
+                // bilinear neighbors. Never reuse a block on a luma match alone.
+                if (x > 2) {
+                    const auto diff = [](const uint16_t* p, int step) {
+                        return _mm_xor_si128(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)),
+                                            _mm_loadu_si128(reinterpret_cast<const __m128i*>(p - step)));
+                    };
+                    auto delta = _mm_or_si128(diff(u + k, 4), diff(v + k, 4));
+                    delta = _mm_or_si128(delta, _mm_or_si128(diff(uNext + k, 4), diff(vNext + k, 4)));
+                    delta = _mm_or_si128(delta, diff(luma + x, 8));
+                    if (_mm_testz_si128(delta, delta)) {
+                        auto* p = reinterpret_cast<__m256i*>(out + x * 4);
+                        _mm256_storeu_si256(p, _mm256_loadu_si256(p - 2));
+                        _mm256_storeu_si256(p + 1, _mm256_loadu_si256(p - 1));
+                        continue;
+                    }
+                }
+            }
             const auto l = Load(luma + x, yBias_, yRange_);
             const auto cb = Chroma(u + k, uNext + k);
             const auto cr = Chroma(v + k, vNext + k);

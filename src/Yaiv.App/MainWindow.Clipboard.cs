@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Runtime.InteropServices;
-using Windows.ApplicationModel.DataTransfer;
 using Windows.Graphics.Imaging;
-using Windows.Storage;
 using Windows.Storage.Streams;
 using Yaiv.App.Interop;
 
@@ -10,105 +8,204 @@ namespace Yaiv.App;
 
 public sealed partial class MainWindow
 {
-    private bool _copyingImage;
+    private readonly SemaphoreSlim _copyWorker = new(1);
+    private DecodeCancellation? _pendingCopy;
+    private bool _copyingImage => _pendingCopy != null;
+    private bool _closeAfterCopy;
 
     [DllImport("user32.dll")]
     private static extern uint GetClipboardSequenceNumber();
 
+    private enum CopyResult { NoPixels, Superseded, Image, Gif }
+
     private async Task CopyCurrentImageAsync(string path, int sequence, bool includeFile = true)
     {
-        if (AnyDialogOpen || !IsShownFile(path, sequence)) return;
-        if (_copyingImage)
-        {
-            ShowHint("正在复制图片，请稍候");
-            return;
-        }
-
-        _copyingImage = true;
+        if (AnyDialogOpen || !IsShownFile(path, sequence) || _displayedFile is not { } file) return;
+        ++_publishGeneration;
+        _publishingFiles = false;
+        _pendingCopy?.Cancel();
+        using var cancel = new DecodeCancellation();
+        _pendingCopy = cancel;
+        uint expected = GetClipboardSequenceNumber();
+        includeFile &= _book is null; // Never expose an extracted archive page.
+        bool animated = _shownAnimated || _animation != null;
         try
         {
-            // Capture the displayed sub-image now. Decode static images independently
-            // of the current preview, zoom, window resolution or docked panels.
-            uint clipboard = GetClipboardSequenceNumber();
-            includeFile &= _book is null; // Never expose an extracted archive page.
-            int face = _ddsIndex;
-            bool linear = ImageIsAstronomical && _fitsLinear;
             if (Viewer.SourceWidth * (double)Viewer.SourceHeight > MaxCopyPixels)
             {
                 if (includeFile) await CopyDisplayedFileAsync(path, sequence);
                 else ShowHint("图片过大，请先缩小后再复制");
                 return;
             }
-            ShowHint("正在复制图片…");
-            using var picture = CapturePicture(path);
-            using var stream = await picture.EncodeAsync();
-            StorageFile? original = null;
-            if (includeFile && stream != null)
+
+            using var picture = CapturePicture(path, file);
+            var window = WinRT.Interop.WindowNative.GetWindowHandle(this);
+            if (animated) ShowHint("正在准备 GIF…");
+            // Snapshot before yielding. A later navigation must not change the frame.
+            await _copyWorker.WaitAsync();
+            CopyResult result;
+            try
             {
-                try { original = await StorageFile.GetFileFromPathAsync(path); }
-                catch (Exception) { /* A shell-inaccessible path can still supply pixels. */ }
+                if (cancel.IsCancelled) return;
+                var task = Task.Run(() => picture.PublishAsync(file, includeFile, animated, cancel, window, expected));
+                if (!animated && !task.IsCompleted && await Task.WhenAny(task, Task.Delay(160)) != task &&
+                    !cancel.IsCancelled && !_closing) ShowHint("正在复制图片…");
+                result = await task;
             }
-            if (!IsShownFile(path, sequence) || face != _ddsIndex || linear != (ImageIsAstronomical && _fitsLinear)) return;
-            // A newer copy operation in another application must win, even on file-only fallback.
-            if (GetClipboardSequenceNumber() != clipboard)
+            finally { _copyWorker.Release(); }
+            if (_closing || cancel.IsCancelled) return;
+            if (result == CopyResult.Superseded)
             {
                 ShowHint("剪贴板已更新，已取消本次复制");
                 return;
             }
-            if (stream is null)
+            if (result == CopyResult.NoPixels)
             {
-                if (includeFile) await CopyDisplayedFileAsync(path, sequence);
+                if (includeFile && IsShownFile(path, sequence)) await CopyDisplayedFileAsync(path, sequence);
                 else ShowHint("无法复制这张图片，请尝试另存为");
                 return;
             }
-            var package = new DataPackage();
-            var reference = RandomAccessStreamReference.CreateFromStream(stream);
-            package.SetBitmap(reference);
-            package.SetData("PNG", stream.CloneStream());
-            if (original != null)
-            {
-                package.RequestedOperation = DataPackageOperation.Copy;
-                package.SetStorageItems([original], readOnly: true);
-            }
-            Clipboard.SetContent(package);
-            Clipboard.Flush();
-            ShowHint(original != null ? "已复制图片和原文件" : includeFile ? "已复制图片，无法附带原文件" : "已复制图片");
+            ShowHint(result == CopyResult.Gif ? includeFile ? "已复制 GIF 和原文件" : "已复制 GIF"
+                : includeFile ? "已复制图片和原文件" : "已复制图片");
         }
         catch (Exception)
         {
-            if (!_closing && sequence == _sequence) ShowHint("复制图片失败，请稍后重试");
+            if (!_closing && !cancel.IsCancelled) ShowHint(animated
+                ? "GIF 复制失败，请尝试复制原文件" : "复制图片失败，请稍后重试");
         }
-        finally { _copyingImage = false; }
+        finally
+        {
+            if (_pendingCopy == cancel)
+            {
+                _pendingCopy = null;
+                if (_closeAfterCopy && !_closing)
+                {
+                    _closeAfterCopy = false;
+                    Close();
+                }
+            }
+        }
     }
 
     // Bound working memory for the raw pixels, encoded image and system clipboard.
     private const ulong MaxCopyPixels = 128UL * 1024 * 1024;
 
-    private PictureSource CapturePicture(string path) => new(path, CurrentTurns, ImageIsAstronomical && _fitsLinear,
-        _animation is not null || _shownMultiSize || _ddsCurrent is not null,
-        _animation is not null ? _animation.RenderFrame() : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain());
+    private PictureSource CapturePicture(string path, ViewedFile? file = null)
+    {
+        bool selected = _animation is not null || _shownMultiSize || _ddsCurrent is not null;
+        NativeImage? snapshot = _animation is not null ? _animation.RenderFrame(forCopy: file != null)
+            : _shownMultiSize ? Viewer.RetainBaseImage() : _ddsCurrent?.Retain();
+        if (!selected && file is { } current && !ImageIsAstronomical && !_shownAnimated)
+            snapshot = RetainCopyPixels(current);
+        return new(path, CurrentTurns, ImageIsAstronomical && _fitsLinear, selected, snapshot);
+    }
 
-    // Freeze the selected frame, but defer full-resolution decoding until a client requests pixels.
+    private NativeImage? RetainCopyPixels(ViewedFile file)
+    {
+        // Even a full-sized JPEG preview may use fast IDCT. Only the full
+        // tier is guaranteed equivalent to the independent decoder for JPEG.
+        NativeImage? image = null;
+        _cache?.TryGet(_currentIndex, QualityTier.Full, out image);
+        bool fullTier = image != null;
+        image ??= Viewer.RetainBaseImage();
+        if (image == null) return null;
+        var info = image.Info;
+        if ((fullTier || image.FormatName is "PNG" or "BMP") &&
+            info.PixelFormat == NativePixelFormat.Bgra8Premultiplied &&
+            info.Width == info.SourceWidth && info.Height == info.SourceHeight &&
+            (info.Flags & ~NativeImageFlags.HasAlpha) == 0 &&
+            NativeMethods.ImageGetSourceVersion(image, out var version) != 0 && version == file.Version)
+            return image;
+        image.Dispose();
+        return null;
+    }
+
     private sealed record PictureSource(string Path, int Turns, bool Linear, bool Selected, NativeImage? Snapshot) : IDisposable
     {
         public void Dispose() => Snapshot?.Dispose();
 
-        public Task<InMemoryRandomAccessStream?> EncodeAsync() => Task.Run(async () =>
+        private NativeImage? Pixels(DecodeCancellation? cancel)
         {
             NativeImage? decoded = null;
-            if (!Selected)
+            if (!Selected && Snapshot == null)
             {
                 var flags = NativeDecodeFlags.NoHdrPromotion;
                 if (Linear) flags |= NativeDecodeFlags.FitsLinear;
-                NativeImage.Decode(Path, NativePixelFormat.Bgra8Premultiplied, 0, 0, null,
+                NativeImage.Decode(Path, NativePixelFormat.Bgra8Premultiplied, 0, 0, cancel,
                                    out decoded, decodeFlags: flags);
             }
             using var owned = decoded;
-            var source = Selected ? Snapshot : decoded;
-            if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels) return null;
-            using var pixels = RotatedBitmap(source, Turns);
+            var source = Snapshot ?? decoded;
+            if (source is null || (ulong)source.Info.Width * source.Info.Height > MaxCopyPixels ||
+                cancel?.IsCancelled == true) return null;
+            if (cancel == null || Turns == 0) return RotatedBitmap(source, Turns);
+            // Quarter turns only reorder pixels. No editor, interpolation or color roundtrip.
+            var raw = NativeMethods.ClipboardRotate(source, Turns);
+            if (raw == 0 || NativeImage.Adopt(raw, out var rotated) != NativeStatus.Ok) return null;
+            using (rotated) return rotated?.ConvertToBgra8();
+        }
+
+        // Drag/drop remains lazy, with its existing PNG contract.
+        public Task<InMemoryRandomAccessStream?> EncodeAsync() => Task.Run(async () =>
+        {
+            using var pixels = Pixels(null);
             return pixels is null ? null : await EncodeClipboardPngAsync(pixels);
         });
+
+        // Releasing a large frame snapshot and replacing the previous Windows
+        // clipboard can each take an entire display interval. Keep both off the
+        // render thread. The caller also disposes the safe handle if cancelled
+        // while queued, before this worker is started.
+        public async Task<CopyResult> PublishAsync(ViewedFile file, bool includeFile, bool animated,
+            DecodeCancellation cancel, nint window, uint expected)
+        {
+            using var snapshot = Snapshot;
+            using var data = await PrepareAsync(file, includeFile, animated, cancel).ConfigureAwait(false);
+            for (int attempt = 0; ; ++attempt)
+            {
+                if (cancel.IsCancelled || expected != GetClipboardSequenceNumber()) return CopyResult.Superseded;
+                if (data == null) return CopyResult.NoPixels;
+                if (data.TryPublish(window, expected, cancel)) return data.IsGif ? CopyResult.Gif : CopyResult.Image;
+                if (attempt >= 4) throw new IOException();
+                await Task.Delay(12).ConfigureAwait(false);
+            }
+        }
+
+        private async Task<FileClipboard.Picture?> PrepareAsync(ViewedFile file, bool includeFile,
+            bool animated, DecodeCancellation cancel)
+        {
+            using var pixels = Pixels(cancel);
+            if (pixels is null || cancel.IsCancelled) return null;
+            var data = new FileClipboard.Picture();
+            try
+            {
+                string? original = includeFile ? Path : null;
+                data.PrepareBitmap(pixels, original, out bool opaque);
+                if (cancel.IsCancelled) throw new OperationCanceledException();
+                if (animated)
+                {
+                    if (Turns != 0 || !data.TryUseSource(file.Path, file.Version.Length, "GIF", includeFile))
+                        data.EncodeGif(Path, Turns, cancel, Snapshot);
+                }
+                else
+                {
+                    bool reused = Turns == 0 && !Selected && pixels.Info.ExifOrientation <= 1 &&
+                        data.TryUseSource(file.Path, file.Version.Length, opaque ? "JFIF" : "PNG", includeFile);
+                    if (!reused && (!opaque || !data.EncodeJpeg(pixels)))
+                    {
+                        using var stream = await EncodeClipboardPngAsync(pixels);
+                        data.SetPng(stream.AsStreamForRead());
+                    }
+                }
+                if (cancel.IsCancelled || !file.Matches(Path)) throw new IOException();
+                return data;
+            }
+            catch
+            {
+                data.Dispose();
+                throw;
+            }
+        }
     }
 
     private static unsafe byte[] CopyRows(NativeImage pixels)

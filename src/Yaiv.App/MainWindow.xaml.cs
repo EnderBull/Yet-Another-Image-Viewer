@@ -323,6 +323,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            _pendingCopy?.Cancel();
             ReleasePicture();
             _galleryIdle?.Stop();
             ResetGalleryDisplay();

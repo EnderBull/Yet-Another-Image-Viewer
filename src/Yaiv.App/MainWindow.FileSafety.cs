@@ -67,6 +67,15 @@ public sealed partial class MainWindow
         }
         bool dirty = _editing && _editor?.HasPendingChanges() == true;
         bool copying = _transfers?.HasRunning == true;
+        if (_copyingImage && !dirty && !copying && !_closeAfterCopy)
+        {
+            // Finish handing off the pixels before the window handle goes away.
+            args.Cancel = true;
+            _closeAfterCopy = true;
+            ShowHint("复制完成后自动关闭，再次关闭可取消复制");
+            return;
+        }
+        if (_closeAfterCopy) _pendingCopy?.Cancel();
         if (!dirty && !copying)
         {
             return;

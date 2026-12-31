@@ -1,12 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <span>
 
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::native {
+
+// A short-lived, read-only view for one clipboard request. No player,
+// worker, mutable decoder or source file has to stay alive during export.
+struct ExportPlanes {
+    virtual ~ExportPlanes() = default;
+    std::atomic_size_t ready{0};
+};
+struct AnimationExport {
+    std::vector<std::shared_ptr<const core::DecodedImage>> canvases;
+    std::shared_ptr<const ExportPlanes> planes;
+};
 
 // Read-only mapping avoids copying the compressed contents of a long animation.
 class AnimationFile {
@@ -45,12 +57,17 @@ public:
     virtual std::vector<std::size_t> ReplaySlots(core::CancellationToken) const { return {}; }
     // Earliest frame needed for the requested canvas. AVIF handles references internally.
     virtual std::size_t RestartAt(std::size_t index) const noexcept { return index; }
+    // Only split an export at a decoder-confirmed independent sample.
+    virtual bool IsKeyframe(std::size_t) const noexcept { return false; }
+    virtual void CapturePlanes(AnimationExport&) const {}
 
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t totalPlays = 0;
     bool hdr = false;
     bool hasAlpha = true;
+    bool offline = false;
+    const AnimationExport* snapshot = nullptr;
     std::string_view formatName;
     std::vector<std::uint32_t> delays;
 };

@@ -246,6 +246,31 @@ TEST_CASE("convert: robust content peak ignores isolated hot pixels") {
     CHECK_NEAR(MeasureContentPeakNits(clear), 0.0, 1e-9);  // fully transparent
 }
 
+TEST_CASE("convert: repeated colors and collisions in offline HDR export match normal conversion") {
+    FrameBuffer fb = FrameBuffer::Allocate(259, 64, PixelFormat::Rgba16FloatPremultiplied);
+    REQUIRE(fb.Valid());
+    for (std::uint32_t y = 0; y < fb.Height(); ++y) {
+        for (std::uint32_t x = 0; x < fb.Width(); ++x) {
+            const float v = float(x / 3 + y * 83) / 512;
+            const float a = y < 48 ? 1.0f : float(y % 5) * 0.25f;
+            PutHalf4(fb, x, y, v * a, a * (v - 2), a * float(x % 37) / 6, a);
+        }
+    }
+    ToBgra8Options options{true, 1000.0f};
+    auto expected = ConvertToBgra8(fb, options);
+    options.reuseColors = true;
+    auto actual = ConvertToBgra8(fb, options);
+    REQUIRE(expected.Valid() && actual.Valid());
+    for (std::uint32_t y = 0; y < fb.Height(); ++y) {
+        CHECK(std::memcmp(expected.Row(y), actual.Row(y), fb.Width() * 4) == 0);
+    }
+    auto* address = actual.Data();
+    actual = ConvertToBgra8(fb, options, std::move(actual));
+    REQUIRE(actual.Valid());
+    CHECK(actual.Data() == address);
+    CHECK(std::memcmp(expected.Data(), actual.Data(), actual.SizeBytes()) == 0);
+}
+
 TEST_CASE("convert: scRGB half -> BGRA8 SDR rendition (fallback path)") {
     FrameBuffer fb = FrameBuffer::Allocate(4, 1, PixelFormat::Rgba16FloatPremultiplied);
     REQUIRE(fb.Valid());

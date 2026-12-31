@@ -30,11 +30,13 @@ struct ToBgra8Options {
     bool hdrContent = false;        // tone map (content is HDR scRGB)
     float contentPeakNits = 0.0f;   // 0 = assume 1000 nits
     ToneMapOperator op = ToneMapOperator::ReinhardJodie;
+    bool reuseColors = false;       // offline sequences with many identical pixels
 };
 
 // RGBA16F scRGB premultiplied -> BGRA8 sRGB premultiplied (SDR rendition).
 // Used by the software fallback path and future thumbnails. Returns an empty
 // buffer on allocation failure or when `src` is not a half float frame.
 FrameBuffer ConvertToBgra8(const FrameBuffer& src, const ToBgra8Options& options);
+FrameBuffer ConvertToBgra8(const FrameBuffer& src, const ToBgra8Options& options, FrameBuffer destination);
 
 }  // namespace yaiv::core

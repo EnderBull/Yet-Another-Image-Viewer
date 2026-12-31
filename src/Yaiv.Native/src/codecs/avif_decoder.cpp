@@ -11,6 +11,7 @@
 #include <future>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <system_error>
 #include <thread>
@@ -114,7 +115,7 @@ struct AvifSequence {
 };
 
 DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& request, AvifPixels& pixels,
-                         core::FrameBuffer destination = {}, AvifSequence* ahead = nullptr) {
+                         core::FrameBuffer destination = {}, AvifSequence* ahead = nullptr, bool reuseBlocks = false) {
     const bool animation = request.hdrPeakSamples != 0;
     const auto tf = core::TransferFromCicp(static_cast<std::uint8_t>(img->transferCharacteristics));
     bool inPlace = false;
@@ -194,7 +195,8 @@ DecodeResult DecodeFrame(const avifImage* img, const core::DecodeRequest& reques
             ahead->StartNext();
         }
         const Pq420Rgb reader(copy);
-        if (core::PackOpaquePqFrame(destination, cr.fallback, &reader, Pq420Rgb::LinearRow, image.contentPeakNits)) {
+        const auto row = reuseBlocks ? Pq420Rgb::ExportRow : Pq420Rgb::LinearRow;
+        if (core::PackOpaquePqFrame(destination, cr.fallback, &reader, row, image.contentPeakNits)) {
             image.frame = std::move(destination);
             image.flags = core::kImageFlagHdr;
         } else {
@@ -228,6 +230,10 @@ class AvifSource final : public AnimationSource {
 public:
     explicit AvifSource(std::string_view path) : file_(path) {}
 
+    bool IsKeyframe(std::size_t index) const noexcept override {
+        return avifDecoderIsKeyframe(sequence_.decoder.get(), static_cast<uint32_t>(index)) != AVIF_FALSE;
+    }
+
     void ReleaseReadAhead() override {
         sequence_.planes.Reset();
     }
@@ -245,12 +251,17 @@ public:
 
     void SetLoopPlanes(bool enabled) override {
         if (!enabled) {
-            saved_.clear();
+            // Retire potentially large buffers outside the snapshot lock.
+            decltype(saved_) retired;
+            { std::lock_guard lock(snapshotMutex_); retired.swap(saved_); }
             savedBytes_ = 0;
+            failedPlane_ = SIZE_MAX;
             return;
         }
         try {
-            saved_.resize(delays.size());
+            auto cache = std::make_shared<SavedPlanes>(delays.size());
+            std::lock_guard lock(snapshotMutex_);
+            saved_ = std::move(cache);
         } catch (const std::bad_alloc&) {
             return;
         }
@@ -262,20 +273,25 @@ public:
 
     std::uint64_t LoopPlaneBytes() const noexcept override { return savedBytes_; }
 
+    void CapturePlanes(AnimationExport& out) const override {
+        std::lock_guard lock(snapshotMutex_);
+        out.planes = saved_;
+    }
+
     bool ReadAheadPlane() override {
-        if (nextPlane_ >= saved_.size() || saved_[nextPlane_].pixels.Valid()) {
+        if (!saved_ || nextPlane_ >= saved_->count || saved_->frames[nextPlane_].ready) {
             return false;
         }
         const auto index = static_cast<std::uint32_t>(nextPlane_);
         // A speculative read must not conceal a corrupt sample or stop
         // playback before the affected frame is actually requested.
         if (sequence_.Read(index) != AVIF_RESULT_OK) {
-            saved_[index].failed = true;
-            nextPlane_ = saved_.size();
+            failedPlane_ = index;
+            nextPlane_ = saved_->count;
             return false;
         }
         if (!SavePlane(index, true)) {
-            nextPlane_ = saved_.size();
+            nextPlane_ = saved_->count;
             return false;
         }
         return true;
@@ -338,12 +354,24 @@ public:
         }
         const avifImage* img = nullptr;
         bool readAhead = prefetch;
+        bool reuseBlocks = offline;
 #if defined(_M_X64)
-        if (!saved_.empty() && saved_[index].failed) {
+        // A copy sharing this cache can contend with playback. Use the same
+        // exact block reuse for display while that short-lived reader exists.
+        // The reference count is only a performance hint, never a write guard.
+        reuseBlocks |= saved_.use_count() > 1;
+        if (saved_ && index == failedPlane_) {
             return DecodeStatus::Corrupt;
         }
-        if (!saved_.empty() && saved_[index].pixels.Valid()) {
-            img = &saved_[index].image;
+        // The decoder publishes a plane only after it owns every byte. An
+        // exporter can use frames that finished since Ctrl+C without waiting
+        // for them, and without touching mutable decoder state.
+        const auto* cache = snapshot ? dynamic_cast<const SavedPlanes*>(snapshot->planes.get()) : saved_.get();
+        if (cache && index < cache->count && cache->frames[index].ready.load(std::memory_order_acquire)) {
+            const auto& plane = cache->frames[index].image;
+            if (plane.width == width && plane.height == height) img = &plane;
+        }
+        if (img) {
             readAhead = false;
         }
 #endif
@@ -353,8 +381,8 @@ public:
             }
             img = sequence_.decoder->image;
 #if defined(_M_X64)
-            if (!saved_.empty() && SavePlane(index, prefetch)) {
-                img = &saved_[index].image;
+            if (saved_ && SavePlane(index, prefetch)) {
+                img = &saved_->frames[index].image;
                 readAhead = false;
             }
 #endif
@@ -376,7 +404,7 @@ public:
         request.allowHdrPromotion = hdr;
         request.hdrPeakSamples = 65536;
         DecodeResult decoded = DecodeFrame(img, request, pixels_, std::move(frame.pixels),
-                                           readAhead ? &sequence_ : nullptr);
+                                           readAhead ? &sequence_ : nullptr, reuseBlocks);
         if (decoded.status != DecodeStatus::Ok) {
             return decoded.status;
         }
@@ -395,7 +423,12 @@ private:
     struct SavedPlane {
         core::PageAlignedBuffer pixels;
         avifImage image{};
-        bool failed = false;
+        std::atomic_bool ready{false};
+    };
+    struct SavedPlanes final : ExportPlanes {
+        explicit SavedPlanes(size_t size) : count(size), frames(std::make_unique<SavedPlane[]>(size)) {}
+        const size_t count;
+        std::unique_ptr<SavedPlane[]> frames;
     };
 
     std::uint64_t PlaneSize() const noexcept {
@@ -407,7 +440,8 @@ private:
             return false;
         }
         const auto& src = *sequence_.decoder->image;
-        auto& slot = saved_[index];
+        auto& slot = saved_->frames[index];
+        if (slot.ready) return true;
         // Build a non-owning view over our own planes. Never keep decoder
         // pointers to ancillary data after starting the following AV1 read.
         auto& view = slot.image;
@@ -428,14 +462,18 @@ private:
         }
         slot.pixels = std::move(sequence_.planes);
         savedBytes_ += slot.pixels.Size();
+        slot.ready.store(true, std::memory_order_release);
+        ++saved_->ready;
         nextPlane_ = index + 1;
-        if (prefetch && nextPlane_ < saved_.size() && !saved_[nextPlane_].pixels.Valid()) {
+        if (prefetch && nextPlane_ < saved_->count && !saved_->frames[nextPlane_].ready) {
             sequence_.StartNext();
         }
         return true;
     }
 
-    std::vector<SavedPlane> saved_;
+    mutable std::mutex snapshotMutex_;
+    std::shared_ptr<SavedPlanes> saved_;
+    size_t failedPlane_ = SIZE_MAX;
     std::uint64_t savedBytes_ = 0;
     std::size_t nextPlane_ = 0;
 #endif

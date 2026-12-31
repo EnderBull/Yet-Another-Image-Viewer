@@ -757,6 +757,15 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_convert_to_bgra8")]
     public static partial int ImageConvertToBgra8(nint image, out nint converted);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_rotate")]
+    public static partial nint ClipboardRotate(NativeImage image, int turns);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_jpeg")]
+    public static partial nint ClipboardJpeg(NativeImage bgra);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_clipboard_gif", StringMarshalling = StringMarshalling.Utf8)]
+    public static partial nint ClipboardGif(string path, int turns, int* cancelFlag, nint snapshot);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_image_overview")]
     public static partial int ImageOverview(NativeImage image, out nint overview);
 
@@ -799,6 +808,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_render_frame")]
     public static partial int AnimRenderFrame(nint anim, out nint image);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_anim_capture_copy")]
+    public static partial int AnimCaptureCopy(nint anim, out nint image);
 
     // ---- renderer (ABI v3) -----------------------------------------------
     [LibraryImport(LibraryName, EntryPoint = "yaiv_renderer_create")]

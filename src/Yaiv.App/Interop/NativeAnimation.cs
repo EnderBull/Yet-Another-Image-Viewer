@@ -69,9 +69,11 @@ internal sealed unsafe class NativeAnimation : SafeHandle
     public void Step(int delta) => NativeMethods.AnimStep(handle, delta);
 
     /// <summary>Composited current frame in its native SDR or HDR format. The caller disposes it.</summary>
-    public NativeImage? RenderFrame()
+    public NativeImage? RenderFrame(bool forCopy = false)
     {
-        return NativeMethods.AnimRenderFrame(handle, out nint raw) == NativeStatus.Ok &&
+        int status = forCopy ? NativeMethods.AnimCaptureCopy(handle, out nint raw)
+                             : NativeMethods.AnimRenderFrame(handle, out raw);
+        return status == NativeStatus.Ok &&
                NativeImage.Adopt(raw, out NativeImage? image) == NativeStatus.Ok ? image : null;
     }
 }

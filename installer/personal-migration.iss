@@ -208,6 +208,9 @@ begin
   if (Pos(Lowercase(LegacyDir + '\'), Lowercase(RemoveQuotes(Icon))) = 1) or
     (Pos(Lowercase('"' + LegacyDir + '\'), Lowercase(Icon)) = 1) then
     RemoveValue(Key + '\DefaultIcon', '', Icon);
+  Icon := ReadValue(HKCU64, Key, 'TypeOverlay');
+  if Pos(Lowercase('"' + LegacyDir + '\Yaiv.Native.dll",-'), Lowercase(Icon)) = 1 then
+    RemoveValue(Key, 'TypeOverlay', Icon);
   Id := ReadValue(HKLM64, Key + '\ShellEx\' + ThumbIID, '');
   if Id <> '' then RemoveValue(Key + '\ShellEx\' + ThumbIID, '', Id);
   RegDeleteKeyIfEmpty(HKCU64, Key + '\ShellEx');

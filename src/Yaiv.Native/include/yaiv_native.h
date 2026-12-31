@@ -293,6 +293,17 @@ YAIV_API yaiv_image* YAIV_CALL yaiv_image_retain(const yaiv_image* image);
  * image is simply retained. Used by the software fallback path. */
 YAIV_API yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_image** out_image);
 
+#ifdef _WIN32
+/* Lossless quarter turns of an already decoded bitmap. Own with yaiv_image_release. */
+YAIV_API yaiv_image* YAIV_CALL yaiv_clipboard_rotate(const yaiv_image* image, int32_t turns);
+/* Ready-to-transfer GMEM_MOVEABLE handles. Caller owns each non-null
+ * result until SetClipboardData succeeds, otherwise release with GlobalFree. */
+YAIV_API void* YAIV_CALL yaiv_clipboard_jpeg(const yaiv_image* bgra);
+/* Optional snapshot must have been captured from this same source version. */
+YAIV_API void* YAIV_CALL yaiv_clipboard_gif(const char* utf8_path, int32_t turns, int32_t* cancel_flag,
+                                          const yaiv_image* snapshot);
+#endif
+
 /* Small BGRA8 overview of already decoded pixels. Downsample before HDR tone mapping. */
 YAIV_API yaiv_status YAIV_CALL yaiv_image_overview(const yaiv_image* image, yaiv_image** out_image);
 
@@ -365,6 +376,7 @@ YAIV_API yaiv_status YAIV_CALL yaiv_anim_step(yaiv_anim* anim, int32_t delta);
 YAIV_API yaiv_status YAIV_CALL yaiv_anim_seek(yaiv_anim* anim, int32_t frame_index);
 /* Composites the current frame into a new immutable image (canvas size, BGRA8). */
 YAIV_API yaiv_status YAIV_CALL yaiv_anim_render_frame(yaiv_anim* anim, yaiv_image** out_image);
+YAIV_API yaiv_status YAIV_CALL yaiv_anim_capture_copy(yaiv_anim* anim, yaiv_image** out_image);
 
 /* ---- system memory -------------------------------------------------- */
 

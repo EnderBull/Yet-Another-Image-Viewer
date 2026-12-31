@@ -12,6 +12,8 @@
 #include "yaiv/core/image_list.h"
 #include "yaiv_native.h"
 
+namespace yaiv::native { struct AnimationExport; }
+
 struct yaiv_list {
     mutable std::mutex mutex;
     yaiv::core::ImageList list;
@@ -23,6 +25,7 @@ struct yaiv_image {
     std::shared_ptr<const yaiv::core::DecodedImage> image;
     // Optional upload hint on a freshly rendered animation frame only.
     std::shared_ptr<const yaiv::core::DecodedImage> nextFrame{};
+    std::shared_ptr<const yaiv::native::AnimationExport> exportCache{};
 };
 
 namespace yaiv::native::abi {

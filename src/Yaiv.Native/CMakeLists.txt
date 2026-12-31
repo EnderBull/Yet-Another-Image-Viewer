@@ -9,6 +9,7 @@ add_library(Yaiv.Native SHARED
     include/yaiv_native.h
     src/abi_types.h
     src/native_abi.cpp
+    src/native_clipboard.cpp
     src/native_cache_abi.cpp
     src/native_anim_abi.cpp
     src/live_bounce.cpp
@@ -117,6 +118,13 @@ target_link_libraries(Yaiv.Native PRIVATE shell32 uuid)
 # keep working seamlessly.
 option(YAIV_REQUIRE_RELEASE_CODECS "Require all codecs and features used by the Windows distribution" OFF)
 set(_yaiv_codecs_enabled "")
+
+find_package(GIF QUIET)
+if(TARGET GIF::GIF)
+    target_link_libraries(Yaiv.Native PRIVATE GIF::GIF)
+    target_compile_definitions(Yaiv.Native PRIVATE YAIV_HAVE_GIFLIB=1)
+    list(APPEND _yaiv_codecs_enabled "GIFLIB")
+endif()
 
 find_package(libjpeg-turbo CONFIG QUIET)
 if(TARGET libjpeg-turbo::turbojpeg-static)
@@ -496,7 +504,7 @@ else()
 endif()
 
 if(YAIV_REQUIRE_RELEASE_CODECS)
-    set(_yaiv_missing GPR DIRECTXTEX GZIP TURBOJPEG LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL OPENEXR OPENJPEG XISF)
+    set(_yaiv_missing GPR DIRECTXTEX GZIP TURBOJPEG GIFLIB LIBRAW LIBAVIF LIBHEIF CFITSIO LIBTIFF LIBPNG LIBWEBP LCMS2 LIBJXL OPENEXR OPENJPEG XISF)
     foreach(_yaiv_codec IN LISTS _yaiv_codecs_enabled)
         list(REMOVE_ITEM _yaiv_missing "${_yaiv_codec}")
     endforeach()

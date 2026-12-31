@@ -292,6 +292,18 @@ yaiv_status YAIV_CALL yaiv_anim_seek(yaiv_anim* anim, int32_t frameIndex) {
     return YAIV_OK;
 }
 
+yaiv_status YAIV_CALL yaiv_anim_capture_copy(yaiv_anim* anim, yaiv_image** outImage) {
+    const auto status = yaiv_anim_render_frame(anim, outImage);
+    if (status == YAIV_OK && anim->stream) {
+        try {
+            (*outImage)->exportCache = anim->stream->CaptureForCopy();
+        } catch (...) {
+            // Optional optimization. Still have the correct static frame.
+        }
+    }
+    return status;
+}
+
 yaiv_status YAIV_CALL yaiv_anim_render_frame(yaiv_anim* anim, yaiv_image** outImage) {
     if (outImage == nullptr) {
         return YAIV_E_INVALID_ARG;

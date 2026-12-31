@@ -713,6 +713,8 @@ yaiv_status YAIV_CALL yaiv_image_convert_to_bgra8(const yaiv_image* image, yaiv_
         yaiv::core::ToBgra8Options options;
         options.hdrContent = (src.flags & yaiv::core::kImageFlagHdr) != 0;
         options.contentPeakNits = src.contentPeakNits;
+        // A clipboard fallback frame uses the same exact mapping as GIF export.
+        options.reuseColors = (src.flags & yaiv::core::kImageFlagAnimated) != 0;
         yaiv::core::FrameBuffer converted = yaiv::core::ConvertToBgra8(src.frame, options);
         if (!converted.Valid()) {
             return src.frame.Valid() ? YAIV_E_OUT_OF_MEMORY : YAIV_E_INVALID_ARG;

@@ -78,6 +78,7 @@ public sealed partial class FilmstripBar : UserControl
         public required Border Root { get; init; }
         public required CompositeTransform Transform { get; init; }
         public required FontIcon FailedIcon { get; init; }
+        public Border? Badge { get; set; }
         public int Index { get; set; } = -1;
         public string? Path { get; set; }
         public bool HasImage { get; set; }
@@ -644,6 +645,21 @@ public sealed partial class FilmstripBar : UserControl
         ItemVisual v = _pool.Count > 0 ? _pool.Pop() : CreateVisual();
         v.Index = index;
         v.Path = _pathOf?.Invoke(index);
+        if (ProjectBadge.For(v.Path) is { } project)
+        {
+            if (v.Badge == null)
+            {
+                v.Badge = ProjectBadge.CreateCompact();
+                v.Root.Child = null;
+                v.Root.Child = new Grid { Children = { v.FailedIcon, v.Badge } };
+            }
+            project.Apply(v.Badge);
+            v.Badge.Visibility = Visibility.Visible;
+        }
+        else if (v.Badge != null)
+        {
+            v.Badge.Visibility = Visibility.Collapsed;
+        }
         v.HasImage = false;
         Canvas.SetLeft(v.Root, 0);
         Canvas.SetTop(v.Root, baseTop);

@@ -57,6 +57,7 @@ public sealed partial class MainWindow
 
     private async Task PublishFileGroupsAsync(string[][] groups, bool cut, Func<bool>? stillCurrent = null)
     {
+        _pendingCopy?.Cancel();
         int generation = ++_publishGeneration;
         _publishingFiles = true;
         uint expected = GetClipboardSequenceNumber();

@@ -4,6 +4,12 @@
 // A fully transparent 32 x 32 monochrome pointer for the WinUI viewer only.
 101 CURSOR "hold-transparent.cur"
 
+// TypeOverlay resources used by Explorer. Keep IDs in sync with yaiv.iss.
+201 ICON "overlay-psd.ico"
+202 ICON "overlay-psb.ico"
+203 ICON "overlay-ai.ico"
+204 ICON "overlay-eps.ico"
+
 VS_VERSION_INFO VERSIONINFO
  FILEVERSION 0,2,0,0
  PRODUCTVERSION 0,2,0,0

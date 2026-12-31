@@ -1773,6 +1773,9 @@ public sealed partial class ThumbnailGalleryView : UserControl
         private readonly Grid _tile;
         private readonly FontIcon _placeholder;
         private readonly Image _picture;
+        private readonly Border _badge;
+        private readonly Brush _normalFill;
+        private readonly Brush _normalInk;
         private readonly TextBlock _badgeText;
         private readonly Border _check;
         private readonly Border _checkFill;
@@ -1787,7 +1790,10 @@ public sealed partial class ThumbnailGalleryView : UserControl
             _tile = (Grid)root.Children[2];
             _placeholder = (FontIcon)_tile.Children[0];
             _picture = (Image)_tile.Children[1];
-            _badgeText = (TextBlock)((Border)_tile.Children[2]).Child;
+            _badge = (Border)_tile.Children[2];
+            _badgeText = (TextBlock)_badge.Child;
+            _normalFill = _badge.Background;
+            _normalInk = _badgeText.Foreground;
             _check = (Border)_tile.Children[3];
             _checkFill = (Border)_check.Child;
             _name = (TextBlock)root.Children[3];
@@ -1810,7 +1816,20 @@ public sealed partial class ThumbnailGalleryView : UserControl
         public void Bind(GalleryEntry entry, WriteableBitmap? bitmap, bool failed)
         {
             Root.Visibility = Visibility.Visible;
-            _badgeText.Text = entry.Badge;
+            if (ProjectBadge.For(entry.PrimaryPath) is { } badge)
+            {
+                badge.Apply(_badge);
+            }
+            else
+            {
+                if (_badge.Tag is ProjectBadge)
+                {
+                    _badge.Tag = null;
+                    _badge.Background = _normalFill;
+                    _badgeText.Foreground = _normalInk;
+                }
+                _badgeText.Text = entry.Badge;
+            }
             _name.Text = entry.Name;
             ToolTipService.SetToolTip(Root, null);
             SetBitmap(bitmap, failed);

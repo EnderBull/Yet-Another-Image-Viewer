@@ -82,10 +82,11 @@ AnimationFile::~AnimationFile() {
 }
 #endif
 
-AnimationStream::AnimationStream(std::unique_ptr<AnimationSource> source)
+AnimationStream::AnimationStream(std::unique_ptr<AnimationSource> source, bool offline)
     : source_(std::move(source)), frameCount_(source_->delays.size()),
-      player_(source_->delays, source_->totalPlays, kTiming) {
-    ++activeStreams;
+      player_(source_->delays, source_->totalPlays, kTiming), offline_(offline) {
+    source_->offline = offline;
+    if (!offline_) ++activeStreams;
 }
 
 AnimationStream::~AnimationStream() {
@@ -94,10 +95,11 @@ AnimationStream::~AnimationStream() {
         worker_.join();
     }
     cachedBytes.fetch_sub(cacheBytes_, std::memory_order_relaxed);
-    --activeStreams;
+    if (!offline_) --activeStreams;
 }
 
 DecodeStatus AnimationStream::Start(core::CancellationToken cancel) {
+    if (offline_) return DecodeStatus::Unsupported;
     const auto memory = core::QuerySystemMemory();
     const std::uint64_t limit = memory ? std::min(kMaxFrame, memory->availablePhysical / 6) : kMaxFrame;
     // Count 8 bytes here even when the stream header has not supplied HDR metadata yet.
@@ -258,6 +260,23 @@ void AnimationStream::Step(int delta) {
 bool AnimationStream::Pending() const {
     std::lock_guard lock(mutex_);
     return pending_.has_value() || redraw_;
+}
+
+std::shared_ptr<const AnimationExport> AnimationStream::CaptureForCopy() const {
+    if (frameCount_ > 4096) return {};
+    auto snapshot = std::make_shared<AnimationExport>();
+    source_->CapturePlanes(*snapshot);
+    if (source_->formatName == "APNG") {
+        snapshot->canvases.resize(frameCount_);
+        std::lock_guard lock(mutex_);
+        for (const auto& [i, image] : frames_) snapshot->canvases[i] = image;
+        if (!replay_.empty()) {
+            for (size_t i = 0; i < frameCount_; ++i) {
+                if (auto& image = replay_[ReplaySlot(i)]) snapshot->canvases[i] = image;
+            }
+        }
+    }
+    return snapshot;
 }
 
 std::shared_ptr<const core::DecodedImage> AnimationStream::Current(
