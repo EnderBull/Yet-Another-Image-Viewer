@@ -250,7 +250,7 @@ try {
     # DLL filenames already contain the staged SHA-256 prefixes.
     $identity = @($jpegThumbnail, $astroRawThumbnail, $avifWebpThumbnail, $pngThumbnail,
         $tiffThumbnail, $extendedThumbnail, $photoshopThumbnail) | ForEach-Object { $_.FileName }
-    $identity += @($gprHash, $svgHash, $vectorHash)
+    $identity += @($gprHash, $svgHash, $vectorHash, (Get-FileHash -LiteralPath $runtime -Algorithm SHA256).Hash)
     $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes(($identity -join '|')))
     try {
         $buildId = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.Substring(0,16).ToLowerInvariant()
@@ -281,7 +281,7 @@ try {
             $tiffThumbnail, $extendedThumbnail, $photoshopThumbnail)) {
         $personalRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath $provider.Source -Algorithm SHA256).Hash, $provider.FileName
     }
-    foreach ($helper in 'Yaiv.Gpr.exe', 'Yaiv.Svg.exe', 'Yaiv.Vector.exe') {
+    foreach ($helper in 'Yaiv.Gpr.exe', 'Yaiv.Svg.exe', 'Yaiv.Vector.exe', 'vcomp140.dll') {
         $personalRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath (Join-Path $stageDir $helper) -Algorithm SHA256).Hash, $helper
     }
     [IO.File]::WriteAllLines($personalManifest, [string[]]($personalRows | Sort-Object), [Text.UTF8Encoding]::new($true))

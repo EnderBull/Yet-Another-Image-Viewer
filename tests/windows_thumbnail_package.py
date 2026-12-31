@@ -76,7 +76,7 @@ def verify(launcher, viewer, shared):
     standard_rows = set(manifest.read_text("utf-8-sig").splitlines())
     personal_rows = set(personal.read_text("utf-8-sig").splitlines())
     assert standard_rows < personal_rows <= published
-    assert len(personal_rows - standard_rows) == 10
+    assert len(personal_rows - standard_rows) == 11
     files = {}
     for row in manifest.read_text("utf-8-sig").splitlines():
         assert row in published
@@ -85,7 +85,10 @@ def verify(launcher, viewer, shared):
         assert re.fullmatch("[A-Fa-f0-9]{64}", digest)
         assert not path.anchor and ".." not in path.parts and path not in files
         files[path] = digest.lower()
-    helpers = {"Yaiv.Gpr.exe", "Yaiv.Svg.exe", "Yaiv.Vector.exe"}
+    helpers = {"Yaiv.Gpr.exe", "Yaiv.Svg.exe", "Yaiv.Vector.exe", "vcomp140.dll"}
+    runtime = PureWindowsPath("vcomp140.dll")
+    assert runtime in files
+    assert any("vcomp140.dll" in line and 'DestDir: "{app}\\shell"' in line for line in main.splitlines())
     assert {PureWindowsPath("Yaiv.exe"), PureWindowsPath("Yaiv.dll")} <= files.keys()
     for path, digest in files.items():
         item = (viewer / "{app}").joinpath(*path.parts)
@@ -127,6 +130,7 @@ def verify(launcher, viewer, shared):
     build, = {path.parts[1] for path in protected.values()}
     assert re.fullmatch("[0-9a-f]{16}", build)
     folder = shared / "{app}" / build
+    assert hashlib.sha256((folder / runtime.name).read_bytes()).hexdigest() == files[runtime]
     names = {path.name for path in protected.values()}
     assert len(names) == 7
     for name in names:

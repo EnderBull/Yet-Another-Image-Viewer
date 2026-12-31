@@ -60,7 +60,7 @@ begin
   Folder := SharedDir + '\' + Build;
   if not FileExists(ReleaseProgram) or not FileExists(SharedDir + '\unins000.dat') then Exit;
   if not FileExists(Folder + '\Yaiv.Gpr.exe') or not FileExists(Folder + '\Yaiv.Svg.exe') or
-     not FileExists(Folder + '\Yaiv.Vector.exe') then Exit;
+     not FileExists(Folder + '\Yaiv.Vector.exe') or not FileExists(Folder + '\vcomp140.dll') then Exit;
   {#CheckMachineClasses}
   Result := True;
 end;

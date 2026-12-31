@@ -101,6 +101,52 @@ end;
 
 #include "retire-files.iss"
 
+{ In-place upgrades keep the old, content-named thumbnail DLLs because
+  Explorer may still have them loaded. The latest personal manifest only
+  lists the current generation. Do not enumerate or adopt arbitrary files. }
+function IncludePreviousProviders(const Folder: String; var Files: TArrayOfString): Boolean;
+var
+  Known: TArrayOfString;
+  I, N: Integer;
+  Path, Name, Digest, Suffix: String;
+  Local: Boolean;
+  Listed: TStringList;
+begin
+  Result := True;
+  if IsAdminInstallMode then Exit;
+  Listed := TStringList.Create;
+  try
+    Local := False;
+    for I := 0 to GetArrayLength(Files) - 1 do
+    begin
+      Name := Copy(Files[I], 66, Length(Files[I]));
+      if Pos('shell\Yaiv.', Name) = 1 then Local := True;
+      Listed.Add(Name);
+    end;
+    if not Local then Exit;
+    Path := ExpandConstant('{tmp}\') + KnownTable;
+    if not FileExists(Path) then ExtractTemporaryFile(KnownTable);
+    Result := LoadInventory(Path, KnownHash, Known);
+    if not Result then Exit;
+    for I := 0 to GetArrayLength(Known) - 1 do
+    begin
+      Name := Copy(Known[I], 66, Length(Known[I]));
+      if (Pos('shell\Yaiv.', Name) <> 1) or (Listed.IndexOf(Name) >= 0) then Continue;
+      Digest := Copy(Known[I], 1, 64);
+      Suffix := 'Thumbnail-' + Lowercase(Copy(Digest, 1, 16)) + '.dll';
+      if (ExtractFileDir(Name) <> 'shell') or (Length(Name) <= Length(Suffix)) or
+         (Pos(Suffix, Name) <> Length(Name) - Length(Suffix) + 1) then Continue;
+      if not CheckedFile(Folder + '\' + Name, Digest) then Continue;
+      N := GetArrayLength(Files);
+      SetArrayLength(Files, N + 1);
+      Files[N] := Known[I];
+      Listed.Add(Name);
+    end;
+  finally
+    Listed.Free;
+  end;
+end;
+
 function ReadUninstaller(const Folder: String; var ProgramPath: String): Boolean;
 var
   Name, Data: String;
@@ -168,7 +214,10 @@ begin
     if not LoadInventory(Previous + '\' + Inventory, OldInventoryHash, OldFiles) then Exit;
     { An administrator must not use paths supplied by HKCU as a deletion list. }
     if IsAdmin and not IsAdminInstallMode then
+    begin
       if not SelectOldFiles(Previous, OldFiles) then Exit;
+    end
+    else if not IncludePreviousProviders(Previous, OldFiles) then Exit;
   end
   else if not SelectOldFiles(Previous, OldFiles) then Exit;
   if not PayloadIntact(Previous, OldFiles) then Exit;

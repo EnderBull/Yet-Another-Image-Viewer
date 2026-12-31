@@ -41,6 +41,7 @@ end;
 function ValidLocalInstall(): Boolean;
 begin
   Result := False;
+  if not FileExists(ExpandConstant('{app}\shell\vcomp140.dll')) then Exit;
   {#CheckLocalClasses}
   Result := True;
 end;

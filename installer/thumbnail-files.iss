@@ -10,4 +10,7 @@ Source: "{#ExtendedThumbnailSource}"; DestDir: "{#ProviderDir}"; DestName: "{#Ex
 Source: "{#StageDir}\Yaiv.Gpr.exe"; DestDir: "{#ProviderDir}"; Flags: ignoreversion uninsrestartdelete; {#ProviderCheck}
 Source: "{#StageDir}\Yaiv.Svg.exe"; DestDir: "{#ProviderDir}"; Flags: ignoreversion uninsrestartdelete; {#ProviderCheck}
 Source: "{#StageDir}\Yaiv.Vector.exe"; DestDir: "{#ProviderDir}"; Flags: ignoreversion uninsrestartdelete; {#ProviderCheck}
+; Explorer loads the extended provider independently of the viewer. Use the
+; same signed x64 OpenMP runtime in both personal and shared provider folders.
+Source: "{#StageDir}\vcomp140.dll"; DestDir: "{#ProviderDir}"; Flags: uninsrestartdelete; {#ProviderCheck}
 Source: "{#PhotoshopThumbnailSource}"; DestDir: "{#ProviderDir}"; DestName: "{#PhotoshopThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; {#ProviderCheck}
