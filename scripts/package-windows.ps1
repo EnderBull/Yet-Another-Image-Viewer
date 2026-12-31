@@ -246,15 +246,62 @@ try {
     $null = New-Item -ItemType Directory -Path $buildOutput, $OutputDir -Force
     $innoScript = Join-Path $repoRoot 'installer\yaiv.iss'
     Write-Host "Compiling the installer with $iscc..."
-    Invoke-Checked $iscc @("/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
-        "/DOutputBaseFilename=$baseName", "/DDotNetRuntimeInstaller=$runtimeInstaller",
+    # Version the protected payload independently of the viewer directory.
+    # DLL filenames already contain the staged SHA-256 prefixes.
+    $identity = @($jpegThumbnail, $astroRawThumbnail, $avifWebpThumbnail, $pngThumbnail,
+        $tiffThumbnail, $extendedThumbnail, $photoshopThumbnail) | ForEach-Object { $_.FileName }
+    $identity += @($gprHash, $svgHash, $vectorHash)
+    $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes(($identity -join '|')))
+    try {
+        $buildId = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.Substring(0,16).ToLowerInvariant()
+    } finally {
+        $stream.Dispose()
+    }
+    # Bind the exact viewer file set to this installer. Keep the digest in
+    # the same registry scope as the app for relocation across versions.
+    $manifest = Join-Path $buildOutput 'Yaiv.Files.sha256'
+    $rows = @(
+        foreach ($item in Get-ChildItem -LiteralPath $stageDir -File -Recurse) {
+            $relative = $item.FullName.Substring($stageDir.TrimEnd('\').Length + 1)
+            '{0}|{1}' -f (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash, $relative
+        }
+        '{0}|LICENSE' -f (Get-FileHash -LiteralPath (Join-Path $repoRoot 'LICENSE') -Algorithm SHA256).Hash
+        foreach ($item in Get-ChildItem -LiteralPath (Join-Path $repoRoot 'installer\format-icons') -Filter '*.ico' -File) {
+            '{0}|format-icons\{1}' -f (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash, $item.Name
+        }
+    )
+    [IO.File]::WriteAllLines($manifest, [string[]]($rows | Sort-Object), [Text.UTF8Encoding]::new($true))
+    # These entries are release payload hashes, never a user's uninstall log.
+    # 1.5.4 and 1.7.4 are from the pinned x64 installers in the release notes.
+    $knownManifest = Join-Path $buildOutput 'Yaiv.Known.sha256'
+    $published = Get-Content -LiteralPath (Join-Path $repoRoot 'installer\legacy-files.sha256') -Encoding UTF8
+    $knownRows = @($published) + $rows
+    foreach ($provider in @($jpegThumbnail, $astroRawThumbnail, $avifWebpThumbnail, $pngThumbnail,
+            $tiffThumbnail, $extendedThumbnail, $photoshopThumbnail)) {
+        $knownRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath $provider.Source -Algorithm SHA256).Hash, $provider.FileName
+    }
+    foreach ($helper in 'Yaiv.Gpr.exe', 'Yaiv.Svg.exe', 'Yaiv.Vector.exe') {
+        $knownRows += '{0}|shell\{1}' -f (Get-FileHash -LiteralPath (Join-Path $stageDir $helper) -Algorithm SHA256).Hash, $helper
+    }
+    [IO.File]::WriteAllLines($knownManifest, [string[]]($knownRows | Sort-Object -Unique), [Text.UTF8Encoding]::new($true))
+    $defines = @("/DKnownManifest=$knownManifest", "/DViewerManifest=$manifest", "/DBuildId=$buildId", "/DMyAppVersion=$Version", "/DStageDir=$stageDir", "/DOutputDir=$buildOutput",
+        "/DOutputBaseFilename=Yaiv.ViewerSetup", "/DDotNetRuntimeInstaller=$runtimeInstaller",
         "/DJpegThumbnailSource=$($jpegThumbnail.Source)", "/DJpegThumbnailFileName=$($jpegThumbnail.FileName)",
         "/DAstroRawThumbnailSource=$($astroRawThumbnail.Source)", "/DAstroRawThumbnailFileName=$($astroRawThumbnail.FileName)",
         "/DAvifWebpThumbnailSource=$($avifWebpThumbnail.Source)", "/DAvifWebpThumbnailFileName=$($avifWebpThumbnail.FileName)",
         "/DPngThumbnailSource=$($pngThumbnail.Source)", "/DPngThumbnailFileName=$($pngThumbnail.FileName)",
         "/DTiffThumbnailSource=$($tiffThumbnail.Source)", "/DTiffThumbnailFileName=$($tiffThumbnail.FileName)",
         "/DExtendedThumbnailSource=$($extendedThumbnail.Source)", "/DExtendedThumbnailFileName=$($extendedThumbnail.FileName)",
-        "/DPhotoshopThumbnailSource=$($photoshopThumbnail.Source)", "/DPhotoshopThumbnailFileName=$($photoshopThumbnail.FileName)", $innoScript)
+        "/DPhotoshopThumbnailSource=$($photoshopThumbnail.Source)", "/DPhotoshopThumbnailFileName=$($photoshopThumbnail.FileName)")
+    Invoke-Checked $iscc ($defines + @('/DSharedThumbnailSetup=1', $innoScript))
+    $sharedInstaller = Join-Path $buildOutput 'Yaiv.ShellSetup.exe'
+    Invoke-Checked $iscc ($defines + @("/DSharedInstaller=$sharedInstaller", $innoScript))
+
+    $viewerInstaller = Join-Path $buildOutput 'Yaiv.ViewerSetup.exe'
+    $scopeScript = Join-Path $repoRoot 'installer\setup-scope.iss'
+    Invoke-Checked $iscc @("/DMyAppVersion=$Version", "/DViewerInstaller=$viewerInstaller",
+        "/DStageDir=$stageDir", "/DKnownManifest=$knownManifest",
+        "/DOutputDir=$buildOutput", "/DOutputBaseFilename=$baseName", $scopeScript)
 
     $compiled = Get-Item -LiteralPath (Join-Path $buildOutput "$baseName.exe")
     if ($compiled.Length -le 0) {
