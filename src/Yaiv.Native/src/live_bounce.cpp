@@ -213,3 +213,63 @@ extern "C" __declspec(dllexport) HRESULT __cdecl yaiv_live_bounce(
     CoUninitialize();
     return hr;
 }
+
+// Read the existing silent bounce track without decoding or transcoding it.
+// The MP4 source supplies H.264 access units in decoder order.
+extern "C" __declspec(dllexport) HRESULT __cdecl yaiv_live_packets(const wchar_t* path,
+    int(__cdecl* configure)(UINT32, UINT32, UINT32, UINT32),
+    int(__cdecl* attribute)(const GUID*, UINT32),
+    int(__cdecl* emit)(const BYTE*, DWORD, LONGLONG, LONGLONG, LONGLONG, DWORD)) noexcept {
+    if (!path || !configure || !attribute || !emit) return E_INVALIDARG;
+    HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(hr)) return hr;
+    hr = MFStartup(MF_VERSION);
+    if (SUCCEEDED(hr)) {
+        try {
+            ComPtr<IMFSourceReader> reader;
+            check(MFCreateSourceReaderFromURL(path, nullptr, &reader));
+            ComPtr<IMFMediaType> type;
+            check(reader->GetNativeMediaType(video, 0, &type));
+            GUID format;
+            check(type->GetGUID(MF_MT_SUBTYPE, &format));
+            if (format != MFVideoFormat_H264) throw MF_E_INVALIDMEDIATYPE;
+            UINT32 w,h,n,d;
+            check(MFGetAttributeSize(type.Get(), MF_MT_FRAME_SIZE, &w, &h));
+            check(MFGetAttributeRatio(type.Get(), MF_MT_FRAME_RATE, &n, &d));
+            if (!w || !h || w > 1920 || h > 1920 || !n || !d) throw MF_E_INVALIDMEDIATYPE;
+            if (!configure(w, h, n, d)) throw E_ABORT;
+            for (const GUID& key : {MF_MT_VIDEO_ROTATION, MF_MT_VIDEO_NOMINAL_RANGE,
+                                    MF_MT_YUV_MATRIX, MF_MT_VIDEO_PRIMARIES, MF_MT_TRANSFER_FUNCTION,
+                                    MF_MT_AVG_BITRATE}) {
+                UINT32 value;
+                if (SUCCEEDED(type->GetUINT32(key, &value)) && !attribute(&key, value)) throw E_ABORT;
+            }
+            size_t total = 0;
+            for (int i = 0; ; ++i) {
+                if (i >= 1200) throw E_INVALIDARG;
+                ComPtr<IMFSample> sample;
+                DWORD flags;
+                LONGLONG pts, duration;
+                check(reader->ReadSample(video, 0, nullptr, &flags, &pts, &sample));
+                if (flags & MF_SOURCE_READERF_ENDOFSTREAM) break;
+                if (!sample || (flags & ~static_cast<DWORD>(MF_SOURCE_READERF_NEWSTREAM)) || pts < 0 || pts > limit * 2) throw E_INVALIDARG;
+                check(sample->GetSampleDuration(&duration));
+                const auto dts = static_cast<LONGLONG>(MFGetAttributeUINT64(sample.Get(), MFSampleExtension_DecodeTimestamp, pts));
+                ComPtr<IMFMediaBuffer> buffer;
+                check(sample->ConvertToContiguousBuffer(&buffer));
+                DWORD size;
+                BYTE* data;
+                check(buffer->Lock(&data, nullptr, &size));
+                total += size;
+                bool ok = size && total <= 128 * 1024 * 1024 && emit(data, size, pts, dts, duration,
+                    MFGetAttributeUINT32(sample.Get(), MFSampleExtension_CleanPoint, 0));
+                check(buffer->Unlock());
+                if (!ok) throw E_ABORT;
+            }
+        } catch (HRESULT reason) { hr = reason; }
+        catch (...) { hr = E_FAIL; }
+        MFShutdown();
+    }
+    CoUninitialize();
+    return hr;
+}

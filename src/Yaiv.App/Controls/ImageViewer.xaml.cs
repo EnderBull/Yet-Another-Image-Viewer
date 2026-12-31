@@ -73,6 +73,7 @@ public sealed partial class ImageViewer : UserControl
     private readonly object _rendererGate = new();
     // Live Photo overlay (paired QuickTime movie or its Long Exposure still).
     private MediaPlayer? _liveMediaPlayer;
+    private string? _bounceFallback;
     private bool _liveVisible;
     private LivePhotoPlayMode _liveMode;
     private WriteableBitmap? _liveStillBitmap;
@@ -245,7 +246,7 @@ public sealed partial class ImageViewer : UserControl
     /// and transformed with the same viewport mapping as the software fallback image, so it stays
     /// aligned with the current zoom / pan / rotation. Returns false when the player cannot be created.
     /// </summary>
-    internal bool PlayLivePhoto(string moviePath, bool muted, LivePhotoPlayMode mode)
+    internal bool PlayLivePhoto(string moviePath, bool muted, LivePhotoPlayMode mode, MediaStreamSource? stream = null)
     {
         StopLivePhoto();
         try
@@ -259,11 +260,12 @@ public sealed partial class ImageViewer : UserControl
                 AutoPlay = false,
                 IsMuted = muted || mode != LivePhotoPlayMode.Once,  // only the one-shot Live effect has sound
                 Volume = 1.0,
-                IsLoopingEnabled = mode == LivePhotoPlayMode.BounceLoop,
+                IsLoopingEnabled = mode == LivePhotoPlayMode.BounceLoop && stream == null,
             };
             player.MediaEnded += OnLiveMediaEnded;
             player.MediaFailed += OnLiveMediaFailed;
             _liveMediaPlayer = player;
+            _bounceFallback = stream == null ? null : moviePath;
             _liveMode = mode;
             _liveActiveIsB = false;
             _liveCrossfadeActive = false;
@@ -280,7 +282,7 @@ public sealed partial class ImageViewer : UserControl
             LiveStillImage.Visibility = Visibility.Collapsed;
             _frontSurface = new LiveSurface(this, player, false);
             _frontSurface.Prepare();
-            player.Source = new MediaPlaybackItem(MediaSource.CreateFromUri(uri));
+            player.Source = new MediaPlaybackItem(stream == null ? MediaSource.CreateFromUri(uri) : MediaSource.CreateFromMediaStreamSource(stream));
             LiveCanvas.Visibility = Visibility.Visible;
             _liveVisible = true;
             UpdateLiveTransform();
@@ -302,7 +304,7 @@ public sealed partial class ImageViewer : UserControl
         {
             Debug.WriteLine($"[ImageViewer] Live Photo player failed: {ex.Message}");
             StopLivePhoto();
-            return false;
+            return stream != null && PlayLivePhoto(moviePath, muted, mode);
         }
     }
 
@@ -353,6 +355,7 @@ public sealed partial class ImageViewer : UserControl
         MediaPlayer? player = _liveMediaPlayer;
         MediaPlayer? backup = _liveMediaPlayerB;
         _liveMediaPlayer = null;
+        _bounceFallback = null;
         _liveMediaPlayerB = null;
         _liveVisible = false;
         _liveMode = LivePhotoPlayMode.Once;
@@ -459,6 +462,7 @@ public sealed partial class ImageViewer : UserControl
             {
                 return;
             }
+            if (_bounceFallback is { } movie && PlayLivePhoto(movie, true, LivePhotoPlayMode.BounceLoop)) return;
             StopLivePhoto();
             LivePlaybackFailed?.Invoke(message);
         });

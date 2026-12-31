@@ -159,8 +159,10 @@ public sealed partial class MainWindow
                 }
                 finally { LivePhoto.EffectGate.Release(); }
             }
+            var stream = play == LivePhotoPlayMode.BounceLoop
+                ? await Task.Run(() => BounceStream.Open(movie, token), token) : null;
             if (!Ready()) return;
-            if (!Viewer.PlayLivePhoto(movie, _liveMuted, play)) OnLivePlaybackFailed("视频无法打开");
+            if (!Viewer.PlayLivePhoto(movie, _liveMuted, play, stream)) OnLivePlaybackFailed("视频无法打开");
             else UpdateImageTools();
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
