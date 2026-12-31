@@ -65,7 +65,24 @@ foreach ($factor in 0, 2, 3, 4, 6, 8) {
 
 $left = $binding.GetType().GetProperty('LeftButtonIndex', $instance)
 $choices = $binding.GetType().GetField('LeftButtonNames', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
-$actions = [Enum]::GetValues($binding.Mouse[0].GetType())
+$allActions = [Enum]::GetValues($binding.Mouse[0].GetType())
+$actions = @($allActions | Where-Object { $_ -ne 'MiddleHoldZoom' })
+$middle = $binding.GetType().GetProperty('MiddleButtonIndex', $instance)
+$middleNames = $binding.GetType().GetField('MiddleButtonNames', [Reflection.BindingFlags]'NonPublic,Static').GetValue($null)
+foreach ($action in $allActions) {
+    $binding.Mouse[1] = $action
+    $index = $middle.GetValue($binding)
+    if ($index -ge $middleNames.Length) { throw 'middle index' }
+    $binding.Mouse[1] = 'None'
+    $middle.SetValue($binding, $index)
+    if ($binding.Mouse[1] -ne $action) { throw "middle remap: $action" }
+}
+$middle.SetValue($binding, [Array]::IndexOf($middleNames, '按住临时放大'))
+if ($binding.Mouse[1] -ne 'MiddleHoldZoom' -or !$hold.GetValue($binding)) { throw 'dual hold' }
+$binding.Mouse[2] = 'MiddleHoldZoom'
+$settings.Browse.Normalize()
+if ($binding.Mouse[2] -ne 'Previous') { throw 'middle gesture outside middle slot' }
+'PASS all middle assignments, independent simultaneous bindings and invalid side gesture'
 if ($choices.Length -ne $actions.Length+1) { throw 'left button options' }
 foreach ($action in $actions) {
     $binding.Mouse[4] = $action
@@ -80,7 +97,7 @@ if ($dragIndex -lt 0) { throw 'new drag choice missing' }
 $left.SetValue($binding, $dragIndex)
 if (!$settings.TrySave([ref]$errorMessage)) { throw $errorMessage }
 $reloaded = $load.Invoke($null, @()).Browse.Clone().Bindings
-if (!$reloaded.DragPictureOut -or $hold.GetValue($reloaded) -or $left.GetValue($reloaded) -ne $dragIndex -or
+if ($reloaded.Mouse[1] -ne 'MiddleHoldZoom' -or !$reloaded.DragPictureOut -or $hold.GetValue($reloaded) -or $left.GetValue($reloaded) -ne $dragIndex -or
     $reloaded.Mouse[4] -ne 'None' -or $reloaded.Mouse[0] -ne 'Info') { throw 'drag mode persistence' }
 $left.SetValue($reloaded, 0)
 if ($reloaded.DragPictureOut -or $reloaded.Mouse[4] -ne 'None') { throw 'reset drag mode' }

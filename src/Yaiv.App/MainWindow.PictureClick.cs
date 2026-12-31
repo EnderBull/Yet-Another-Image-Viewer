@@ -65,29 +65,36 @@ public sealed partial class MainWindow
         if (_liveTrigger == LiveTrigger.Hold) StopLivePhotoPlayback();
     }
 
-    private bool ClickAllowed => _viewerMode && !_editing && !_editorStarting && !_closing &&
-        !AnyDialogOpen && !HasViewerPopup && Viewer.HasPresentedImage &&
+    private bool PictureInputAllowed => _viewerMode && !_editing && !_editorStarting && !_closing &&
+        !AnyDialogOpen && !HasViewerPopup && Viewer.HasPresentedImage && !Viewer.HoldingZoom;
+
+    private bool ClickAllowed => PictureInputAllowed &&
         (Viewer.Bindings.Mouse[ViewerBindings.SingleClick] != ViewAction.None || Viewer.Bindings.DragPictureOut || LiveHoldEnabled);
 
     private void StartPictureClick(object sender, PointerRoutedEventArgs e)
     {
-        _picturePress = null;
-        if (!ClickAllowed || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
+        if (!PictureInputAllowed || e.Pointer.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Mouse ||
             DownKey(VirtualKey.Menu)) return;
         var pt = e.GetCurrentPoint(Viewer);
-        if (pt.Properties.PointerUpdateKind != Microsoft.UI.Input.PointerUpdateKind.LeftButtonPressed ||
-            !Viewer.ContainsImagePoint(pt.Position)) return;
+        bool middle = pt.Properties.PointerUpdateKind == Microsoft.UI.Input.PointerUpdateKind.MiddleButtonPressed;
+        if (middle)
+        {
+            if (!Viewer.Bindings.MiddleHoldZoom || pt.Properties.IsLeftButtonPressed) return;
+        }
+        else if (!ClickAllowed || pt.Properties.PointerUpdateKind != Microsoft.UI.Input.PointerUpdateKind.LeftButtonPressed) return;
+        _picturePress = null;
+        if (!Viewer.ContainsImagePoint(pt.Position)) return;
         var root = e.GetCurrentPoint(RootGrid).Position;
         if (_displayMode == 1 && (root.X < 6 || root.Y < 6 ||
             root.X >= RootGrid.ActualWidth - 6 || root.Y >= RootGrid.ActualHeight - 6)) return;
-        ArmLiveHold(e);
-        if (Viewer.Bindings.DragPictureOut)
+        if (!middle) ArmLiveHold(e);
+        if (!middle && Viewer.Bindings.DragPictureOut)
         {
             ArmPictureDrag(e, pt.Position);
             if (_pictureDrag == null) CancelLiveHold();
             return;
         }
-        if (Viewer.Bindings.HoldZoom)
+        if (middle || Viewer.Bindings.HoldZoom)
         {
             CancelPictureClick();
             if (_turnAnimation == null && _frameDrag == null && Viewer.BeginHoldZoom(e, VisibleImageView()))

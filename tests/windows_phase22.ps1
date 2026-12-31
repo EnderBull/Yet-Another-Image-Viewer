@@ -41,7 +41,8 @@ $action = $legacy.Mouse.GetType().GetElementType()
 $names = $type.GetField('Names',$static).GetValue($null)
 $groups = $type.GetField('Groups',$static).GetValue($null)
 $actions = @($groups | ForEach-Object { $_.Item2 } | Sort-Object -Unique)
-if ($actions.Count -ne $names.Length-1 -or $actions.Count -ne [Enum]::GetNames($action).Length-1) { throw 'action groups incomplete' }
+$keyActions = @([Enum]::GetNames($action) | Where-Object { $_ -notin 'None','MiddleHoldZoom' })
+if ($actions.Count -ne $names.Length-1 -or (Compare-Object $keyActions @($actions | ForEach-Object { $_.ToString() }))) { throw 'action groups incomplete' }
 foreach ($pair in @(@(8,'Gallery'),@(36,'First'),@(35,'Last'),@(322,'Tree'),@(335,'Open'),@(339,'SaveAs'),
                     @(336,'Print'),@(323,'CopyImage'),@(835,'CopyPath'),@(32,'PlayPause'),@(188,'PreviousFrame'),
                     @(190,'NextFrame'),@(544,'LiveStop'),@(77,'LiveMute'),@(76,'LiveCycle'),@(444,'Settings'),@(33,'Previous'),@(34,'Next'))) {

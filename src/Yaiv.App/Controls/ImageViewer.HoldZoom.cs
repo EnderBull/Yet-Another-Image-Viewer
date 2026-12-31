@@ -9,6 +9,7 @@ namespace Yaiv.App.Controls;
 public sealed partial class ImageViewer
 {
     private Pointer? _holdPointer;
+    private bool _middleHold;
     private NativeViewport _beforeHold;
     private NativeViewport _holdArea;
     private Point _holdPoint;
@@ -35,6 +36,7 @@ public sealed partial class ImageViewer
             return false;
         }
         StopAnimation();
+        _middleHold = e.GetCurrentPoint(Host).Properties.PointerUpdateKind == PointerUpdateKind.MiddleButtonPressed;
         _holdPointer = e.Pointer;
         _beforeHold = _viewport;
         _holdArea = visible;

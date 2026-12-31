@@ -9,7 +9,9 @@ internal enum ViewAction
     None, ToggleZoom, Previous, Next, Info, Fit, Actual, Width, RotateRight, RotateLeft,
     Borderless, FullScreen, Edit, Close,
     Gallery, First, Last, Tree, LockView, AstroGrid, Open, SaveAs, Print, CopyImage, CopyPath,
-    PlayPause, PreviousFrame, NextFrame, Settings, FullScreenInfo, LiveStop, LiveMute, LiveCycle
+    PlayPause, PreviousFrame, NextFrame, Settings, FullScreenInfo, LiveStop, LiveMute, LiveCycle,
+    // Mouse-only gesture, outside the keyboard action table.
+    MiddleHoldZoom = 1000
 }
 
 internal enum EscapeAction { Back, Close, None }
@@ -33,6 +35,19 @@ internal sealed class ViewerBindings
             ViewAction.LiveStop, ViewAction.LiveMute, ViewAction.LiveCycle])
     ];
     internal static readonly string[] EscapeNames = ["返回缩略图库（默认）", "直接关闭当前窗口", "无操作"];
+    internal const int Middle = 1;
+    internal bool MiddleHoldZoom => Mouse[Middle] == ViewAction.MiddleHoldZoom;
+    internal static readonly string[] MiddleButtonNames = [Names[0], "按住临时放大", .. Names.Skip(1)];
+    internal int MiddleButtonIndex
+    {
+        get => MiddleHoldZoom ? 1 : Mouse[Middle] == ViewAction.None ? 0 : (int)Mouse[Middle] + 1;
+        set => Mouse[Middle] = value switch
+        {
+            0 => ViewAction.None,
+            1 => ViewAction.MiddleHoldZoom,
+            _ => (ViewAction)(value - 1)
+        };
+    }
     internal const int SingleClick = 4;
     internal static readonly string[] MouseNames = ["左键双击图片", "中键", "后退侧键", "前进侧键", "左键操作"];
     // Keep the saved action ID in slot 4. Only the left-button binding changes semantics.
@@ -191,6 +206,8 @@ internal sealed class ViewerBindings
         if (Mouse?.Length == SingleClick) Mouse = [.. Mouse, ViewAction.None];
         if (Mouse == null || Mouse.Length != MouseNames.Length || Mouse.Any(m => !Enum.IsDefined(m)))
             Mouse = defaults.Mouse;
+        for (int i = 0; i < Mouse.Length; i++)
+            if (i != Middle && Mouse[i] == ViewAction.MiddleHoldZoom) Mouse[i] = defaults.Mouse[i];
         if (Mouse[SingleClick] != ViewAction.None) DragPictureOut = false;
     }
 }

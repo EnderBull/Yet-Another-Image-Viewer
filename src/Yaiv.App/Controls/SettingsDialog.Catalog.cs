@@ -150,19 +150,26 @@ internal static partial class SettingsDialog
             group="鼠标左键";
             Choice("Mouse4,DragPictureOut","左键操作",ViewerBindings.LeftButtonNames,()=>keys.LeftButtonIndex,i=>keys.LeftButtonIndex=i,
                 "拖出图片 复制 拖拽 按住临时放大 文件夹 文档","整图拖出复制，放大后平移。无边框按 Alt 拖窗。");
-            string ZoomReason()=>keys.HoldZoom?"":"将左键设为「按住临时放大」后可用";
-            Choice("HoldZoomFactor","临时放大倍率",ViewerBindings.HoldFactorNames,()=>Array.IndexOf(ViewerBindings.HoldFactors,keys.HoldZoomFactor),
-                i=>keys.HoldZoomFactor=ViewerBindings.HoldFactors[i],"倍数","",ZoomReason);
-            Toggle("HideCursorOnHold","临时放大时隐藏鼠标指针",()=>keys.HideCursorOnHold,v=>keys.HideCursorOnHold=v,"光标","",ZoomReason);
             LiveHold();
             for(int slot=0;slot<ViewerBindings.SingleClick;slot++)
             {
                 int index=slot;
-                if(index==1) group="中键与侧键";
+                if (index == ViewerBindings.Middle)
+                {
+                    group = "中键与侧键";
+                    Choice("Mouse1", "中键", ViewerBindings.MiddleButtonNames, () => keys.MiddleButtonIndex,
+                        i => keys.MiddleButtonIndex = i, "按住临时放大 滚轮按下");
+                    continue;
+                }
                 Choice("Mouse"+index,ViewerBindings.MouseNames[index],ViewerBindings.Names,()=>(int)keys.Mouse[index],
                     i=>keys.Mouse[index]=(ViewAction)i,"",index==2?"侧键设为无操作时，后退返回图库，前进重开原图。":"",
                     ()=>index==0 && keys.HoldZoom?"临时放大期间停用双击":"");
             }
+            group = "按住临时放大";
+            string ZoomReason()=>keys.HoldZoom || keys.MiddleHoldZoom ? "" : "请先为左键或中键选择「按住临时放大」";
+            Choice("HoldZoomFactor","临时放大倍率",ViewerBindings.HoldFactorNames,()=>Array.IndexOf(ViewerBindings.HoldFactors,keys.HoldZoomFactor),
+                i=>keys.HoldZoomFactor=ViewerBindings.HoldFactors[i],"倍数","",ZoomReason);
+            Toggle("HideCursorOnHold","临时放大时隐藏鼠标指针",()=>keys.HideCursorOnHold,v=>keys.HideCursorOnHold=v,"光标","",ZoomReason);
             group="滚轮";
             Choice("Wheel","鼠标滚轮",["以指针为中心缩放","切换上一张 / 下一张","上下滚动图片"],()=>(int)B.Wheel,i=>B.Wheel=(WheelAction)i,
                 "长图","Ctrl + 滚轮始终缩放。");

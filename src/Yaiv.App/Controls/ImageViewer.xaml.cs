@@ -2422,7 +2422,8 @@ public sealed partial class ImageViewer : UserControl
         };
         if (slot >= 0)
         {
-            RunMouse(slot, point.Position);
+            // The window starts hold gestures using the unobscured image area.
+            if (slot != ViewerBindings.Middle || !Bindings.MiddleHoldZoom) RunMouse(slot, point.Position);
             e.Handled = true;
             return;
         }
@@ -2444,7 +2445,7 @@ public sealed partial class ImageViewer : UserControl
         if (_holdPointer is { } pointer)
         {
             if (e.Pointer.PointerId != pointer.PointerId) return;
-            if (!point.Properties.IsLeftButtonPressed) EndHoldZoom();
+            if (!(_middleHold ? point.Properties.IsMiddleButtonPressed : point.Properties.IsLeftButtonPressed)) EndHoldZoom();
             else if (position != _holdPoint) FollowHoldZoom(position);
             e.Handled = true;
             return;
