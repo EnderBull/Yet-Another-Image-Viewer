@@ -50,7 +50,18 @@
 #define Extension ""
 #define FormatProgId(int Index) "Yaiv.Image." + FormatKey(Index)
 
+#define SharedKey "Software\YetAnotherImageViewer\SharedThumbnails"
+#ifdef SharedThumbnailSetup
+#define ProviderRoot "HKLM64"
+#define ProviderDir "{app}\" + BuildId
+#define ProviderCheck "Check: not ReusePayload"
+#include "shared-thumbnails.iss"
+#else
+#define ProviderRoot "HKCU64"
+#define ProviderDir "{app}\shell"
+#define ProviderCheck "Tasks: assoc; Check: PersonalThumbnails"
 [Setup]
+DisableFinishedPage=yes
 AppId={{8C9E5A34-5D4F-4E9B-9A2E-7C6B4D1E9F20}
 AppName={#MyAppName}
 AppVersion={#MyAppVersion}
@@ -58,9 +69,13 @@ AppVerName=盯帧 {#MyAppVersion}
 AppPublisher=Yet Another Image Viewer Contributors
 AppPublisherURL={#PublisherUrl}
 DefaultDirName={autopf}\YetAnotherImageViewer
+SetupMutex=Global\Yaiv.Viewer.Setup.1
+DisableDirPage=no
+UsePreviousAppDir=yes
 DefaultGroupName=盯帧
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+PrivilegesRequiredOverridesAllowed=commandline
+UsePreviousPrivileges=no
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0.22000
@@ -82,35 +97,53 @@ Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 chinesesimplified.DesktopShortcut=创建桌面快捷方式
-chinesesimplified.RegisterAssociations=注册图片右键「打开方式」与 Windows 默认应用候选
+chinesesimplified.RegisterAssociations=注册图片打开方式和盯帧缩略图
 english.DesktopShortcut=Create a desktop shortcut
-english.RegisterAssociations=List Yaiv in Open with and Windows Default apps for supported images
+english.RegisterAssociations=Register Open with and Yaiv thumbnails
 chinesesimplified.AssociatedImageType=%1 图像
 english.AssociatedImageType=%1 image
 english.InstallingDotNet10=Installing .NET 10 x64 Runtime...
 english.DotNet10InstallFailed=Unable to install the .NET 10 x64 Runtime (code %1).
 english.DotNet10RuntimeMissing=The .NET 10 x64 Runtime was still missing after installation (code %1).
 
+chinesesimplified.ThumbnailLimited=盯帧主程序已安装。共享缩略图组件未能安装或更新，资源管理器中部分图片可能只显示图标。可重新运行安装程序并允许管理员授权。
+english.ThumbnailLimited=Yaiv is installed. Shared thumbnail support could not be installed or updated. Some images may show only icons. Run Setup again and approve elevation to retry.
+chinesesimplified.ThumbnailRetained=未能释放共享缩略图组件，本次保留其安装记录。
+english.ThumbnailRetained=The shared thumbnail components could not be released. Their installation record was kept.
+chinesesimplified.MigrationCheck=迁移个人版需要注册图片打开方式和盯帧缩略图。请选择此任务，并确保新版安装目录与旧版分开。
+english.MigrationCheck=To migrate, select Open with and Yaiv thumbnails and use a separate installation directory.
+
+chinesesimplified.UnsafeDestination=请在本地固定磁盘选择独立的程序文件夹。请避开系统、设置、共享组件和其他安装目录，迁移时也不能选择原目录的上级或子目录。
+english.UnsafeDestination=Choose a separate folder on a local fixed drive. Avoid system, settings, shared component and other installation directories, including their parents and subfolders.
+chinesesimplified.DestinationConflict=所选文件夹已有同名文件。为避免覆盖，请返回并选择一个空文件夹。
+english.DestinationConflict=The selected folder contains a conflicting file. Go back and choose an empty folder.
+chinesesimplified.MoveCheck=无法安全迁移。请勾选注册图片打开方式和缩略图，选择空的新目录，并确认原安装和卸载文件完整。也可以返回原路径就地升级。
+english.MoveCheck=To relocate, select Open with and thumbnails, choose an empty destination and check that the previous installation is intact. You can also upgrade in place.
+chinesesimplified.MovePartial=新版已安装。迁移检查未通过，或部分旧文件被占用或已修改，已保留相关文件。请勿运行旧卸载程序。原目录为 %1
+english.MovePartial=The new viewer is installed. Checks failed or some old files were locked or modified. Retained files are in %1. Do not run the old uninstaller.
+
+chinesesimplified.SharedRepair=同时安装或修复系统级缩略图组件（管理员授权，仅在个人版缩略图异常时选择）
+english.SharedRepair=Install or repair system thumbnails too (administrator access, only for missing thumbnails)
+chinesesimplified.LegacyShell=此电脑还有旧版全用户安装。请先升级全用户版，再修复系统级缩略图。个人版仍保留当前用户组件。
+english.LegacyShell=Upgrade the existing all-users installation before repairing system thumbnails. Per-user components were kept.
+
 [Tasks]
 Name: "desktopicon"; Description: "{cm:DesktopShortcut}"; Flags: unchecked
-Name: "assoc"; Description: "{cm:RegisterAssociations}"
+Name: "assoc"; Description: "{cm:RegisterAssociations}"; Flags: checkablealone
+
+Name: "assoc\shared"; Description: "{cm:SharedRepair}"; Flags: unchecked dontinheritcheck checkedonce; Check: PersonalThumbnails
 
 [Files]
+#include "thumbnail-files.iss"
 Source: "{#DotNetRuntimeInstaller}"; DestName: "dotnet-runtime-10-win-x64.exe"; Flags: dontcopy
 Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
-; Explorer can keep an older DLL loaded. Each distinct binary gets its own
-; path tracked by the uninstaller.
-Source: "{#JpegThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#JpegThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#AstroRawThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AstroRawThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#AvifWebpThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#AvifWebpThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#PngThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PngThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#TiffThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#TiffThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#ExtendedThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#ExtendedThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#StageDir}\Yaiv.Gpr.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#StageDir}\Yaiv.Svg.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#StageDir}\Yaiv.Vector.exe"; DestDir: "{app}\shell"; Flags: ignoreversion uninsrestartdelete; Tasks: assoc; Check: not IsArm64
-Source: "{#PhotoshopThumbnailSource}"; DestDir: "{app}\shell"; DestName: "{#PhotoshopThumbnailFileName}"; Flags: onlyifdoesntexist uninsrestartdelete; Tasks: assoc; Check: not IsArm64
+Source: "{#SharedInstaller}"; DestName: "Yaiv.ShellSetup.exe"; Flags: dontcopy
+Source: "{#ViewerManifest}"; DestDir: "{app}"; Flags: ignoreversion; Check: not IncludeLocalFiles
+Source: "{#PersonalManifest}"; DestDir: "{app}"; DestName: "Yaiv.Files.sha256"; Flags: ignoreversion; Check: IncludeLocalFiles
+Source: "{#PersonalManifest}"; Flags: dontcopy
+Source: "{#ViewerManifest}"; Flags: dontcopy
+Source: "{#KnownManifest}"; Flags: dontcopy
 #sub InstallFormatIcon
 #if FormatKey(FormatIndex) != "SVGZ"
 Source: "format-icons\{#FormatIcon(FormatIndex)}.ico"; DestDir: "{app}\format-icons"; Flags: ignoreversion; Tasks: assoc
@@ -123,6 +156,7 @@ Name: "{group}\盯帧"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{app}"
 Name: "{autodesktop}\盯帧"; Filename: "{app}\{#MyAppExe}"; WorkingDir: "{app}"; Tasks: desktopicon
 
 [Registry]
+Root: HKA; Subkey: "Software\YetAnotherImageViewer\Installation"; ValueType: string; ValueName: "YaivManifest"; ValueData: "{code:InstalledInventoryHash}"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Yaiv.exe"; ValueType: string; ValueData: "{app}\Yaiv.exe"; Tasks: assoc; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Microsoft\Windows\CurrentVersion\App Paths\Yaiv.exe"; ValueType: string; ValueName: "Path"; ValueData: "{app}"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Applications\Yaiv.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "盯帧"; Tasks: assoc; Flags: uninsdeletekey
@@ -178,56 +212,7 @@ Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT"; ValueType: string; ValueDa
 Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT\DefaultIcon"; ValueType: string; ValueData: """{app}\{#MyAppExe}"",0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\Yaiv.Comic.CBT\shell\open\command"; ValueType: string; ValueData: """{app}\Yaiv.exe"" ""%1"""; Tasks: assoc
 
-; Attach handlers to Yaiv's own ProgIDs. ARM64 Explorer keeps the Windows handler.
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv JPEG Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#JpegThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#JpegThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\Yaiv.Image.JPEG\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#JpegThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-
-#sub RegisterAstroRawThumbnail
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}"; ValueType: string; ValueData: "Yaiv Astronomy and RAW Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#AstroRawThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AstroRawClsid(AstroRawIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\{#AstroRawProgId(AstroRawIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#AstroRawClsid(AstroRawIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-#endsub
-#for {AstroRawIndex = 0; AstroRawIndex < DimOf(AstroRawTypes); AstroRawIndex++} RegisterAstroRawThumbnail
-
-#sub RegisterAvifWebpThumbnail
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}"; ValueType: string; ValueData: "Yaiv AVIF and WebP Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#AvifWebpThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#AvifWebpClsid(AvifWebpIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\{#AvifWebpProgId(AvifWebpIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#AvifWebpClsid(AvifWebpIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-#endsub
-#for {AvifWebpIndex = 0; AvifWebpIndex < DimOf(AvifWebpTypes); AvifWebpIndex++} RegisterAvifWebpThumbnail
-
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PngThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv PNG Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PngThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#PngThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PngThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\Yaiv.Image.PNG\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#PngThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}"; ValueType: string; ValueData: "Yaiv TIFF Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#TiffThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#TiffThumbnailClsid}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\Yaiv.Image.TIFF\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#TiffThumbnailClsid}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-
-#sub RegisterPhotoshopThumbnail
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}"; ValueType: string; ValueData: "Yaiv Photoshop Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#PhotoshopThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#PhotoshopClsid(PhotoshopIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\{#PhotoshopProgId(PhotoshopIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#PhotoshopClsid(PhotoshopIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-#endsub
-#for {PhotoshopIndex = 0; PhotoshopIndex < DimOf(PhotoshopTypes); PhotoshopIndex++} RegisterPhotoshopThumbnail
-
-#sub RegisterExtendedThumbnail
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#ExtendedClsid(ExtendedIndex)}}"; ValueType: string; ValueData: "Yaiv Extended Thumbnail Provider"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#ExtendedClsid(ExtendedIndex)}}\InprocServer32"; ValueType: string; ValueData: "{app}\shell\{#ExtendedThumbnailFileName}"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\CLSID\{{{#ExtendedClsid(ExtendedIndex)}}\InprocServer32"; ValueType: string; ValueName: "ThreadingModel"; ValueData: "Apartment"; Tasks: assoc; Check: not IsArm64
-Root: HKA; Subkey: "Software\Classes\{#ExtendedProgId(ExtendedIndex)}\ShellEx\{{{#ThumbnailProviderIid}}"; ValueType: string; ValueData: "{{{#ExtendedClsid(ExtendedIndex)}}"; Flags: uninsdeletekey; Tasks: assoc; Check: not IsArm64
-#endsub
-#for {ExtendedIndex = 0; ExtendedIndex < DimOf(ExtendedTypes); ExtendedIndex++} RegisterExtendedThumbnail
-
-[Run]
-Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,盯帧}"; WorkingDir: "{app}"; Flags: nowait postinstall skipifsilent; Check: not NeedsDotNet10Runtime
+#include "thumbnail-classes.iss"
 
 [Code]
 const
@@ -236,6 +221,29 @@ const
 
 var
   RuntimeNeedsRestart: Boolean;
+
+  MigrationReady: Boolean;
+
+#include "migration-paths.iss"
+
+function Migrating(): Boolean;
+begin
+  Result := IsAdminInstallMode and (ExpandConstant('{param:YAIVPREVIOUS|}') <> '');
+end;
+
+function PersonalThumbnails(): Boolean;
+begin
+  Result := not IsAdminInstallMode and not IsArm64;
+end;
+
+#include "thumbnail-client.iss"
+
+function GetCustomSetupExitCode(): Integer;
+begin
+  Result := 0;
+  if Migrating and not MigrationReady then Result := 20;
+  if MoveIncomplete then Result := 23;
+end;
 
 function HasDotNet10In(const SharedDir: String): Boolean;
 var
@@ -331,7 +339,14 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  Result := '';
+  Result := PrepareMove;
+  if Result <> '' then Exit;
+  if Migrating and (not WizardIsTaskSelected('assoc') or IsArm64 or
+     not IsPlainPath(WizardDirValue) or Overlap(WizardDirValue, ExpandConstant('{param:YAIVPREVIOUS|}'))) then
+  begin
+    Result := CustomMessage('MigrationCheck');
+    Exit;
+  end;
   if not WizardSilent then
     Result := InstallDotNet10();
 end;
@@ -340,3 +355,4 @@ function NeedRestart(): Boolean;
 begin
   Result := RuntimeNeedsRestart;
 end;
+#endif

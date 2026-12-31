@@ -259,6 +259,8 @@ internal static partial class SettingsDialog
             page=10;
             group="盯帧";
             Add("@about","关于盯帧",()=>CreateAboutCard(LoadAppIcon()),"版本 GitHub",wide:true);
+            group="资源管理器";
+            Add("@thumbnails","缩略图检测与修复",CreateThumbnailCheck,"资源管理器 注册 安装 修复 TIFF 缩略图",wide:true);
             group="检查更新";
             Add("CheckForUpdates,IgnoredRelease","软件更新",()=>CreateUpdateCard(B,_lifetime.Token,_owner,_window,Changed),"自动更新 忽略版本",wide:true);
         }
