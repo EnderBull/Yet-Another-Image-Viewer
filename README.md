@@ -293,6 +293,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 - [@MenYa-sky](https://github.com/MenYa-sky) 修复了 Windows 11 打印预览闪退（[PR #13](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/13)），并改进了资源管理器缩略图注册与安装迁移（[PR #19](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/19)）。
 - [@y-g-jiang](https://github.com/y-g-jiang) 让盯帧能够完整解码使用 JPEG XL 压缩的 DNG，并新增「复制文件」右键菜单项（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）。
 - [@ZacharyHu0](https://github.com/ZacharyHu0) 实现了 iPhone HDR HEIC 增益图解析与合成，以及实况照片播放和长曝光等功能（[PR #18](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/18)）。
+- [@ciscotr](https://github.com/ciscotr) 持续跟进[全屏与图库切换时的闪烁问题](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/9)，并提出了[跨文件夹连续浏览](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/5)和[按住鼠标临时放大](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/15)等建议。
 
 ## 开源协议
 
