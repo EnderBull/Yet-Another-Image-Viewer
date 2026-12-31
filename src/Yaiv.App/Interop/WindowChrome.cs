@@ -155,6 +155,8 @@ internal static partial class WindowChrome
 
     // Only the foreground viewer can cover the taskbar. Don't acquire
     // ownership of a pre-existing topmost flag or activate a background app.
+    internal static bool IsForeground(nint hwnd) => GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0;
+
     internal static bool RaiseActiveFullscreen(nint hwnd) =>
         GetForegroundWindow() == hwnd && IsIconic(hwnd) == 0 &&
         (GetWindowLongPtr(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&

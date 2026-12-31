@@ -16,6 +16,20 @@ $hold = $binding.GetType().GetProperty('HoldZoom', $instance)
 if ($hold.GetValue($binding) -or $binding.Mouse[0] -ne 'ToggleZoom' -or
     $binding.HoldZoomFactor -ne 3 -or !$binding.HideCursorOnHold) { throw 'defaults' }
 $dir = New-Item -ItemType Directory -Path "$trial/YetAnotherImageViewer" -Force
+$browse = $settings.Browse
+if (!$browse.LiveAutoPlay -or !$browse.LiveAutoMuted -or $browse.LivePhotoMuted -or !$browse.LiveHold -or
+    $browse.LivePhotoEffect -ne 0 -or ($binding.Keys[30..32] -join ',') -ne '544,77,76') { throw 'live defaults' }
+$legacy = $binding.Keys[0..29]
+$legacy[4] = 77
+$legacy[25] = 0
+@{Browse=@{LiveAutoPlay=$false;LiveHold=$false;LiveAutoMuted=$false;LivePhotoMuted=$true;
+    LivePhotoEffect=2;Bindings=@{Keys=$legacy;DragPictureOut=$true}}} |
+    ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$dir/settings.json"
+$custom = $load.Invoke($null, @()).Browse.Clone()
+if ($custom.LiveAutoPlay -or $custom.LiveHold -or $custom.LiveAutoMuted -or !$custom.LivePhotoMuted -or
+    $custom.LivePhotoEffect -ne 2 -or !$custom.Bindings.DragPictureOut -or
+    ($custom.Bindings.Keys[4,25,30,31,32] -join ',') -ne '77,0,544,0,76') { throw 'live migration' }
+'PASS independent live settings and legacy M/Space overrides'
 foreach ($single in 'ToggleZoom', 'Next', 'None') {
     @{Browse=@{Bindings=@{Mouse=@('Info','None','Previous','Next',$single)}}} |
         ConvertTo-Json -Depth 6 | Set-Content -LiteralPath "$dir/settings.json"

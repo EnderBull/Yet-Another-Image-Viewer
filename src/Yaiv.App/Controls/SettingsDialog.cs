@@ -123,16 +123,37 @@ internal static partial class SettingsDialog
             fields.Children.Add(field);
         }
 
-        var liveToggle = new ToggleSwitch { Header = "识别实况照片", IsOn = browse.DetectLivePhotos };
+        var liveToggle = new ToggleSwitch { Header = "识别实况照片", IsOn = browse.DetectLivePhotos && browse.LivePhotoEffect != 4 };
         var liveMode = new ComboBox
         {
-            Header = "实况照片播放模式",
-            ItemsSource = new[] { "实况", "循环播放", "来回播放", "长曝光", "关闭实况" },
-            SelectedIndex = Math.Clamp(browse.LivePhotoEffect, 0, 4),
+            Header = "手动播放默认模式",
+            ItemsSource = new[] { "实况 Live", "循环播放", "来回播放", "长曝光" },
+            SelectedIndex = browse.LivePhotoEffect is >= 0 and <= 3 ? browse.LivePhotoEffect : 0,
             IsEnabled = liveToggle.IsOn,
         };
-        var liveMute = new CheckBox { Content = "实况播放静音", IsChecked = browse.LivePhotoMuted, IsEnabled = liveToggle.IsOn };
-        liveToggle.Toggled += (_, _) => liveMode.IsEnabled = liveMute.IsEnabled = liveToggle.IsOn;
+        var liveMute = new CheckBox { Content = "手动播放时静音", IsChecked = browse.LivePhotoMuted, IsEnabled = liveToggle.IsOn };
+        var liveAuto = new ToggleSwitch { Header = "自动播放（停留 0.5 秒后播放一次，随后恢复原图）", IsOn = browse.LiveAutoPlay };
+        var autoMute = new CheckBox { Content = "自动播放时静音", IsChecked = browse.LiveAutoMuted };
+        var liveHold = new CheckBox { Content = "左键长按播放实况照片", IsChecked = browse.LiveHold };
+        var mouseHold = new CheckBox { Content = liveHold.Content, IsChecked = browse.LiveHold };
+        void SyncHold(CheckBox target, CheckBox source)
+        {
+            if (target.IsChecked != source.IsChecked) target.IsChecked = source.IsChecked;
+        }
+        liveHold.Checked += (_, _) => SyncHold(mouseHold, liveHold);
+        liveHold.Unchecked += (_, _) => SyncHold(mouseHold, liveHold);
+        mouseHold.Checked += (_, _) => SyncHold(liveHold, mouseHold);
+        mouseHold.Unchecked += (_, _) => SyncHold(liveHold, mouseHold);
+        void UpdateLiveOptions()
+        {
+            liveAuto.IsEnabled = liveMode.IsEnabled = liveMute.IsEnabled = liveToggle.IsOn;
+            autoMute.IsEnabled = liveToggle.IsOn && liveAuto.IsOn;
+            liveHold.IsEnabled = mouseHold.IsEnabled = liveToggle.IsOn && !browse.Bindings.HoldZoom;
+            liveHold.Content = mouseHold.Content = browse.Bindings.HoldZoom
+                ? "左键长按播放（按住临时放大优先）" : "左键长按播放实况照片，松开恢复原图";
+        }
+        liveToggle.Toggled += (_, _) => UpdateLiveOptions();
+        liveAuto.Toggled += (_, _) => UpdateLiveOptions();
         var rawToggle = new ToggleSwitch
         {
             Header = "RAW 自动后台精解",
@@ -186,11 +207,11 @@ internal static partial class SettingsDialog
                 CreateCard(buttons + "毛玻璃", btnOpacityRow, btnBlurRow, btnBrightnessRow),
                 CreateCard(panels + "毛玻璃", panelOpacityRow, panelBlurRow, panelBrightnessRow)]),
             ("浏览与操控", "\uE962", [CreateCard("看图与文件", enlarge, zoomMap, mapOpacityRow, recycle, rawToggle, folders, folderNote),
-                CreateCard("实况照片", liveToggle, liveMode, liveMute),
+                CreateCard("实况照片", liveToggle, liveAuto, autoMute, liveMode, liveMute, liveHold),
                 CreateCard("网络文件删除", smb, quickSmb,
                     WrappedText("不经过 Windows 回收站，无法用 Ctrl+Z 撤回，文件可能永久丢失。图库和右键删除始终确认。")),
                 CreateCard("底部缩略图栏（胶片条）", dockToggle, dockSlider)]),
-            ("快捷键与鼠标", "\uE765", CreateBindingsPage(browse.Bindings, wheelRadios, autoWidth)),
+            ("快捷键与鼠标", "\uE765", CreateBindingsPage(browse.Bindings, wheelRadios, autoWidth, mouseHold, UpdateLiveOptions)),
             ("缓存管理", "\uE7F8", [CreateCard("本地缩略图磁盘缓存", thumbSection.Element),
                 CreateCard("内存与预读缓存", cacheSection.Element)]),
             ("关于", "\uE946", [CreateAboutCard(icon), CreateUpdateCard(browse, updates.Token, () => { ((MainWindow)owner).QueueUpdateAfterSettings(); window.SaveAndClose(); }), shortcutHost]));
@@ -233,6 +254,9 @@ internal static partial class SettingsDialog
         browse.FullScreenEdge = edge.IsChecked == true;
         browse.FullScreenInfo = photoInfo.IsChecked == true;
         browse.DetectLivePhotos = liveToggle.IsOn;
+        browse.LiveAutoPlay = liveAuto.IsOn;
+        browse.LiveAutoMuted = autoMute.IsChecked == true;
+        browse.LiveHold = liveHold.IsChecked == true;
         browse.LivePhotoEffect = liveMode.SelectedIndex;
         browse.LivePhotoMuted = liveMute.IsChecked == true;
         browse.RawAutoRefine = rawToggle.IsOn;

@@ -18,9 +18,56 @@ public sealed partial class MainWindow
     private PicturePress? _picturePress, _firstClick;
     private Microsoft.UI.Dispatching.DispatcherQueueTimer? _clickTimer;
 
+    private uint? _holdPointer;
+    private bool _holdDue;
+    private Microsoft.UI.Dispatching.DispatcherQueueTimer? _liveHoldTimer;
+    private bool LiveHoldEnabled => AppConfig.Browse.LiveHold && !Viewer.Bindings.HoldZoom &&
+        (_liveSource != null || _liveProbe != null);
+
+    private void ArmLiveHold(PointerRoutedEventArgs e)
+    {
+        if (_holdPointer != null) CancelLiveHold();
+        if (!LiveHoldEnabled || Viewer.Pannable || Viewer.ShowingAstroGrid || _playing) return;
+        _holdPointer = e.Pointer.PointerId;
+        Microsoft.UI.Dispatching.DispatcherQueueTimer? timer = null;
+        timer = CreateTimer(TimeSpan.FromMilliseconds(300), () =>
+        {
+            if (_liveHoldTimer == timer) BeginLiveHold();
+        });
+        _liveHoldTimer = timer;
+        timer.Start();
+    }
+
+    private void BeginLiveHold()
+    {
+        if (_holdPointer == null || !LiveHoldEnabled || !CanPreviewLive) return;
+        _holdDue = true;
+        if (_liveSource == null) return;
+        _picturePress = _firstClick = null;
+        _clickTimer?.Stop();
+        if (_livePlaying && _liveTrigger == LiveTrigger.Automatic && !Viewer.LivePaused)
+        {
+            _liveTrigger = LiveTrigger.Hold;
+            Viewer.HoldLiveEnd = true;
+            _liveMuted = AppConfig.Browse.LivePhotoMuted;
+            Viewer.SetLiveMuted(_liveMuted);
+            UpdateImageTools();
+        }
+        else StartLiveEffect(LiveTrigger.Hold);
+    }
+
+    private void CancelLiveHold()
+    {
+        _liveHoldTimer?.Stop();
+        _liveHoldTimer = null;
+        _holdPointer = null;
+        _holdDue = false;
+        if (_liveTrigger == LiveTrigger.Hold) StopLivePhotoPlayback();
+    }
+
     private bool ClickAllowed => _viewerMode && !_editing && !_editorStarting && !_closing &&
         !AnyDialogOpen && !HasViewerPopup && Viewer.HasPresentedImage &&
-        (Viewer.Bindings.Mouse[ViewerBindings.SingleClick] != ViewAction.None || Viewer.Bindings.DragPictureOut);
+        (Viewer.Bindings.Mouse[ViewerBindings.SingleClick] != ViewAction.None || Viewer.Bindings.DragPictureOut || LiveHoldEnabled);
 
     private void StartPictureClick(object sender, PointerRoutedEventArgs e)
     {
@@ -33,9 +80,11 @@ public sealed partial class MainWindow
         var root = e.GetCurrentPoint(RootGrid).Position;
         if (_displayMode == 1 && (root.X < 6 || root.Y < 6 ||
             root.X >= RootGrid.ActualWidth - 6 || root.Y >= RootGrid.ActualHeight - 6)) return;
+        ArmLiveHold(e);
         if (Viewer.Bindings.DragPictureOut)
         {
             ArmPictureDrag(e, pt.Position);
+            if (_pictureDrag == null) CancelLiveHold();
             return;
         }
         if (Viewer.Bindings.HoldZoom)
@@ -45,6 +94,8 @@ public sealed partial class MainWindow
                 e.Handled = true;
             return;
         }
+        if (_holdPointer != null && _displayMode != 1 && !Viewer.PictureSurface.CapturePointer(e.Pointer))
+            CancelLiveHold();
         _picturePress = new(e.Pointer.PointerId, pt.Position, Environment.TickCount64,
             _sequence, _displayMode, RootGrid.XamlRoot.RasterizationScale);
     }
@@ -58,11 +109,15 @@ public sealed partial class MainWindow
         if (_picturePress is not { } p || p.Id != e.Pointer.PointerId) return;
         var point = e.GetCurrentPoint(Viewer).Position;
         if (BeyondDrag(point.X - p.Anchor.X, point.Y - p.Anchor.Y, p.Scale))
+        {
             _picturePress = null;
+            CancelLiveHold();
+        }
     }
 
     private void CancelPictureClick()
     {
+        CancelLiveHold();
         CancelPictureDrag();
         _picturePress = _firstClick = null;
         _clickTimer?.Stop();
@@ -77,6 +132,8 @@ public sealed partial class MainWindow
             e.GetCurrentPoint(Viewer).Properties.PointerUpdateKind != Microsoft.UI.Input.PointerUpdateKind.LeftButtonReleased)
             return;
         var single = Viewer.Bindings.Mouse[ViewerBindings.SingleClick];
+        // The viewer handles native double taps when no single-click action is bound.
+        if (single == ViewAction.None) return;
         var twice = Viewer.Bindings.Mouse[0];
         if (twice == ViewAction.None) { ApplyClick(p, single); return; }
         var first = _firstClick;

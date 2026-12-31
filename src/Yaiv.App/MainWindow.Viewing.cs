@@ -297,7 +297,17 @@ public sealed partial class MainWindow
             case ViewAction.CopyImage when _currentPath is { } path: _ = CopyCurrentImageAsync(path, _sequence); break;
             case ViewAction.CopyPath: CopyCurrentPathToClipboard(); break;
             case ViewAction.PlayPause when _animation != null: ToggleAnimationPlayback(); break;
-            case ViewAction.PlayPause when _liveSource != null: ToggleLivePhotoPlayback(); break;
+            case ViewAction.PlayPause: ToggleLivePhotoPlayback(); break;
+            case ViewAction.LiveStop: StopLivePhotoPlayback(); break;
+            case ViewAction.LiveMute: ToggleLivePhotoMuted(); break;
+            case ViewAction.LiveCycle:
+                SelectLiveMode(_manualMode switch
+                {
+                    LivePhotoMode.Live => LivePhotoMode.Loop,
+                    LivePhotoMode.Loop => LivePhotoMode.Bounce,
+                    _ => LivePhotoMode.Live
+                });
+                break;
             case ViewAction.PreviousFrame when _animation != null: StepAnimation(-1); break;
             case ViewAction.NextFrame when _animation != null: StepAnimation(1); break;
             case ViewAction.Settings: _ = ShowSettingsAsync(); break;
@@ -704,7 +714,7 @@ public sealed partial class MainWindow
         var r = drag.Bounds;
         if (drag.Horizontal == 0 && drag.Vertical == 0)
         {
-            if (_picturePress != null) return;
+            if (_picturePress != null || _holdPointer != null) return;
             AppWindow.Move(new PointInt32(r.X + dx - (_frameRegion?.Visible.X ?? 0),
                 r.Y + dy - (_frameRegion?.Visible.Y ?? 0)));
         }
@@ -740,6 +750,7 @@ public sealed partial class MainWindow
         {
             if (Viewer.HoldingZoom)
             {
+                CancelLiveAuto();
                 if (_displayMode == 0) HideFilmstrip();
                 else HideFloatingBars();
             }
@@ -798,6 +809,7 @@ public sealed partial class MainWindow
         {
             _barPressed = false;
             if (_pictureDrag?.Pointer.PointerId == e.Pointer.PointerId) CancelPictureDrag();
+            if (_holdPointer == e.Pointer.PointerId) CancelLiveHold();
             FinishPictureClick(e);
             if (_frameDrag?.PointerId == e.Pointer.PointerId) EndFrameDrag();
             if (_displayMode != 0 && !AnyDialogOpen && !HasViewerPopup)
@@ -811,7 +823,11 @@ public sealed partial class MainWindow
         }), true);
         RootGrid.PointerCaptureLost += (_, e) =>
         {
-            if (_frameDrag?.PointerId == e.Pointer.PointerId) _frameDrag = null;
+            if (_frameDrag?.PointerId == e.Pointer.PointerId)
+            {
+                _frameDrag = null;
+                if (_holdPointer == e.Pointer.PointerId) CancelLiveHold();
+            }
         };
     }
 }

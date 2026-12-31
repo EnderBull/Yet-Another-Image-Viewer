@@ -11,7 +11,7 @@ namespace Yaiv.App.Controls;
 
 internal static partial class SettingsDialog
 {
-    private static UIElement[] CreateBindingsPage(ViewerBindings bindings, RadioButtons wheel, CheckBox autoWidth)
+    private static UIElement[] CreateBindingsPage(ViewerBindings bindings, RadioButtons wheel, CheckBox autoWidth, CheckBox liveHold, Action updateLive)
     {
         var defaults = new ViewerBindings();
         var mouse = new List<ComboBox>();
@@ -99,6 +99,7 @@ internal static partial class SettingsDialog
         pointer.Children.Add(hold);
         var dragNote = WrappedText("整张图片可见时，按住左键拖到文件夹可复制原文件，拖到支持图片的文档可插入图片。放大后优先平移，无边框窗口可按住 Alt 拖动窗口。");
         pointer.Children.Add(dragNote);
+        pointer.Children.Add(liveHold);
         var clickNote = WrappedText("其他左键操作在单击时触发。单击和双击动作不同时，单击会等待双击判定。拖动图片不会触发单击。");
         pointer.Children.Add(clickNote);
         void UpdateLeftButton()
@@ -107,6 +108,7 @@ internal static partial class SettingsDialog
             dragNote.Visibility = bindings.DragPictureOut ? Visibility.Visible : Visibility.Collapsed;
             clickNote.Visibility = bindings.HoldZoom || bindings.DragPictureOut ? Visibility.Collapsed : Visibility.Visible;
             mouse[0].IsEnabled = !bindings.HoldZoom;
+            updateLive();
         }
         left.SelectionChanged += (_, _) => UpdateLeftButton();
         UpdateLeftButton();

@@ -25,8 +25,9 @@ internal sealed class BounceStream
     private long _epoch, _period;
     private int _index;
 
-    internal static MediaStreamSource? Open(string path, CancellationToken token)
+    internal static MediaStreamSource? Open(string path, CancellationToken token, out long period)
     {
+        period = 0;
         try
         {
             var loop = new BounceStream();
@@ -73,6 +74,7 @@ internal sealed class BounceStream
             };
             stream.SampleRequested += loop.Next;
             stream.Closed += loop.Close;
+            period = loop._period;
             return stream;
         }
         catch (Exception ex) when (ex is COMException or ArgumentException or NotSupportedException or InvalidOperationException)

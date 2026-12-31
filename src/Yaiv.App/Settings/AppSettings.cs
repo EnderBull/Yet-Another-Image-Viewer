@@ -338,6 +338,9 @@ internal sealed class BrowseSettings
     public bool FullScreenInfo { get; set; }
     public bool DetectLivePhotos { get; set; } = true;
     public int LivePhotoEffect { get; set; }
+    public bool LiveAutoPlay { get; set; } = true;
+    public bool LiveAutoMuted { get; set; } = true;
+    public bool LiveHold { get; set; } = true;
     public bool LivePhotoMuted { get; set; }
     public PhotoFields FullScreenFields { get; set; } = PhotoFields.All;
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;

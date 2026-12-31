@@ -228,6 +228,11 @@ public sealed partial class MainWindow : Window
 
         Viewer.ViewChanged += (_, _) =>
         {
+            if ((_livePlaying || _liveProbe != null) && Viewer.Pannable)
+            {
+                CancelLiveAuto();
+                CancelLiveHold();
+            }
             SyncZoomControls();
             UpdateZoomMap();
         };
@@ -298,6 +303,7 @@ public sealed partial class MainWindow : Window
         {
             if (args.WindowActivationState == WindowActivationState.Deactivated)
             {
+                CancelLiveAuto();
                 ReleasePicture();
                 UpdateFullscreenLayer(false);
                 Viewer.EndHoldZoom();
@@ -2109,18 +2115,21 @@ public sealed partial class MainWindow : Window
         {
             string modeLabel = LiveModeLabel(_liveMode);
             LiveButtonText.Text = modeLabel;
-            LiveButtonIcon.Glyph = _livePlaying ? "\ue71a" : "\ue768";  // Stop : Play
-            string liveTip = _livePlaying ? $"停止 {modeLabel}"
+            bool video = Viewer.IsLivePhotoPlaying && _liveMode != LivePhotoMode.LongExposure;
+            LiveProgress.Visibility = video ? Visibility.Visible : Visibility.Collapsed;
+            LiveButtonIcon.Glyph = !_livePlaying || Viewer.LivePaused ? "\ue768" : video ? "\ue769" : "\ue71a";
+            string liveTip = Viewer.LivePaused ? $"继续 {modeLabel}" : video ? $"暂停 {modeLabel}"
+                : _livePlaying ? $"停止 {modeLabel}"
                 : _liveMode == LivePhotoMode.Off ? "Live 关闭（右键选择模式）"
                 : $"播放 {modeLabel}";
-            SetViewTip(LiveButton, liveTip, ViewAction.PlayPause);
+            SetViewTip(LiveButton, liveTip + " · 右键选择模式", ViewAction.PlayPause);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LiveButton, liveTip);
             bool liveHasSound = _liveMode == LivePhotoMode.Live;
             LiveMuteIcon.Glyph = (_liveMuted || !liveHasSound) ? "\ue74f" : "\ue767";  // Mute : Volume
             LiveMuteButton.IsEnabled = liveHasSound;
-            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(LiveMuteButton,
+            SetViewTip(LiveMuteButton,
                 !liveHasSound ? "仅 Live 模式有声音（Loop / Bounce / Long Exposure 静音）"
-                : _liveMuted ? "Live 声音：已静音（点击开启声音）" : "Live 声音：开（点击静音）");
+                : _liveMuted ? "Live 声音：已静音（点击开启声音）" : "Live 声音：开（点击静音）", ViewAction.LiveMute);
             Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LiveMuteButton, "切换 Live 声音");
         }
         if (animation)
@@ -2997,6 +3006,9 @@ public sealed partial class MainWindow : Window
             }
             bool liveChanged = updated.Browse.DetectLivePhotos != AppConfig.Browse.DetectLivePhotos ||
                 updated.Browse.LivePhotoEffect != AppConfig.Browse.LivePhotoEffect ||
+                updated.Browse.LiveAutoPlay != AppConfig.Browse.LiveAutoPlay ||
+                updated.Browse.LiveAutoMuted != AppConfig.Browse.LiveAutoMuted ||
+                updated.Browse.LiveHold != AppConfig.Browse.LiveHold ||
                 updated.Browse.LivePhotoMuted != AppConfig.Browse.LivePhotoMuted;
             bool displayChanged = AppConfig.Browse.WindowDisplay != updated.Browse.WindowDisplay;
             bool scrollChanged = AppConfig.Browse.Wheel != updated.Browse.Wheel || AppConfig.Browse.AutoWidth != updated.Browse.AutoWidth;
@@ -3030,7 +3042,7 @@ public sealed partial class MainWindow : Window
             if (liveChanged)
             {
                 ResetLivePhoto();
-                ReadLiveSettings();
+                _skipAuto = true;
                 if (_viewerMode && !_shownAnimated && _currentPath is { } livePath) StartLivePhotoProbe(livePath);
             }
             ApplyFilmstripSettings();

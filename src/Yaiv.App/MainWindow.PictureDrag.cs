@@ -29,12 +29,14 @@ public sealed partial class MainWindow
 
     private void OnPictureDragLost(object sender, PointerRoutedEventArgs e)
     {
+        if (_holdPointer == e.Pointer.PointerId) CancelLiveHold();
         if (_pictureDrag?.Pointer.PointerId == e.Pointer.PointerId) _pictureDrag = null;
     }
 
     private void CancelPictureDrag()
     {
         if (_pictureDrag is not { } drag) return;
+        CancelLiveHold();
         _pictureDrag = null;
         Viewer.PictureSurface.ReleasePointerCapture(drag.Pointer);
     }
@@ -49,7 +51,10 @@ public sealed partial class MainWindow
             CancelPictureDrag();
             return false;
         }
-        if (!BeyondDrag(pt.Position.X - drag.Anchor.X, pt.Position.Y - drag.Anchor.Y, drag.Scale)) return true;
+        double dx = pt.Position.X - drag.Anchor.X, dy = pt.Position.Y - drag.Anchor.Y;
+        if (_liveTrigger == LiveTrigger.Hold ? Math.Max(Math.Abs(dx), Math.Abs(dy)) < 12
+            : !BeyondDrag(dx, dy, drag.Scale)) return true;
+        if (_livePlaying || _liveProbe != null) StopLivePhotoPlayback();
         CancelPictureDrag();
         e.Handled = true;
         if (!BlockBookChanges() && IsShownFile(drag.Path, drag.Sequence)) _ = DragPictureAsync(drag, pt);

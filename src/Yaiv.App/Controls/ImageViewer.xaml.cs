@@ -236,6 +236,50 @@ public sealed partial class ImageViewer : UserControl
     }
 
     internal bool IsLivePhotoPlaying => _liveVisible;
+    internal bool HoldLiveEnd { get; set; }
+    internal bool LivePaused { get; private set; }
+    private long _livePausedAt, _bouncePeriod;
+
+    internal double LiveProgress
+    {
+        get
+        {
+            try
+            {
+                var session = (_liveActiveIsB ? _liveMediaPlayerB : _liveMediaPlayer)?.PlaybackSession;
+                if (session == null) return 0;
+                long ticks = session.Position.Ticks;
+                if (_bouncePeriod > 0) return (ticks % _bouncePeriod) / (double)_bouncePeriod;
+                return Math.Clamp(ticks / (double)Math.Max(1, session.NaturalDuration.Ticks), 0, 1);
+            }
+            catch (Exception ex) when (ex is COMException or InvalidOperationException) { return 0; }
+        }
+    }
+
+    internal bool ToggleLivePause()
+    {
+        var active = _liveActiveIsB ? _liveMediaPlayerB : _liveMediaPlayer;
+        if (active == null) return false;
+        var partner = _liveCrossfadeActive ? (_liveActiveIsB ? _liveMediaPlayer : _liveMediaPlayerB) : null;
+        try
+        {
+            if (LivePaused)
+            {
+                if (_liveCrossfadeActive) _liveCrossfadeStart += Stopwatch.GetTimestamp() - _livePausedAt;
+                active.Play();
+                partner?.Play();
+            }
+            else
+            {
+                _livePausedAt = Stopwatch.GetTimestamp();
+                active.Pause();
+                partner?.Pause();
+            }
+            LivePaused = !LivePaused;
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or InvalidOperationException) { return false; }
+    }
 
     /// <summary>
     /// Plays the paired Live Photo movie over the still image.
@@ -246,7 +290,7 @@ public sealed partial class ImageViewer : UserControl
     /// and transformed with the same viewport mapping as the software fallback image, so it stays
     /// aligned with the current zoom / pan / rotation. Returns false when the player cannot be created.
     /// </summary>
-    internal bool PlayLivePhoto(string moviePath, bool muted, LivePhotoPlayMode mode, MediaStreamSource? stream = null)
+    internal bool PlayLivePhoto(string moviePath, bool muted, LivePhotoPlayMode mode, MediaStreamSource? stream = null, long period = 0)
     {
         StopLivePhoto();
         try
@@ -266,6 +310,7 @@ public sealed partial class ImageViewer : UserControl
             player.MediaFailed += OnLiveMediaFailed;
             _liveMediaPlayer = player;
             _bounceFallback = stream == null ? null : moviePath;
+            _bouncePeriod = period;
             _liveMode = mode;
             _liveActiveIsB = false;
             _liveCrossfadeActive = false;
@@ -356,6 +401,8 @@ public sealed partial class ImageViewer : UserControl
         MediaPlayer? backup = _liveMediaPlayerB;
         _liveMediaPlayer = null;
         _bounceFallback = null;
+        HoldLiveEnd = LivePaused = false;
+        _bouncePeriod = 0;
         _liveMediaPlayerB = null;
         _liveVisible = false;
         _liveMode = LivePhotoPlayMode.Once;
@@ -421,7 +468,7 @@ public sealed partial class ImageViewer : UserControl
             // out. If the active clip still ends (timer stalled, or no cross-fade backup),
             // restart it from the head instead of stopping.
             MediaPlayer? active = _liveActiveIsB ? _liveMediaPlayerB : _liveMediaPlayer;
-            if (_liveMediaPlayerB is null || _liveCrossfadeActive || !ReferenceEquals(sender, active))
+            if (LivePaused || _liveMediaPlayerB is null || _liveCrossfadeActive || !ReferenceEquals(sender, active))
             {
                 return;
             }
@@ -442,6 +489,7 @@ public sealed partial class ImageViewer : UserControl
         }
         if (_liveMode == LivePhotoPlayMode.Once)
         {
+            if (HoldLiveEnd) return;
             StopLivePhoto();
             LivePlaybackEnded?.Invoke();
             return;
@@ -524,7 +572,7 @@ public sealed partial class ImageViewer : UserControl
     /// </summary>
     private void OnLiveLoopTick()
     {
-        if (!_liveVisible || _liveMode != LivePhotoPlayMode.Loop)
+        if (LivePaused || !_liveVisible || _liveMode != LivePhotoPlayMode.Loop)
         {
             return;
         }

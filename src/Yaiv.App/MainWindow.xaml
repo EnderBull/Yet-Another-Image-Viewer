@@ -582,13 +582,18 @@
                                     <ToggleMenuFlyoutItem x:Name="LiveModeBounceItem" Text="来回播放" Click="LiveModeItem_Click" />
                                     <ToggleMenuFlyoutItem x:Name="LiveModeLongItem" Text="长曝光" Click="LiveModeItem_Click" />
                                     <MenuFlyoutSeparator />
-                                    <ToggleMenuFlyoutItem x:Name="LiveModeOffItem" Text="关闭实况" Click="LiveModeItem_Click" />
+                                    <MenuFlyoutItem Text="将所选模式设为默认" Click="SaveLiveMode" />
+                                    <MenuFlyoutItem Text="停止播放并恢复原图" Click="LiveStop_Click" />
                                 </MenuFlyout>
                             </Button.ContextFlyout>
-                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
-                                <FontIcon x:Name="LiveButtonIcon" FontSize="12" Glyph="&#xE768;" />
-                                <TextBlock x:Name="LiveButtonText" FontSize="12" FontWeight="SemiBold" Text="Live" VerticalAlignment="Center" />
-                            </StackPanel>
+                            <Grid>
+                                <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                    <FontIcon x:Name="LiveButtonIcon" FontSize="12" Glyph="&#xE768;" />
+                                    <TextBlock x:Name="LiveButtonText" FontSize="12" FontWeight="SemiBold" Text="Live" VerticalAlignment="Center" />
+                                </StackPanel>
+                                <ProgressBar x:Name="LiveProgress" Maximum="1" Height="2" VerticalAlignment="Bottom"
+                                             Margin="0,0,0,-4" IsHitTestVisible="False" Visibility="Collapsed" />
+                            </Grid>
                         </Button>
                         <Button x:Name="LiveMuteButton"
                                 Click="LiveMuteButton_Click"

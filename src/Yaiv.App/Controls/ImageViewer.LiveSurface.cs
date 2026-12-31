@@ -87,7 +87,7 @@ public sealed partial class ImageViewer
                 try { _surface = MarshalInterface<IDirect3DSurface>.FromAbi(abi); }
                 finally { Marshal.Release(abi); }
                 player.VideoFrameAvailable += CopyVideo;
-                if (!backup) player.Play();
+                if (!backup && !viewer.LivePaused) player.Play();
             }
             catch (Exception ex)
             {
@@ -129,7 +129,7 @@ public sealed partial class ImageViewer
             {
                 player.IsVideoFrameServerEnabled = false;
                 Element.SetMediaPlayer(player);
-                if (viewer._liveActiveIsB == backup || viewer._liveCrossfadeActive) player.Play();
+                if (!viewer.LivePaused && (viewer._liveActiveIsB == backup || viewer._liveCrossfadeActive)) player.Play();
             }
             catch (Exception ex)
             {
