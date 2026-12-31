@@ -31,6 +31,8 @@
   <a href="#常用快捷键">快捷键</a>
   &nbsp;·&nbsp;
   <a href="#从源码构建">从源码构建</a>
+  &nbsp;·&nbsp;
+  <a href="CONTRIBUTING.md#贡献者致谢">贡献者致谢</a>
 </p>
 
 ![盯帧打开南迦巴瓦日照金山照片，右侧显示直方图和拍摄信息，下方显示胶片条](docs/screenshots/viewer.jpg)
@@ -286,12 +288,11 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 
 ## 贡献者致谢
 
-感谢各位贡献者在实际使用中发现问题、提供复现步骤并提交修复！
+感谢以下贡献者帮助改进盯帧！[查看详细贡献与参与方式](CONTRIBUTING.md#贡献者致谢)
 
-- [@MenYa-sky](https://github.com/MenYa-sky)（[PR #13](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/13)）定位并修复了以管理员身份运行盯帧时，Windows 11 原生打印预览一闪即退的问题。
-- [@y-g-jiang](https://github.com/y-g-jiang)（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）为使用 JPEG XL 压缩的 DNG 增加完整解码支持，解决部分照片打不开或只能看到小预览的问题，并在单图右键菜单中加入「复制文件」。
-- [@ZacharyHu0](https://github.com/ZacharyHu0)（[PR #18](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/18)）贡献了 iPhone HDR HEIC 增益图解析与合成，以及实况照片播放、循环、来回播放和长曝光功能。
-- [@MenYa-sky](https://github.com/MenYa-sky)（[PR #19](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/19)）贡献了资源管理器缩略图注册修复、安装目录迁移和个人版转全用户版的交接与回滚机制。
+- [@MenYa-sky](https://github.com/MenYa-sky) 修复了 Windows 11 打印预览闪退（[PR #13](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/13)），并改进了资源管理器缩略图注册与安装迁移（[PR #19](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/19)）。
+- [@y-g-jiang](https://github.com/y-g-jiang) 让盯帧能够完整解码使用 JPEG XL 压缩的 DNG，并新增「复制文件」右键菜单项（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）。
+- [@ZacharyHu0](https://github.com/ZacharyHu0) 实现了 iPhone HDR HEIC 增益图解析与合成，以及实况照片播放和长曝光等功能（[PR #18](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/18)）。
 
 ## 开源协议
 
