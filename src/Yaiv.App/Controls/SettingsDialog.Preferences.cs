@@ -238,6 +238,9 @@ internal static partial class SettingsDialog
             grid.ColumnDefinitions.Add(new ColumnDefinition());
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var star = IconButton("\uE734", "收藏或取消收藏 " + entry.Name);
+            var clear = new Microsoft.UI.Xaml.Media.SolidColorBrush(Microsoft.UI.Colors.Transparent);
+            grid.Background = clear;
+            grid.CornerRadius = new CornerRadius(4);
             bool over = false;
             void Star()
             {
@@ -247,8 +250,13 @@ internal static partial class SettingsDialog
             }
             Star();
             _sync.Add(Star);
-            grid.PointerEntered += (_,_) => { over = true; Star(); };
-            grid.PointerExited += (_,_) => { over = false; Star(); };
+            grid.PointerEntered += (_,_) =>
+            {
+                grid.Background = (Microsoft.UI.Xaml.Media.Brush)Application.Current.Resources["SubtleFillColorSecondaryBrush"];
+                over = true;
+                Star();
+            };
+            grid.PointerExited += (_,_) => { grid.Background = clear; over = false; Star(); };
             star.GotFocus += (_,_) => Star();
             star.LostFocus += (_,_) => Star();
             star.IsEnabled = _library.Warning == null;
@@ -272,8 +280,23 @@ internal static partial class SettingsDialog
             content.ColumnDefinitions.Add(new ColumnDefinition());
             if (!entry.Wide)
             {
-                content.ColumnDefinitions.Add(new ColumnDefinition { Width = editor is ToggleSwitch
-                    ? GridLength.Auto : new GridLength(entry.Page == 5 ? 1.6 : 1, GridUnitType.Star) });
+                if (editor is ComboBox or ToggleSwitch)
+                {
+                    // Keep the editor aligned even when Undo appears or the window is maximized.
+                    grid.ColumnDefinitions[1].MaxWidth = 544;
+                    grid.ColumnDefinitions[2].Width = new GridLength(28);
+                    content.ColumnDefinitions.Add(new ColumnDefinition
+                    {
+                        Width = new GridLength(0.8, GridUnitType.Star), MinWidth = 166, MaxWidth = 236
+                    });
+                }
+                else
+                {
+                    content.ColumnDefinitions.Add(new ColumnDefinition
+                    {
+                        Width = new GridLength(entry.Page == 5 ? 1.6 : 1, GridUnitType.Star)
+                    });
+                }
                 var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
                 labels.Children.Add(WrappedText(entry.Name));
                 var note = Hint(entry.Note);

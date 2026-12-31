@@ -39,10 +39,12 @@ internal static partial class SettingsDialog
                 string note = "", Func<string>? reason = null) => Add(id,name,() =>
             {
                 var box = new SettingsComboBox(options) { SelectedIndex = Math.Clamp(get(),0,options.Length-1),
-                    HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 280, MinWidth = 140 };
+                    HorizontalAlignment = HorizontalAlignment.Stretch, VerticalAlignment = VerticalAlignment.Center, MinWidth = 0 };
+                ToolTipService.SetToolTip(box, options[box.SelectedIndex]);
                 box.SelectionChanged += (_,_) =>
                 {
                     if (_busy || _disposed || box.SelectedIndex < 0 || get() == box.SelectedIndex) return;
+                    ToolTipService.SetToolTip(box, options[box.SelectedIndex]);
                     set(box.SelectedIndex);
                     Changed();
                 };
@@ -147,7 +149,7 @@ internal static partial class SettingsDialog
             page=4;
             group="鼠标左键";
             Choice("Mouse4,DragPictureOut","左键操作",ViewerBindings.LeftButtonNames,()=>keys.LeftButtonIndex,i=>keys.LeftButtonIndex=i,
-                "拖出图片 复制 拖拽 按住临时放大 文件夹 文档","整图可拖出复制，放大后优先平移。无边框按 Alt 拖窗。");
+                "拖出图片 复制 拖拽 按住临时放大 文件夹 文档","整图拖出复制，放大后平移。无边框按 Alt 拖窗。");
             string ZoomReason()=>keys.HoldZoom?"":"将左键设为「按住临时放大」后可用";
             Choice("HoldZoomFactor","临时放大倍率",ViewerBindings.HoldFactorNames,()=>Array.IndexOf(ViewerBindings.HoldFactors,keys.HoldZoomFactor),
                 i=>keys.HoldZoomFactor=ViewerBindings.HoldFactors[i],"倍数","",ZoomReason);
