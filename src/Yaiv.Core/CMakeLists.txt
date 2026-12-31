@@ -28,6 +28,7 @@ add_library(Yaiv.Core STATIC
     src/pixel_pack.cpp
     src/jpeg_metadata.cpp
     src/gainmap.cpp
+    src/heif_gainmap.cpp
     src/psd_decoder.cpp
     src/fits_stretch.cpp
     src/icc_profile.cpp

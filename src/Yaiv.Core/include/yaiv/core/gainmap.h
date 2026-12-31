@@ -30,6 +30,7 @@
 #include <string>
 #include <string_view>
 
+#include "yaiv/core/image_decoder.h"
 #include "yaiv/core/jpeg_metadata.h"
 #include "yaiv/core/pixel_pack.h"
 
@@ -90,12 +91,16 @@ struct GainmapImage {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
     std::uint32_t bytesPerPixel = 1;
+    // Two-byte monochrome samples use native little endian, right aligned.
+    std::uint32_t sampleBits = 8;
 };
 
 struct GainmapComposeOptions {
     float weight = 1.0f;  // 0 = SDR base, 1 = full HDR alternate
     // scRGB value of SDR white in the output (default: 203 nits / 80 nits).
     float sdrWhiteScRgb = kHdrReferenceWhiteNits / kScRgbWhiteNits;
+    CancellationToken cancel{};
+    unsigned maxWorkers = 1;
 };
 
 // Composes base (SDR) + gain map into RGBA16F premultiplied linear scRGB.

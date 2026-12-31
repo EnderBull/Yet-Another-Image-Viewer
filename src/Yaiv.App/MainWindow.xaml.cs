@@ -179,6 +179,7 @@ public sealed partial class MainWindow : Window
         using var startup = new ImageViewer.StartupDevice(initialPath);
         InitializeComponent();
         (AppConfig, _singleInstanceHost) = resolveLaunch();
+        ReadLiveSettings();
 
         _loader = new ImageLoader(DispatcherQueue, OnPreviewFrame, OnFullFrame);
         _dwellTimer = CreateTimer(DwellDelay, OnDwellElapsed);
@@ -271,6 +272,8 @@ public sealed partial class MainWindow : Window
             if (Viewer.HasPresentedImage) CompleteGalleryHandoff();
         };
         Viewer.DisplayIssue += (_, message) => ShowHint(message);
+        Viewer.LivePlaybackEnded += OnLivePlaybackEnded;
+        Viewer.LivePlaybackFailed += OnLivePlaybackFailed;
         StatusBar.SizeChanged += (_, _) => UpdateStatusBarLayout();
 
         TreeGlassButton.VisualChanged += (_, _) => SyncFrostedCircles(renderImmediately: true);
@@ -337,6 +340,7 @@ public sealed partial class MainWindow : Window
             CancelLuminance();
             UnhookPump();
             StopAnimationPlayback();
+            ResetLivePhoto();
             _dwellTimer.Stop();
             _hintTimer.Stop();
             _holdTimer.Stop();
@@ -963,6 +967,7 @@ public sealed partial class MainWindow : Window
                 if (book == null) return;
                 ReleaseHeldKey();
                 StopAnimationPlayback();
+                ResetLivePhoto();
                 SetBook(book);
                 path = book.First;
             }
@@ -973,6 +978,7 @@ public sealed partial class MainWindow : Window
                 // New target: stop playback and give the old folder's frames back to the OS now.
                 ReleaseHeldKey();
                 StopAnimationPlayback();
+                ResetLivePhoto();
                 _awaitIndex = -1;
                 _awaitFullIndex = -1;
                 _cache?.Clear();
@@ -1275,6 +1281,7 @@ public sealed partial class MainWindow : Window
         WarmFolder(direction);
         _ddsPending?.Cancel();
         StopAnimationPlayback();  // the old animation must not draw over the next picture
+        ResetLivePhoto();  // the old Live Photo movie must not play over the next picture
         if (_cache is null)
         {
             RequestPreview(path, index);
@@ -1545,6 +1552,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         CancelFolderStep();
+        ResetLivePhoto();
         _playing = true;
         CancelLuminance(clear: true);
         _arrowHeld = true;
@@ -1576,6 +1584,7 @@ public sealed partial class MainWindow : Window
         {
             RefreshColorProfile(_currentPath);  // also refreshes an open info drawer
             StartShownImageTools(_currentPath);
+            if (!_shownAnimated) StartLivePhotoProbe(_currentPath);
         }
         else if (_currentIndex >= 0 && _currentPath is not null)
         {
@@ -1997,6 +2006,7 @@ public sealed partial class MainWindow : Window
         QueuePhotoInfo();
         if (!Viewer.HasImage || Viewer.HasPresentedImage) CompleteGalleryHandoff();
         StopAnimationPlayback();
+        ResetLivePhoto();
         ResetDds(image);
         _icoSizes = Array.Empty<NativeSubImage>();
         _astroImageFormat = image is { IsAstronomical: true } ? image.FormatName : null;
@@ -2025,6 +2035,10 @@ public sealed partial class MainWindow : Window
         if (!playback)
         {
             StartShownImageTools(path);
+            if (image is not null && !_shownAnimated)
+            {
+                StartLivePhotoProbe(path);
+            }
         }
         UpdateImageTools();
         WatchAstroGridDetail(playback);
@@ -2044,20 +2058,24 @@ public sealed partial class MainWindow : Window
 
     private void UpdateImageTools()
     {
+        SyncLiveSdrOverride();
         bool animation = _animation is not null;
         bool ico = _icoSizes.Count > 1;
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
+        bool live = _liveSource is not null;
         ViewLockButton.IsEnabled = Viewer.HasImage && !AstroGridActive;
         AnimationControls.Visibility = animation ? Visibility.Visible : Visibility.Collapsed;
         DdsViewButton.Visibility = _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
         IcoSizeButton.Visibility = ico ? Visibility.Visible : Visibility.Collapsed;
         HdrButton.Visibility = hdr ? Visibility.Visible : Visibility.Collapsed;
+        LiveButton.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
+        LiveMuteButton.Visibility = live ? Visibility.Visible : Visibility.Collapsed;
         FitsButton.Visibility = fits ? Visibility.Visible : Visibility.Collapsed;
         UpdateAstroGridButton(fits);
         BackgroundButton.Visibility = alpha ? Visibility.Visible : Visibility.Collapsed;
-        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits || _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ImageToolsPanel.Visibility = animation || ico || hdr || alpha || fits || live || _ddsCount > 1 ? Visibility.Visible : Visibility.Collapsed;
 
         if (fits)
         {
@@ -2067,27 +2085,49 @@ public sealed partial class MainWindow : Window
                 : $"{_astroImageFormat}：自动拉伸（Auto-STF），点击切换原始线性亮度");
         }
 
+        HdrButton.IsEnabled = !_liveForcesSdr;
         if (hdr)
         {
-            bool hdrOut = Viewer.DisplayIsHdr && Viewer.HdrOutputEnabled;
+            bool hdrOut = Viewer.DisplayIsHdr && Viewer.HdrOutputEnabled && !_liveForcesSdr;
             HdrButtonText.Text = hdrOut ? "HDR" : "SDR";
             string key = hdrOut ? "AccentTextFillColorPrimaryBrush" : "TextFillColorPrimaryBrush";
             if (Application.Current.Resources.TryGetValue(key, out object? brush) && brush is Brush b)
             {
                 HdrButtonText.Foreground = b;
             }
-            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(HdrButton, Viewer.DisplayIsHdr
-                ? (hdrOut ? "HDR 输出中，点击切换 SDR 对比" : "SDR 对比中（色调映射），点击恢复 HDR")
-                : "当前显示器未开启 HDR：以 SDR 色调映射显示");
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(HdrButton, _liveForcesSdr
+                ? "Live 持续播放模式仅显示 SDR"
+                : Viewer.DisplayIsHdr
+                    ? (hdrOut ? "HDR 输出中，点击切换 SDR 对比" : "SDR 对比中（色调映射），点击恢复 HDR")
+                    : "当前显示器未开启 HDR：以 SDR 色调映射显示");
         }
         if (alpha)
         {
             Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(BackgroundButton, $"透明底色：{BackgroundName(Viewer.CanvasBackground)}（点击切换）");
         }
+        if (live)
+        {
+            string modeLabel = LiveModeLabel(_liveMode);
+            LiveButtonText.Text = modeLabel;
+            LiveButtonIcon.Glyph = _livePlaying ? "\ue71a" : "\ue768";  // Stop : Play
+            string liveTip = _livePlaying ? $"停止 {modeLabel}"
+                : _liveMode == LivePhotoMode.Off ? "Live 关闭（右键选择模式）"
+                : $"播放 {modeLabel}";
+            SetViewTip(LiveButton, liveTip, ViewAction.PlayPause);
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LiveButton, liveTip);
+            bool liveHasSound = _liveMode == LivePhotoMode.Live;
+            LiveMuteIcon.Glyph = (_liveMuted || !liveHasSound) ? "\ue74f" : "\ue767";  // Mute : Volume
+            LiveMuteButton.IsEnabled = liveHasSound;
+            Microsoft.UI.Xaml.Controls.ToolTipService.SetToolTip(LiveMuteButton,
+                !liveHasSound ? "仅 Live 模式有声音（Loop / Bounce / Long Exposure 静音）"
+                : _liveMuted ? "Live 声音：已静音（点击开启声音）" : "Live 声音：开（点击静音）");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(LiveMuteButton, "切换 Live 声音");
+        }
         if (animation)
         {
             UpdateAnimationStatus();
         }
+        UpdateLiveModeChecks();
         UpdateStatusBarLayout();
     }
 
@@ -2110,7 +2150,10 @@ public sealed partial class MainWindow : Window
         bool hdr = Viewer.ImageIsHdr;
         bool alpha = Viewer.ImageHasAlpha;
         bool fits = ImageIsAstronomical && Viewer.HasImage;
-        bool hasTools = anim || ico || hdr || alpha || fits || _ddsCount > 1;
+        bool live = _liveSource is not null;
+        bool hasTools = anim || ico || hdr || alpha || fits || live || _ddsCount > 1;
+        string liveLabel = LiveModeLabel(_liveMode);
+        double liveW = live ? 34.0 + (liveLabel == "Live" ? 28 : liveLabel.Length * 13) : 0.0;
 
         double formatW = Math.Max(34.0, (FormatText.Text?.Length ?? 3) * 7.2 + 6.0);
         const double resW = 108.0;
@@ -2153,6 +2196,7 @@ public sealed partial class MainWindow : Window
                 if (_ddsCount > 1) toolsW += 132.0;
                 if (ico) toolsW += 98.0;
                 if (hdr) toolsW += 50.0;
+                if (live) toolsW += liveW + 34.0;
                 if (fits) toolsW += (_fitsLinear ? 58.0 : 70.0) + (AstroGridActive ? 105.0 : 58.0);
                 if (alpha) toolsW += 38.0;
                 toolsW += 16.0; // divider + spacing
@@ -2250,6 +2294,11 @@ public sealed partial class MainWindow : Window
 
     private void HdrButton_Click(object sender, RoutedEventArgs e)
     {
+        if (_liveForcesSdr)
+        {
+            ShowHint("Live 持续播放模式仅显示 SDR");
+            return;
+        }
         bool hdrOut = !Viewer.HdrOutputEnabled;
         Viewer.HdrOutputEnabled = hdrOut;
         AppConfig.Viewer.HdrOutput = hdrOut;
@@ -2946,6 +2995,9 @@ public sealed partial class MainWindow : Window
                 updated.Browse.AllowSmbDelete = AppConfig.Browse.AllowSmbDelete;
                 updated.Browse.QuickSmbDelete = AppConfig.Browse.QuickSmbDelete;
             }
+            bool liveChanged = updated.Browse.DetectLivePhotos != AppConfig.Browse.DetectLivePhotos ||
+                updated.Browse.LivePhotoEffect != AppConfig.Browse.LivePhotoEffect ||
+                updated.Browse.LivePhotoMuted != AppConfig.Browse.LivePhotoMuted;
             bool displayChanged = AppConfig.Browse.WindowDisplay != updated.Browse.WindowDisplay;
             bool scrollChanged = AppConfig.Browse.Wheel != updated.Browse.Wheel || AppConfig.Browse.AutoWidth != updated.Browse.AutoWidth;
             if (AppConfig.Browse.FolderBrowse != updated.Browse.FolderBrowse) CancelFolderStep(resetStart: true);
@@ -2974,6 +3026,12 @@ public sealed partial class MainWindow : Window
                 if (displayChanged) SetDisplay(updated.Browse.WindowDisplay);
                 if (scrollChanged && Viewer.WheelScroll && Viewer.AutoWidth && Viewer.SourceHeight > Viewer.SourceWidth * 1.55)
                     Viewer.FitWidth();
+            }
+            if (liveChanged)
+            {
+                ResetLivePhoto();
+                ReadLiveSettings();
+                if (_viewerMode && !_shownAnimated && _currentPath is { } livePath) StartLivePhotoProbe(livePath);
             }
             ApplyFilmstripSettings();
             UpdateZoomMap();
@@ -3227,6 +3285,7 @@ public sealed partial class MainWindow : Window
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         HideFilmstrip();
+        StopLivePhotoPlayback();
         SetInfoOpen(false);
         SetTreeOpen(false);
         int status = NativeStatus.Failed;
@@ -4076,6 +4135,7 @@ public sealed partial class MainWindow : Window
         // Let go of everything that may still read the file (animation player, FITS
         // rendition, full-resolution decode) before handing it to the shell.
         StopAnimationPlayback();
+        StopLivePhotoPlayback();
         _fitsCancel?.Cancel();
         _loader.CancelFull();
         _thumbnails?.Remove(path);
@@ -4153,6 +4213,7 @@ public sealed partial class MainWindow : Window
         ReleaseHeldKey();
         CancelPendingDeleteDoubleTap();
         StopAnimationPlayback();
+        ResetLivePhoto();
         HideFilmstrip();
         SetInfoOpen(false);
         _loader.CancelFull();

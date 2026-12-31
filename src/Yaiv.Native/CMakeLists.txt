@@ -11,6 +11,7 @@ add_library(Yaiv.Native SHARED
     src/native_abi.cpp
     src/native_cache_abi.cpp
     src/native_anim_abi.cpp
+    src/live_bounce.cpp
     src/animation_stream.cpp
     src/native_render_abi.cpp
     src/platform_decoders.h
@@ -101,7 +102,11 @@ endif()
 # Direct2D SVG, QueryDisplayConfig / MonitorFromWindow (user32), SHCreateMemStream.
 target_link_libraries(Yaiv.Native PRIVATE Yaiv::Core windowscodecs ole32 d3d11 dxgi d3dcompiler dcomp d2d1 shlwapi user32 mscms)
 # Phase 5: DirectWrite text annotations (rendered through Direct2D into WIC bitmaps).
-target_link_libraries(Yaiv.Native PRIVATE dwrite)
+target_link_libraries(Yaiv.Native PRIVATE dwrite mfplat mfreadwrite mfuuid)
+if(MSVC)
+    target_link_libraries(Yaiv.Native PRIVATE delayimp)
+    target_link_options(Yaiv.Native PRIVATE /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll)
+endif()
 # Phase 6: IFileOpenDialog folder picker (SHCreateItemFromParsingName, CLSID_FileOpenDialog).
 target_link_libraries(Yaiv.Native PRIVATE shell32 uuid)
 

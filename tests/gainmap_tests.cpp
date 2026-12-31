@@ -529,6 +529,13 @@ TEST_CASE("ComposeGainmapHdr: bilinear upsampling, 3-channel maps, Apple model, 
     CHECK(r.hasTransparency);
     CHECK_NEAR(Half(r.frame, 0, 0, 0), 0.0, 1e-6);
 
+    const std::uint8_t precision[] = {0, 2, 1, 2}; // 512 and 513 collapse to the same 8-bit code
+    const std::uint8_t whites[] = {255,255,255,255,255,255};
+    GainmapImage ten{precision, 4, 2, 1, 2, 10};
+    r = ComposeGainmapHdr(Rgb8(whites, 2, 1), PackOptions{}, ten, apple, o);
+    REQUIRE(r.frame.Valid());
+    CHECK(Half(r.frame, 1, 0, 0) > Half(r.frame, 0, 0, 0));
+
     GainmapImage bad{full, 0, 1, 1, 1};
     CHECK(!ComposeGainmapHdr(Rgb8(base.data(), 1, 1), PackOptions{}, bad, m, o).frame.Valid());
     GainmapImage badBpp{full, 2, 1, 1, 2};

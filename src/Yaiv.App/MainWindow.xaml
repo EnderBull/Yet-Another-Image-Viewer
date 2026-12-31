@@ -565,6 +565,43 @@
                                        Text="HDR" />
                         </Button>
 
+                        <!-- Live Photo (HEIC / JPEG + paired MOV): left click toggles playback; the label shows the selected effect; right click selects the effect -->
+                        <Button x:Name="LiveButton"
+                                Click="LiveButton_Click"
+                                MinWidth="52"
+                                Height="30"
+                                Padding="7,0"
+                                Style="{StaticResource StatusBarButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="播放 Live (空格)"
+                                AutomationProperties.Name="播放 Live">
+                            <Button.ContextFlyout>
+                                <MenuFlyout x:Name="LiveModeFlyout" Placement="Top">
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeLiveItem" Text="实况" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeLoopItem" Text="循环播放" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeBounceItem" Text="来回播放" Click="LiveModeItem_Click" />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeLongItem" Text="长曝光" Click="LiveModeItem_Click" />
+                                    <MenuFlyoutSeparator />
+                                    <ToggleMenuFlyoutItem x:Name="LiveModeOffItem" Text="关闭实况" Click="LiveModeItem_Click" />
+                                </MenuFlyout>
+                            </Button.ContextFlyout>
+                            <StackPanel Orientation="Horizontal" Spacing="4" VerticalAlignment="Center">
+                                <FontIcon x:Name="LiveButtonIcon" FontSize="12" Glyph="&#xE768;" />
+                                <TextBlock x:Name="LiveButtonText" FontSize="12" FontWeight="SemiBold" Text="Live" VerticalAlignment="Center" />
+                            </StackPanel>
+                        </Button>
+                        <Button x:Name="LiveMuteButton"
+                                Click="LiveMuteButton_Click"
+                                Width="30"
+                                Height="30"
+                                Padding="0"
+                                Style="{StaticResource StatusBarButtonStyle}"
+                                Visibility="Collapsed"
+                                ToolTipService.ToolTip="Live 声音：开（点击静音）"
+                                AutomationProperties.Name="切换 Live 声音">
+                            <FontIcon x:Name="LiveMuteIcon" FontSize="13" Glyph="&#xE767;" />
+                        </Button>
+
                         <!-- Phase 3B: FITS picture — Auto-STF stretch / original linear brightness -->
                         <Button x:Name="FitsButton"
                                 Click="FitsButton_Click"

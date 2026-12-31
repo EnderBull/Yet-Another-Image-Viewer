@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 using System.Diagnostics;
 using System.Numerics;
+using System.Runtime.InteropServices;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
@@ -9,7 +10,10 @@ using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Windows.Foundation;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 using Windows.UI.ViewManagement;
 using WinRT;
 using Yaiv.App.Imaging;
@@ -25,6 +29,15 @@ namespace Yaiv.App.Controls;
 /// <param name="Scale">Raster scale relative to the intrinsic size.</param>
 /// <param name="Region">Region in intrinsic units, or null for the whole image.</param>
 internal sealed record VectorRasterRequest(int Generation, double Scale, NativeRectF? Region);
+
+/// <summary>Live Photo playback flavours (iPhone Live Photo effects, except Long Exposure which is a still).</summary>
+internal enum LivePhotoPlayMode
+{
+    Once,
+    Loop,
+    /// <summary>Pre-rendered forward+reverse clip: plain native loop, no cross-fade/seek logic.</summary>
+    BounceLoop,
+}
 
 /// <summary>
 /// Zoom / pan canvas. All math (fit, 100 %, pointer-anchored zoom, pan clamping,
@@ -58,6 +71,17 @@ public sealed partial class ImageViewer : UserControl
     private readonly InputCursor _handCursor = InputSystemCursor.Create(InputSystemCursorShape.Hand);
     private readonly InputCursor _arrowCursor = InputSystemCursor.Create(InputSystemCursorShape.Arrow);
     private readonly object _rendererGate = new();
+    // Live Photo overlay (paired QuickTime movie or its Long Exposure still).
+    private MediaPlayer? _liveMediaPlayer;
+    private bool _liveVisible;
+    private LivePhotoPlayMode _liveMode;
+    private WriteableBitmap? _liveStillBitmap;
+    private MediaPlayer? _liveMediaPlayerB;   // Loop cross-fade partner (always muted)
+    private bool _liveActiveIsB;
+    private bool _liveCrossfadeActive;
+    private long _liveCrossfadeStart;
+    private DispatcherQueueTimer? _liveLoopTimer;
+    private const double LiveLoopFadeMs = 400.0;
 
     private NativeViewport _viewport;
     internal Action<ViewAction>? MouseAction { get; set; }
@@ -185,6 +209,7 @@ public sealed partial class ImageViewer : UserControl
             _touchpad = null;
             _lastCanvasPointer = null;
             StopAnimation();
+            StopLivePhoto();
             if (XamlRoot is not null)
             {
                 XamlRoot.Changed -= OnXamlRootChanged;
@@ -195,6 +220,406 @@ public sealed partial class ImageViewer : UserControl
 
     /// <summary>Raised whenever scale / offset / mode changed (zoom label, etc.).</summary>
     public event EventHandler? ViewChanged;
+
+    /// <summary>Raised when the Live Photo movie reaches its end (on the UI thread).</summary>
+    internal event Action? LivePlaybackEnded;
+
+    /// <summary>Raised when the Live Photo movie cannot be opened or decoded (UI thread).</summary>
+    internal event Action<string>? LivePlaybackFailed;
+
+    private void EnsureLiveCanvas()
+    {
+        if (LiveCanvas != null) return;
+        _ = FindName("LiveCanvas");
+        LiveCanvas!.Clip = new RectangleGeometry { Rect = new Rect(0, 0, Host.ActualWidth, Host.ActualHeight) };
+    }
+
+    internal bool IsLivePhotoPlaying => _liveVisible;
+
+    /// <summary>
+    /// Plays the paired Live Photo movie over the still image.
+    /// <see cref="LivePhotoPlayMode.Once"/> stops and raises <see cref="LivePlaybackEnded"/> at the end;
+    /// <see cref="LivePhotoPlayMode.Loop"/> repeats with a tail-to-head cross-fade;
+    /// <see cref="LivePhotoPlayMode.BounceLoop"/> loops a pre-rendered forward+reverse clip natively.
+    /// The overlay is laid out at the still's logical size (DIPs)
+    /// and transformed with the same viewport mapping as the software fallback image, so it stays
+    /// aligned with the current zoom / pan / rotation. Returns false when the player cannot be created.
+    /// </summary>
+    internal bool PlayLivePhoto(string moviePath, bool muted, LivePhotoPlayMode mode)
+    {
+        StopLivePhoto();
+        try
+        {
+            EnsureLiveCanvas();
+            var uri = new Uri(moviePath);
+            // Loop is driven by _liveLoopTimer so the clip's tail can cross-dissolve into its
+            // head with the second player; native looping (IsLoopingEnabled) would cut hard.
+            var player = new MediaPlayer
+            {
+                AutoPlay = true,
+                IsMuted = muted || mode != LivePhotoPlayMode.Once,  // only the one-shot Live effect has sound
+                Volume = 1.0,
+                IsLoopingEnabled = mode == LivePhotoPlayMode.BounceLoop,
+            };
+            player.MediaEnded += OnLiveMediaEnded;
+            player.MediaFailed += OnLiveMediaFailed;
+            _liveMediaPlayer = player;
+            _liveMode = mode;
+            _liveActiveIsB = false;
+            _liveCrossfadeActive = false;
+            LivePlayer.Width = _sourceWidth;
+            LivePlayer.Height = _sourceHeight;
+            LivePlayerB.Width = _sourceWidth;
+            LivePlayerB.Height = _sourceHeight;
+            LiveStillImage.Width = _sourceWidth;
+            LiveStillImage.Height = _sourceHeight;
+            LivePlayer.Visibility = Visibility.Visible;
+            LivePlayer.Opacity = 1;
+            LivePlayerB.Visibility = Visibility.Collapsed;
+            LivePlayerB.Opacity = 0;
+            LiveStillImage.Visibility = Visibility.Collapsed;
+            LivePlayer.SetMediaPlayer(player);
+            player.Source = MediaSource.CreateFromUri(uri);
+            LiveCanvas.Visibility = Visibility.Visible;
+            _liveVisible = true;
+            UpdateLiveTransform();
+            if (mode == LivePhotoPlayMode.Loop)
+            {
+                if (TryCreateLiveLoopBackup(uri))
+                {
+                    StartLiveLoopTimer();
+                }
+                else
+                {
+                    player.IsLoopingEnabled = true;  // cross-fade unavailable: plain hard loop
+                }
+            }
+            player.Play();
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException
+            or ArgumentException or InvalidOperationException or NotImplementedException)
+        {
+            Debug.WriteLine($"[ImageViewer] Live Photo player failed: {ex.Message}");
+            StopLivePhoto();
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Shows a pre-rendered 8-bit still (the Long Exposure effect) in the Live overlay,
+    /// stretched over the still's logical bounds and transformed with the live viewport.
+    /// </summary>
+    internal bool ShowLiveStill(byte[] bgra, int width, int height)
+    {
+        if (width <= 0 || height <= 0 || bgra.Length != width * height * 4)
+        {
+            return false;
+        }
+        StopLivePhoto();
+        try
+        {
+            EnsureLiveCanvas();
+            if (_liveStillBitmap is null || _liveStillBitmap.PixelWidth != width || _liveStillBitmap.PixelHeight != height)
+            {
+                _liveStillBitmap = new WriteableBitmap(width, height);
+            }
+            using (Stream stream = _liveStillBitmap.PixelBuffer.AsStream())
+            {
+                stream.Write(bgra, 0, bgra.Length);
+            }
+            _liveStillBitmap.Invalidate();
+            LiveStillImage.Source = _liveStillBitmap;
+            LiveStillImage.Width = _sourceWidth;
+            LiveStillImage.Height = _sourceHeight;
+            LivePlayer.Visibility = Visibility.Collapsed;
+            LiveStillImage.Visibility = Visibility.Visible;
+            LiveCanvas.Visibility = Visibility.Visible;
+            _liveVisible = true;
+            UpdateLiveTransform();
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or NotSupportedException)
+        {
+            Debug.WriteLine($"[ImageViewer] Live still failed: {ex.Message}");
+            StopLivePhoto();
+            return false;
+        }
+    }
+
+    /// <summary>Stops and releases the Live Photo overlay; the still stays on screen.</summary>
+    internal void StopLivePhoto()
+    {
+        MediaPlayer? player = _liveMediaPlayer;
+        MediaPlayer? backup = _liveMediaPlayerB;
+        _liveMediaPlayer = null;
+        _liveMediaPlayerB = null;
+        _liveVisible = false;
+        _liveMode = LivePhotoPlayMode.Once;
+        _liveActiveIsB = false;
+        _liveCrossfadeActive = false;
+        _liveLoopTimer?.Stop();
+        if (LiveCanvas == null) return;
+        LiveCanvas.Visibility = Visibility.Collapsed;
+        LiveStillImage.Visibility = Visibility.Collapsed;
+        LiveStillImage.Source = null;
+        _liveStillBitmap = null;
+        LivePlayer.Opacity = 1;
+        LivePlayerB.Opacity = 0;
+        LivePlayerB.Visibility = Visibility.Collapsed;
+        ReleaseLivePlayer(LivePlayer, player, detachEnded: true);
+        ReleaseLivePlayer(LivePlayerB, backup, detachEnded: false);
+    }
+
+    private void ReleaseLivePlayer(MediaPlayerElement element, MediaPlayer? player, bool detachEnded)
+    {
+        if (player is null)
+        {
+            return;
+        }
+        if (detachEnded)
+        {
+            player.MediaEnded -= OnLiveMediaEnded;
+        }
+        player.MediaFailed -= OnLiveMediaFailed;
+        try { player.Pause(); } catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
+        try { element.SetMediaPlayer(null); } catch (Exception ex) when (ex is COMException or ArgumentException) { }
+        try { player.Source = null; } catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
+        try { player.Dispose(); } catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
+    }
+
+    internal void SetLiveMuted(bool muted)
+    {
+        MediaPlayer? player = _liveMediaPlayer;
+        if (player is null)
+        {
+            return;
+        }
+        try { player.IsMuted = muted; } catch (Exception ex) when (ex is COMException or ObjectDisposedException) { }
+    }
+
+    private void OnLiveMediaEnded(MediaPlayer sender, object args)
+    {
+        DispatcherQueue.TryEnqueue(() => HandleLiveMediaEnded(sender));
+    }
+
+    private void HandleLiveMediaEnded(MediaPlayer sender)
+    {
+        if (_liveMode == LivePhotoPlayMode.Loop)
+        {
+            // The loop timer cross-fades the tail into the head well before the clip runs
+            // out. If the active clip still ends (timer stalled, or no cross-fade backup),
+            // restart it from the head instead of stopping.
+            MediaPlayer? active = _liveActiveIsB ? _liveMediaPlayerB : _liveMediaPlayer;
+            if (_liveMediaPlayerB is null || _liveCrossfadeActive || !ReferenceEquals(sender, active))
+            {
+                return;
+            }
+            try
+            {
+                sender.PlaybackSession.Position = TimeSpan.Zero;
+                sender.Play();
+            }
+            catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or ObjectDisposedException)
+            {
+                FallbackToHardLoop();
+            }
+            return;
+        }
+        if (!ReferenceEquals(_liveMediaPlayer, sender))
+        {
+            return;
+        }
+        if (_liveMode == LivePhotoPlayMode.Once)
+        {
+            StopLivePhoto();
+            LivePlaybackEnded?.Invoke();
+            return;
+        }
+    }
+
+    private void OnLiveMediaFailed(MediaPlayer sender, MediaPlayerFailedEventArgs args)
+    {
+        string message = args.ErrorMessage ?? string.Empty;
+        DispatcherQueue.TryEnqueue(() =>
+        {
+            if (ReferenceEquals(_liveMediaPlayerB, sender) && _liveMode == LivePhotoPlayMode.Loop)
+            {
+                FallbackToHardLoop();
+                return;
+            }
+            if (!ReferenceEquals(_liveMediaPlayer, sender))
+            {
+                return;
+            }
+            StopLivePhoto();
+            LivePlaybackFailed?.Invoke(message);
+        });
+    }
+
+    /// <summary>
+    /// Creates the silent Loop cross-fade partner player bound to <c>LivePlayerB</c>.
+    /// Returns false when it cannot be created; the caller then loops natively instead.
+    /// </summary>
+    private bool TryCreateLiveLoopBackup(Uri uri)
+    {
+        try
+        {
+            var backup = new MediaPlayer
+            {
+                AutoPlay = false,
+                IsMuted = true,
+                Volume = 1.0,
+                IsLoopingEnabled = false,
+            };
+            _liveMediaPlayerB = backup;
+            backup.MediaFailed += OnLiveMediaFailed;
+            backup.Source = MediaSource.CreateFromUri(uri);
+            LivePlayerB.SetMediaPlayer(backup);
+            LivePlayerB.Width = _sourceWidth;
+            LivePlayerB.Height = _sourceHeight;
+            LivePlayerB.Opacity = 0;
+            LivePlayerB.Visibility = Visibility.Visible;
+            return true;
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or NotImplementedException)
+        {
+            Debug.WriteLine($"[ImageViewer] Live loop backup player failed: {ex.Message}");
+            ReleaseLivePlayer(LivePlayerB, _liveMediaPlayerB, detachEnded: false);
+            _liveMediaPlayerB = null;
+            LivePlayerB.Visibility = Visibility.Collapsed;
+            return false;
+        }
+    }
+
+    private void StartLiveLoopTimer()
+    {
+        if (_liveLoopTimer is null)
+        {
+            _liveLoopTimer = DispatcherQueue.CreateTimer();
+            _liveLoopTimer.Interval = TimeSpan.FromMilliseconds(15);
+            _liveLoopTimer.IsRepeating = true;
+            _liveLoopTimer.Tick += (_, _) => OnLiveLoopTick();
+        }
+        _liveLoopTimer.Start();
+    }
+
+    private MediaPlayerElement LivePlayerElementOf(MediaPlayer player) =>
+        ReferenceEquals(player, _liveMediaPlayerB) ? LivePlayerB : LivePlayer;
+
+    /// <summary>
+    /// Loop cross-fade clock. Once the active clip is within <c>LiveLoopFadeMs</c> of its
+    /// end, the idle player restarts from the head and the two elements cross-dissolve
+    /// (outgoing 1 → 0, incoming 0 → 1) over that window; roles then swap for the next cycle.
+    /// </summary>
+    private void OnLiveLoopTick()
+    {
+        if (!_liveVisible || _liveMode != LivePhotoPlayMode.Loop)
+        {
+            return;
+        }
+        MediaPlayer? primary = _liveMediaPlayer;
+        MediaPlayer? backup = _liveMediaPlayerB;
+        if (primary is null || backup is null)
+        {
+            return;
+        }
+        MediaPlayer active = _liveActiveIsB ? backup : primary;
+        MediaPlayer incoming = _liveActiveIsB ? primary : backup;
+        try
+        {
+            MediaPlaybackSession session = active.PlaybackSession;
+            double durationMs = session.NaturalDuration.TotalMilliseconds;
+            if (durationMs <= 0)
+            {
+                return;
+            }
+            double fadeMs = Math.Min(LiveLoopFadeMs, durationMs * 0.4);
+            if (!_liveCrossfadeActive)
+            {
+                if (session.Position.TotalMilliseconds < durationMs - fadeMs)
+                {
+                    return;
+                }
+                // Tail is within the fade window: the idle player was parked at its head when
+                // the previous cross-fade ended, so just restart it and dissolve toward it.
+                LivePlayerElementOf(active).Opacity = 1;
+                LivePlayerElementOf(incoming).Opacity = 0;
+                incoming.Play();
+                _liveCrossfadeStart = Stopwatch.GetTimestamp();
+                _liveCrossfadeActive = true;
+                return;
+            }
+            double elapsedMs = (Stopwatch.GetTimestamp() - _liveCrossfadeStart) * 1000.0 / Stopwatch.Frequency;
+            double progress = Math.Clamp(elapsedMs / fadeMs, 0.0, 1.0);
+            // B is above A. Fading both lets the static picture bleed through.
+            LivePlayer.Opacity = 1;
+            LivePlayerB.Opacity = _liveActiveIsB ? 1.0 - progress : progress;
+            if (progress >= 1.0)
+            {
+                // Park the finished clip at its head for the next round and hide it. It can sit
+                // above the incoming element in z-order (LivePlayerB is declared after LivePlayer),
+                // so an opaque paused surface left on top would freeze the picture.
+                active.Pause();
+                active.PlaybackSession.Position = TimeSpan.Zero;
+                LivePlayerElementOf(active).Opacity = 0;
+                LivePlayerElementOf(incoming).Opacity = 1;
+                _liveActiveIsB = !_liveActiveIsB;
+                _liveCrossfadeActive = false;
+            }
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or ObjectDisposedException)
+        {
+            Debug.WriteLine($"[ImageViewer] Live loop cross-fade failed: {ex.Message}");
+            FallbackToHardLoop();
+        }
+    }
+
+    /// <summary>Cross-fade unavailable or broken: drop the backup player and hard-loop the primary.</summary>
+    private void FallbackToHardLoop()
+    {
+        _liveCrossfadeActive = false;
+        _liveActiveIsB = false;
+        LivePlayer.Opacity = 1;
+        LivePlayerB.Opacity = 0;
+        LivePlayerB.Visibility = Visibility.Collapsed;
+        MediaPlayer? primary = _liveMediaPlayer;
+        MediaPlayer? backup = _liveMediaPlayerB;
+        _liveMediaPlayerB = null;
+        ReleaseLivePlayer(LivePlayerB, backup, detachEnded: false);
+        if (primary is null || _liveMode != LivePhotoPlayMode.Loop)
+        {
+            return;
+        }
+        try
+        {
+            primary.IsLoopingEnabled = true;
+            primary.PlaybackSession.Position = TimeSpan.Zero;
+            primary.Play();
+        }
+        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or ObjectDisposedException)
+        {
+            Debug.WriteLine($"[ImageViewer] Live loop fallback failed: {ex.Message}");
+            StopLivePhoto();
+            LivePlaybackFailed?.Invoke(ex.Message);
+        }
+    }
+
+    private void UpdateLiveTransform()
+    {
+        double r = RasterScale;
+        if (r <= 0 || !_liveVisible)
+        {
+            return;
+        }
+        double scale = _viewport.Scale / r;
+        double tx = _viewport.OffsetX / r;
+        double ty = _viewport.OffsetY / r;
+        LiveTransform.ScaleX = LiveTransformB.ScaleX = LiveStillTransform.ScaleX = scale;
+        LiveTransform.ScaleY = LiveTransformB.ScaleY = LiveStillTransform.ScaleY = scale;
+        LiveTransform.TranslateX = LiveTransformB.TranslateX = LiveStillTransform.TranslateX = tx;
+        LiveTransform.TranslateY = LiveTransformB.TranslateY = LiveStillTransform.TranslateY = ty;
+    }
 
     /// <summary>Raised once per image when the zoom exceeds the preview resolution and no full-resolution frame is loaded.</summary>
     public event EventHandler? FullResolutionWanted;
@@ -1157,13 +1582,17 @@ public sealed partial class ImageViewer : UserControl
         {
             _lockedView = _transitionActive ? _transTargetViewport : _viewport;
         }
+        double r = RasterScale;
         if (_useFallback)
         {
-            double r = RasterScale;
             PictureTransform.ScaleX = _viewport.Scale / r;
             PictureTransform.ScaleY = _viewport.Scale / r;
             PictureTransform.TranslateX = _viewport.OffsetX / r;
             PictureTransform.TranslateY = _viewport.OffsetY / r;
+        }
+        if (_liveVisible)
+        {
+            UpdateLiveTransform();
         }
         UpdateSource();
         RequestRender();
@@ -1851,6 +2280,7 @@ public sealed partial class ImageViewer : UserControl
         // WinUI 3 composition (clamping FP16 HDR output). SwapChainPanel clips
         // itself to its own bounds natively.
         PictureCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
+        if (LiveCanvas != null) LiveCanvas.Clip = new RectangleGeometry { Rect = new Rect(0, 0, e.NewSize.Width, e.NewSize.Height) };
         UpdateSdrCompositionClip();
         double r = RasterScale;
         ResizeView(e.NewSize.Width * r, e.NewSize.Height * r);

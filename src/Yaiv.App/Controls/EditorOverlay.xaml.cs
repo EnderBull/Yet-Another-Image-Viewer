@@ -1505,8 +1505,11 @@ public sealed partial class EditorOverlay : UserControl
         string? dest = null;
         try
         {
+            // A static re-encode would silently discard a video appended to the image.
+            bool embedded = Imaging.ArchiveBook.For(_sourcePath) == null &&
+                await MotionSource.FindAsync(_sourcePath, CancellationToken.None) is { Offset: > 0 };
             choice = await SaveExportDialog.ShowAsync(XamlRoot, ActualTheme, _sourcePath, _sourceHdr, _sourceAnimated,
-                                                      DimChanged, allowOverwriteOption: Imaging.ArchiveBook.For(_sourcePath) == null);
+                                                      DimChanged, allowOverwriteOption: !embedded && Imaging.ArchiveBook.For(_sourcePath) == null);
             if (choice is null || choice.Action == SaveAction.Cancel)
             {
                 return;
@@ -1525,6 +1528,11 @@ public sealed partial class EditorOverlay : UserControl
                 dest = NativeEdit.PickSavePath(WindowHandleProvider?.Invoke() ?? nint.Zero,
                     Imaging.ArchiveBook.ExportFolder(_sourcePath), System.IO.Path.GetFileNameWithoutExtension(_sourcePath) + "_edited",
                     choice.Format);
+                if (embedded && string.Equals(dest, _sourcePath, StringComparison.OrdinalIgnoreCase))
+                {
+                    HintRequested?.Invoke("请另存为新的静态图片，以保留原图中的实况视频");
+                    return;
+                }
                 if (dest is null)
                 {
                     return;

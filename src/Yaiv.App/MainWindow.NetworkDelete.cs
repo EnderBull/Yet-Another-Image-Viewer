@@ -83,6 +83,7 @@ public sealed partial class MainWindow
             if (single)
             {
                 StopAnimationPlayback();
+                StopLivePhotoPlayback();
                 _fitsCancel?.Cancel();
                 _loader.CancelFull();
             }
