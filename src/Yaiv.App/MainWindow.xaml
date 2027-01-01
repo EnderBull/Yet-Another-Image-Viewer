@@ -256,6 +256,13 @@
                     </StackPanel>
                 </Button>
 
+                <Button x:Name="PersonalGalleryButton" Click="PersonalGalleryButton_Click"
+                        Height="26" Padding="8,0" Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}"
+                        ToolTipService.ToolTip="我的画廊" AutomationProperties.Name="我的画廊">
+                    <FontIcon FontSize="13" Glyph="&#xE91B;" />
+                </Button>
+
                 <!-- Docked folder tree for the welcome and gallery canvas -->
                 <Button x:Name="DockedTreeToggleButton"
                         Click="DockedTreeToggleButton_Click"

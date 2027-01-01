@@ -123,6 +123,9 @@ YAIV_API void YAIV_CALL yaiv_list_destroy(yaiv_list* list);
  * Returns YAIV_E_NOT_FOUND, YAIV_E_UNSUPPORTED (file type), YAIV_E_EMPTY
  * (folder without images) or YAIV_E_IO on failure; the list is then empty. */
 YAIV_API yaiv_status YAIV_CALL yaiv_list_open(yaiv_list* list, const char* utf8_target);
+/* Set an explicit ordered list with no browse directory. Paths must be unique.
+ * utf8_paths contains consecutive NUL-terminated paths; byte_count includes all terminators. */
+YAIV_API yaiv_status YAIV_CALL yaiv_list_set_paths(yaiv_list* list, const char* utf8_paths, int32_t byte_count);
 YAIV_API int32_t YAIV_CALL yaiv_list_count(const yaiv_list* list);
 /* -1 when empty. */
 YAIV_API int32_t YAIV_CALL yaiv_list_current(const yaiv_list* list);

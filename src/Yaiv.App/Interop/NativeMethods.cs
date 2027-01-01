@@ -666,6 +666,9 @@ internal static unsafe partial class NativeMethods
     [LibraryImport(LibraryName, EntryPoint = "yaiv_list_open", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int ListOpen(nint list, string utf8Target);
 
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_set_paths")]
+    public static unsafe partial int ListSetPaths(nint list, byte* utf8Paths, int byteCount);
+
     [LibraryImport(LibraryName, EntryPoint = "yaiv_list_count")]
     public static partial int ListCount(nint list);
 

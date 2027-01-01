@@ -59,6 +59,8 @@ internal sealed class AppSettings
 
     private static string GetDataDirectory()
     {
+        string portable = Path.Combine(AppContext.BaseDirectory, "Yaiv.LocalState");
+        if (Directory.Exists(portable)) return portable;
         string? localData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if (localData is null || !Path.IsPathFullyQualified(localData))
         {

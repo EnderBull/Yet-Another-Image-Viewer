@@ -196,11 +196,6 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += OnAppWindowClosing;
         ApplyAppearance();
         InitializeDockedTreeLayout();
-        if (string.IsNullOrWhiteSpace(initialPath))
-        {
-            EnsureWelcomePanel();
-            RefreshWelcomeShortcuts();
-        }
         RootGrid.Loaded += (_, _) =>
         {
             // Start the slow-file fallback when the window can actually draw.
@@ -374,6 +369,10 @@ public sealed partial class MainWindow : Window
         {
             _ = OpenPathAsync(initialPath, fromTree: false, startup);
         }
+        else
+        {
+            _ = ShowPersonalGalleryAsync();
+        }
         // A missing or unsupported file, a dotted folder name, or a failed
         // cloak must still have the ordinary draggable title before activation.
         if (_captionPending && _displayMode == 0) AttachDeferredCaption();
@@ -435,7 +434,11 @@ public sealed partial class MainWindow : Window
 
         WindowChrome.BringToForeground(WindowNative.GetWindowHandle(this));
         AppWindow.MoveInZOrderAtTop();
-        if (!string.IsNullOrWhiteSpace(path))
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            _ = ShowPersonalGalleryAsync();
+        }
+        else
         {
             if (_editing || _editorStarting)
             {
@@ -1005,6 +1008,7 @@ public sealed partial class MainWindow : Window
                     return;
                 }
                 // Show the requested image right away; the folder is indexed in parallel.
+                _personalGallery = false;
                 HideGalleryVisuals();
                 // Direct launches can select the presenter while the window
                 // is still hidden. Leave gallery transitions and already
@@ -1076,6 +1080,7 @@ public sealed partial class MainWindow : Window
             }
             if (!isFile)
             {
+                _personalGallery = false;
                 if (_book?.Folder != path) SetBook(null);
                 // The folder has pictures: only now leave the current one.
                 ReleaseHeldKey();
@@ -1198,6 +1203,7 @@ public sealed partial class MainWindow : Window
             return;
         }
         _viewerMode = true;
+        PersonalGalleryButton.Visibility = _personalGallery ? Visibility.Collapsed : Visibility.Visible;
         ViewTools.Visibility = Visibility.Visible;
         int display = requestedDisplay ?? AppConfig.Browse.WindowDisplay;
         SetDropFeedback(false);
@@ -3129,6 +3135,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var picker = CreateImagePicker(extensions, includeBooks: true);
+        StorageFile? file = await picker.PickSingleFileAsync();
+        if (file is not null && !string.IsNullOrEmpty(file.Path))
+        {
+            OpenPath(file.Path);
+        }
+    }
+
+    private FileOpenPicker CreateImagePicker(IReadOnlyList<string> extensions, bool includeBooks)
+    {
         var picker = new FileOpenPicker
         {
             ViewMode = PickerViewMode.Thumbnail,
@@ -3141,12 +3157,11 @@ public sealed partial class MainWindow : Window
         }
         // The picker filters on the last suffix. The decoder still checks the full name.
         if (extensions.Contains("fits.gz")) picker.FileTypeFilter.Add(".gz");
-        foreach (var ext in ArchiveBook.Extensions) if (ext != ".tar.gz") picker.FileTypeFilter.Add(ext);
-        StorageFile? file = await picker.PickSingleFileAsync();
-        if (file is not null && !string.IsNullOrEmpty(file.Path))
+        if (includeBooks)
         {
-            OpenPath(file.Path);
+            foreach (var ext in ArchiveBook.Extensions) if (ext != ".tar.gz") picker.FileTypeFilter.Add(ext);
         }
+        return picker;
     }
 
     private async Task PickFolderAsync()
@@ -3177,7 +3192,9 @@ public sealed partial class MainWindow : Window
             return;
         }
         e.AcceptedOperation = DataPackageOperation.Copy;
-        e.DragUIOverride.Caption = "打开";
+        e.DragUIOverride.Caption = OnPersonalGalleryPage
+            ? _gallery!.DropRowIndex(e) < 0 ? "添加到新行" : "添加到此行"
+            : "打开";
         e.DragUIOverride.IsCaptionVisible = true;
         SetDropFeedback(true);
     }
@@ -3208,22 +3225,30 @@ public sealed partial class MainWindow : Window
             return;
         }
         var deferral = e.GetDeferral();
+        bool import = OnPersonalGalleryPage;
+        int rowIndex = import ? _gallery!.DropRowIndex(e) : -1;
+        Guid? row = rowIndex >= 0 && rowIndex < _personalRows.Length ? _personalRows[rowIndex].Id : null;
+        IReadOnlyList<IStorageItem> items;
         try
         {
-            IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
-            IStorageItem? first = items.FirstOrDefault(i => !string.IsNullOrEmpty(i.Path));
-            if (first is not null)
-            {
-                OpenPath(first.Path);
-            }
+            items = await e.DataView.GetStorageItemsAsync();
         }
         catch (Exception)
         {
             ShowOpenError("无法读取拖入的项目");
+            return;
         }
         finally
         {
             deferral.Complete();
+        }
+        if (import)
+        {
+            await ImportPersonalGalleryAsync(items, row);
+        }
+        else if (items.FirstOrDefault(i => !string.IsNullOrEmpty(i.Path)) is { } first)
+        {
+            OpenPath(first.Path);
         }
     }
 
@@ -3594,6 +3619,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Re-sorts the open folder in place: same picture on screen, cached frames kept.</summary>
     private void ApplySortOrder(SortKey key, bool descending)
     {
+        if (_personalGallery) return;
         CancelFolderStep();
         AppConfig.Browse.SortKey = key;
         AppConfig.Browse.SortDescending = descending;
@@ -4025,6 +4051,12 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RequestDelete(bool fromKey = false)
     {
+        if (_personalGallery && _currentPath is { } galleryPath)
+        {
+            if (!AnyDialogOpen && !_editing && !_editorStarting && !_deleteInProgress)
+                _ = RemovePersonalGalleryItemsAsync([galleryPath]);
+            return;
+        }
         if (BlockBookChanges()) return;
         if (_list is null || _currentPath is null || _currentIndex < 0 || AnyDialogOpen ||
             _restoreInProgress || _deleteInProgress || RootGrid.XamlRoot is null || !IsShownFile(_currentPath, _sequence))
@@ -4289,15 +4321,7 @@ public sealed partial class MainWindow : Window
         ApplyDockedTreeLayout();
         SetDropFeedback(false);
         GalleryHost.Visibility = Visibility.Visible;
-        var welcome = EnsureWelcomePanel();
-        welcome.Visibility = Visibility.Visible;
-        welcome.ClearError();
-        welcome.PrepareArtwork();
-        RefreshWelcomeShortcuts();
-        welcome.FocusOpenImage();
-        UpdateTitle(null);
-        UpdateFloatingBackdropMode();
-        UpdateGlassSuppression();
+        _ = ShowPersonalGalleryAsync();
     }
 
     private void ShowUndoToast(string fileName)

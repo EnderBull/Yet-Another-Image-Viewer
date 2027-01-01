@@ -939,7 +939,8 @@ TEST_CASE("abi v3: struct layouts mirrored by NativeMethods.cs") {
     CHECK_EQ(sizeof(yaiv_display_info), static_cast<std::size_t>(32));
     CHECK_EQ(offsetof(yaiv_display_info, sdr_white_nits), static_cast<std::size_t>(20));
     CHECK_EQ(sizeof(yaiv_rect_f), static_cast<std::size_t>(16));
-    CHECK_EQ(sizeof(yaiv_render_params), static_cast<std::size_t>(88));
+    CHECK_EQ(sizeof(yaiv_render_params), static_cast<std::size_t>(104));
+    CHECK_EQ(offsetof(yaiv_render_params, image_clip), static_cast<std::size_t>(88));
     CHECK_EQ(offsetof(yaiv_render_params, scale), static_cast<std::size_t>(8));
     CHECK_EQ(offsetof(yaiv_render_params, image_height), static_cast<std::size_t>(40));
     CHECK_EQ(offsetof(yaiv_render_params, dark_theme), static_cast<std::size_t>(48));
@@ -1515,6 +1516,10 @@ TEST_CASE("abi v3: renderer contract (fake GPU backend)") {
     yaiv_render_params p = Params(1.0, 400.0, 300.0);
     p.offset_x = 200.0;
     p.offset_y = 150.0;
+    auto legacy = p;
+    legacy.struct_size = static_cast<uint32_t>(offsetof(yaiv_render_params, image_clip));
+    legacy.image_clip = {0.0f, 0.0f, -1.0f, 1.0f};
+    CHECK_EQ(yaiv_renderer_render(r, &legacy), YAIV_OK);
     REQUIRE(yaiv_renderer_render(r, &p) == YAIV_OK);
     CHECK(Log().layer0 != nullptr);
     CHECK(Log().layer1 == nullptr);

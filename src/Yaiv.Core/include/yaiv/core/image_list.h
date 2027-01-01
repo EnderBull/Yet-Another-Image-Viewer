@@ -74,6 +74,8 @@ public:
     // missing infos count as 0) for the time / size sort orders.
     void Assign(std::vector<std::string> utf8Paths, std::vector<ImageFileInfo> infos,
                 const ExtensionFilter* filter = nullptr);
+    // Explicit collections supply their own ordering and unique paths.
+    void AssignOrdered(std::vector<std::string> utf8Paths);
     void Clear() noexcept;
 
     std::size_t Size() const noexcept { return paths_.size(); }
@@ -112,6 +114,7 @@ public:
 
 private:
     void SortEntries();
+    void Replace(std::vector<std::string> paths, std::vector<ImageFileInfo> infos);
 
     std::vector<std::string> paths_;
     std::vector<ImageFileInfo> infos_;  // parallel to paths_
