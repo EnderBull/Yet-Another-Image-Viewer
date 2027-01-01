@@ -33,6 +33,7 @@ cbuffer RenderConstants : register(b0)
     float4 AstroGrid;             // cell width, cell height, gap, progress
     float4 AstroColumns;          // three moving left edges, tile scale
     float4 AstroRows;             // three moving top edges, backdrop opacity
+    float4 ImageClip;             // left, top, right, bottom in source pixels
 };
 
 cbuffer BlurConstants : register(b1)
@@ -207,7 +208,7 @@ float3 SampleSceneImpl(float2 p, float mipBoost, bool allowNearest, bool useAnis
             opacity = AstroRows.w;
         }
     }
-    if (opacity <= 0.0 || ip.x < 0.0 || ip.y < 0.0 || ip.x >= Image.x || ip.y >= Image.y)
+    if (opacity <= 0.0 || any(ip < ImageClip.xy) || any(ip >= ImageClip.zw))
     {
         insideImage = false;
         return CanvasClearColor(bgScale);

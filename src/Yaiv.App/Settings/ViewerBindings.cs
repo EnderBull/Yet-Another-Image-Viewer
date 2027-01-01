@@ -9,7 +9,7 @@ internal enum ViewAction
     None, ToggleZoom, Previous, Next, Info, Fit, Actual, Width, RotateRight, RotateLeft,
     Borderless, FullScreen, Edit, Close,
     Gallery, First, Last, Tree, LockView, AstroGrid, Open, SaveAs, Print, CopyImage, CopyPath,
-    PlayPause, PreviousFrame, NextFrame, Settings, FullScreenInfo, LiveStop, LiveMute, LiveCycle,
+    PlayPause, PreviousFrame, NextFrame, Settings, FullScreenInfo, LiveStop, LiveMute, LiveCycle, LockRegion,
     // Mouse-only gesture, outside the keyboard action table.
     MiddleHoldZoom = 1000
 }
@@ -22,12 +22,12 @@ internal sealed class ViewerBindings
         "适应窗口", "原大 1:1", "适应宽度", "顺时针旋转", "逆时针旋转", "无边框", "全屏", "编辑", "关闭当前窗口",
         "返回缩略图库", "第一张", "最后一张", "目录树", "锁定缩放和位置", "天文九宫格", "打开图片", "另存为", "打印",
         "复制图片和原文件", "复制文件路径", "播放 / 暂停", "上一帧", "下一帧", "打开设置", "切换全屏图片信息",
-        "停止实况并恢复原图", "实况静音 / 取消静音", "切换实况模式"];
+        "停止实况并恢复原图", "实况静音 / 取消静音", "切换实况模式", "锁定翻图区域"];
     internal static readonly (string Title, ViewAction[] Actions)[] Groups =
     [
         ("图片导航", [ViewAction.Previous, ViewAction.Next, ViewAction.First, ViewAction.Last, ViewAction.Gallery]),
         ("缩放与旋转", [ViewAction.ToggleZoom, ViewAction.Fit, ViewAction.Actual, ViewAction.Width, ViewAction.LockView,
-            ViewAction.RotateRight, ViewAction.RotateLeft]),
+            ViewAction.LockRegion, ViewAction.RotateRight, ViewAction.RotateLeft]),
         ("显示与窗口", [ViewAction.Info, ViewAction.Tree, ViewAction.AstroGrid, ViewAction.Borderless,
             ViewAction.FullScreen, ViewAction.FullScreenInfo, ViewAction.Settings, ViewAction.Close]),
         ("文件与编辑", [ViewAction.Open, ViewAction.Edit, ViewAction.SaveAs, ViewAction.Print, ViewAction.CopyImage, ViewAction.CopyPath]),
@@ -79,7 +79,7 @@ internal sealed class ViewerBindings
         'R', Shift + 'R', (int)VirtualKey.F10, (int)VirtualKey.F11, 'E', Ctrl + 'W',
         (int)VirtualKey.Back, (int)VirtualKey.Home, (int)VirtualKey.End, Ctrl + 'B', 0, 0,
         Ctrl + 'O', Ctrl + 'S', Ctrl + 'P', Ctrl + 'C', Ctrl + Shift + 'C',
-        (int)VirtualKey.Space, 188, 190, Ctrl + 188, 0, Shift + (int)VirtualKey.Space, 'M', 'L'];
+        (int)VirtualKey.Space, 188, 190, Ctrl + 188, 0, Shift + (int)VirtualKey.Space, 'M', 'L', Shift + 'L'];
     public int[] AlternateKeys { get; set; } = DefaultAlternates();
     private static int[] DefaultAlternates()
     {

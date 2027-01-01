@@ -246,7 +246,7 @@ public sealed partial class MainWindow : Window
             }
             // Locked navigation can need full resolution on every single preview.
             // During a burst let key-up and the existing dwell timer request it once.
-            if (!Viewer.ViewLocked || (!_playing && !_arrowHeld && _heldKey == VirtualKey.None))
+            if ((!Viewer.ViewLocked && !Viewer.RegionLocked) || (!_playing && !_arrowHeld && _heldKey == VirtualKey.None))
                 RequestFullIfNeeded();
         };
         Viewer.AstroGridDetailReady += (_, _) => UpdateAstroGridButton(ImageIsAstronomical);
@@ -751,6 +751,15 @@ public sealed partial class MainWindow : Window
         Viewer.LockView(!Viewer.ViewLocked);
         UpdateViewLockButton();
         Viewer.Focus(FocusState.Programmatic);
+    }
+
+    private void ToggleRegionLock()
+    {
+        if (!Viewer.HasImage || AstroGridActive || _editing) return;
+        Viewer.LockRegion(!Viewer.RegionLocked);
+        UpdateViewLockButton();
+        Viewer.Focus(FocusState.Programmatic);
+        ShowHint(Viewer.RegionLocked ? "已锁定翻图区域" : "已解除翻图区域锁定");
     }
 
     private void UpdateViewLockButton()

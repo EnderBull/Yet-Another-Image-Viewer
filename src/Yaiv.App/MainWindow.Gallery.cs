@@ -890,6 +890,7 @@ public sealed partial class MainWindow
         };
         copyImage.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence);
         menu.Items.Add(copyImage);
+        AddRegionLockCommand(menu);
 
         if (_book is null)
         {

@@ -557,6 +557,8 @@ typedef struct yaiv_render_params {
     int32_t tone_map_operator;     /* 0 = Reinhard-Jodie shoulder, 1 = ACES fitted */
     int32_t astro_grid;            /* 1 = nine original-scale regions */
     float astro_grid_progress;     /* 0 = whole image, 1 = nine regions, in between = transition */
+    uint32_t reserved_render;     /* must be zero */
+    yaiv_rect_f image_clip;        /* image pixels; empty means the entire image */
 } yaiv_render_params;
 
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_create(const yaiv_renderer_config* config, yaiv_renderer** out_renderer);

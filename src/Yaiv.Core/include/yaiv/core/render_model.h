@@ -99,6 +99,7 @@ struct RenderInput {
     double offsetY = 0.0;
     double imageWidth = 0.0;
     double imageHeight = 0.0;
+    RectF imageClip{};             // empty means the full image
     float astroGridProgress = 0.0f;  // 0 = whole image, 1 = nine original-scale regions
     bool hdrContent = false;
     float contentPeakNits = 0.0f;     // 0 = unknown (1000 assumed)
@@ -136,8 +137,9 @@ struct alignas(16) RenderConstants {
     float astroGrid[4];                             // cell width, cell height, gap, progress
     float astroColumns[4];                          // three moving left edges, tile scale
     float astroRows[4];                             // three moving top edges, backdrop opacity
+    float imageClip[4];                             // left, top, right, bottom in source pixels
 };
-static_assert(sizeof(RenderConstants) == 28 * 16, "RenderConstants is mirrored in HLSL");
+static_assert(sizeof(RenderConstants) == 29 * 16, "RenderConstants is mirrored in HLSL");
 
 OutputMode SelectOutputMode(const RenderInput& input) noexcept;
 // Target pixels per texel of a layer at the current zoom.

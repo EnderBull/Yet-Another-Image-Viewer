@@ -404,7 +404,7 @@ internal struct NativeFrostedStyle
     public float PanelBrightness;
 }
 
-/// <summary>Mirror of <c>yaiv_render_params</c> (88 bytes).</summary>
+/// <summary>Mirror of <c>yaiv_render_params</c> (104 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeRenderParams
 {
@@ -424,6 +424,8 @@ internal struct NativeRenderParams
     public int ToneMapOperator;
     public int AstroGrid;
     public float AstroGridProgress;
+    public uint ReservedRender;
+    public NativeRectF ImageClip;
 }
 
 /// <summary>Mirror of <c>yaiv_cache_config</c> (40 bytes).</summary>

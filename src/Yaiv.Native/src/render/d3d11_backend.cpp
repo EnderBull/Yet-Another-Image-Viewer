@@ -145,6 +145,7 @@ struct BlurSceneKey {
     float bgParams[4]{};
     float target[4]{};
     float astroGrid[4]{};
+    float imageClip[4]{};
 
     bool operator==(const BlurSceneKey& other) const noexcept {
         return std::memcmp(this, &other, sizeof(BlurSceneKey)) == 0;
@@ -1265,6 +1266,7 @@ private:
         std::memcpy(key.bgParams, constants.bgParams, sizeof(key.bgParams));
         std::memcpy(key.target, constants.target, sizeof(key.target));
         std::memcpy(key.astroGrid, constants.astroGrid, sizeof(key.astroGrid));
+        std::memcpy(key.imageClip, constants.imageClip, sizeof(key.imageClip));
 
         if (blurCacheValid_ && key == lastBlurKey_) {
             return true;  // Static scene during panel/dock/button animations: zero blur passes!

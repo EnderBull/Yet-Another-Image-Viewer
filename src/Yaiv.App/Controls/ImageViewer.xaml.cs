@@ -727,6 +727,7 @@ public sealed partial class ImageViewer : UserControl
             _targetScale = _viewport.Scale;
         }
         _astroGrid = enabled;
+        if (!enabled && !newImage && _hasImage && RegionLocked) RestoreRegion();
         if (FrameReference.HasValue) FrameLayoutChanged?.Invoke();
         if (!newImage && animate && _hasImage && _renderer is not null && !_useFallback &&
             previousProgress != (enabled ? 1.0 : 0.0) && new UISettings().AnimationsEnabled)
@@ -914,10 +915,85 @@ public sealed partial class ImageViewer : UserControl
     // Store the requested view, not a view clamped to an intervening small photo.
     private NativeViewport? _lockedView;
     internal bool ViewLocked => _lockedView.HasValue;
+    private Rect? _lockedRegion; // Normalized in the picture's displayed orientation.
+    private Rect? _regionClip;    // Source pixels on the current picture.
+    internal bool RegionLocked => _lockedRegion.HasValue;
+    internal double DisplayWidth => !_astroGrid && _regionClip is { } crop ? crop.Width : _sourceWidth;
+    internal double DisplayHeight => !_astroGrid && _regionClip is { } crop ? crop.Height : _sourceHeight;
 
     internal void LockView(bool enabled)
     {
+        if (enabled && RegionLocked) LockRegion(false);
         _lockedView = enabled && _hasImage ? (_transitionActive ? _transTargetViewport : _viewport) : null;
+    }
+
+    internal void LockRegion(bool enabled)
+    {
+        if (enabled)
+        {
+            var view = _transitionActive ? _transTargetViewport : _viewport;
+            if (CaptureRegion(view) is not { } region) return;
+            _lockedView = null;
+            _lockedRegion = region;
+        }
+        else
+        {
+            _lockedRegion = null;
+            _regionClip = null;
+            ApplyView(remember: false);
+        }
+    }
+
+    private Rect? CaptureRegion(NativeViewport view)
+    {
+        if (!_hasImage || view.Scale <= 0 || view.ImageWidth <= 0 || view.ImageHeight <= 0) return null;
+        double width = view.ImageWidth * view.Scale, height = view.ImageHeight * view.Scale;
+        double left = Math.Clamp(-view.OffsetX / width, 0, 1);
+        double top = Math.Clamp(-view.OffsetY / height, 0, 1);
+        double right = Math.Clamp((view.ViewWidth - view.OffsetX) / width, 0, 1);
+        double bottom = Math.Clamp((view.ViewHeight - view.OffsetY) / height, 0, 1);
+        return right > left && bottom > top
+            ? RotateRegion(new Rect(left, top, right - left, bottom - top), Turns)
+            : null;
+    }
+
+    private static Rect RotateRegion(Rect r, int turns) => (turns & 3) switch
+    {
+        1 => new Rect(1 - r.Bottom, r.X, r.Height, r.Width),
+        2 => new Rect(1 - r.Right, 1 - r.Bottom, r.Width, r.Height),
+        3 => new Rect(r.Y, 1 - r.Right, r.Height, r.Width),
+        _ => r,
+    };
+
+    internal void RotateLockedRegion(int turns)
+    {
+        if (_lockedRegion is { } region) _lockedRegion = RotateRegion(region, turns);
+    }
+
+    private bool RestoreRegion()
+    {
+        if (_astroGrid || _lockedRegion is not { } region) return false;
+        Rect r = RotateRegion(region, -Turns);
+        _regionClip = new Rect(r.X * _sourceWidth, r.Y * _sourceHeight,
+            r.Width * _sourceWidth, r.Height * _sourceHeight);
+        FitRegion();
+        return true;
+    }
+
+    private void FitRegion()
+    {
+        if (_regionClip is not { Width: > 0, Height: > 0 } crop ||
+            _viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0) return;
+        // Fit both normalized bounds without distorting the picture. The
+        // renderer masks the extra area on an axis when the aspect differs.
+        double scale = Math.Min(_viewport.ViewWidth / crop.Width, _viewport.ViewHeight / crop.Height);
+        if (!EnlargeSmall && crop.Width == _sourceWidth && crop.Height == _sourceHeight)
+            scale = Math.Min(1, scale);
+        _viewport.Scale = Math.Min(64, scale);
+        _viewport.OffsetX = _viewport.ViewWidth / 2 - (crop.X + crop.Width / 2) * _viewport.Scale;
+        _viewport.OffsetY = _viewport.ViewHeight / 2 - (crop.Y + crop.Height / 2) * _viewport.Scale;
+        _viewport.Mode = Interop.ZoomMode.Custom;
+        _targetScale = _viewport.Scale;
     }
 
     private void RestoreView(NativeViewport previous, double scale)
@@ -994,6 +1070,8 @@ public sealed partial class ImageViewer : UserControl
     {
         double x = p.X * RasterScale - _viewport.OffsetX;
         double y = p.Y * RasterScale - _viewport.OffsetY;
+        if (_hasImage && !_astroGrid && _regionClip is { } crop)
+            return crop.Contains(new Point(x / _viewport.Scale, y / _viewport.Scale));
         return _hasImage && x >= 0 && y >= 0 && x < _viewport.ImageWidth * _viewport.Scale &&
             y < _viewport.ImageHeight * _viewport.Scale;
     }
@@ -1031,6 +1109,7 @@ public sealed partial class ImageViewer : UserControl
         _fullBitmap = null;
 
         _fitWidth = false;
+        _regionClip = null;
         _sourceWidth = sourceWidth;
         _sourceHeight = sourceHeight;
         _hasImage = true;
@@ -1040,13 +1119,12 @@ public sealed partial class ImageViewer : UserControl
         double r = RasterScale;
         NativeMethods.ViewportInit(ref _viewport, sourceWidth, sourceHeight, Host.ActualWidth * r, Host.ActualHeight * r);
         ApplySmallFit();
-        if (restoreLock && _lockedView is { } locked)
+        if (restoreLock && !RestoreRegion())
         {
-            RestoreView(locked, locked.Scale);
-        }
-        else if (restoreLock && AutoWidth && WheelScroll && !_astroGrid && ((Turns & 1) == 0 ? _sourceHeight > _sourceWidth * 1.55 : _sourceWidth > _sourceHeight * 1.55))
-        {
-            FitWidth(false);
+            if (_lockedView is { } locked)
+                RestoreView(locked, locked.Scale);
+            else if (AutoWidth && WheelScroll && !_astroGrid && ((Turns & 1) == 0 ? _sourceHeight > _sourceWidth * 1.55 : _sourceWidth > _sourceHeight * 1.55))
+                FitWidth(false);
         }
         if (_astroGrid)
         {
@@ -1189,17 +1267,14 @@ public sealed partial class ImageViewer : UserControl
         _sourceHeight = PictureImage.Height = height;
         NativeMethods.ViewportInit(ref _viewport, width, height, previous.ViewWidth, previous.ViewHeight);
         ApplySmallFit();
-        if (_lockedView is { } locked)
+        if (!RestoreRegion())
         {
-            RestoreView(locked, locked.Scale);
-        }
-        else if (AutoWidth && WheelScroll && !_astroGrid && ((Turns & 1) == 0 ? _sourceHeight > _sourceWidth * 1.55 : _sourceWidth > _sourceHeight * 1.55))
-        {
-            FitWidth(false);
-        }
-        else if (_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit)
-        {
-            RestoreView(previous, _rawActualSizeRequested ? 1.0 : previous.Scale);
+            if (_lockedView is { } locked)
+                RestoreView(locked, locked.Scale);
+            else if (AutoWidth && WheelScroll && !_astroGrid && ((Turns & 1) == 0 ? _sourceHeight > _sourceWidth * 1.55 : _sourceWidth > _sourceHeight * 1.55))
+                FitWidth(false);
+            else if (_rawActualSizeRequested || previous.Mode != Interop.ZoomMode.Fit)
+                RestoreView(previous, _rawActualSizeRequested ? 1.0 : previous.Scale);
         }
         if (HoldingZoom)
         {
@@ -1246,6 +1321,8 @@ public sealed partial class ImageViewer : UserControl
     public void Clear()
     {
         _lockedView = null;
+        _lockedRegion = null;
+        _regionClip = null;
         StopAnimation();
         _hasImage = false;
         ResetImageContent();
@@ -1623,6 +1700,7 @@ public sealed partial class ImageViewer : UserControl
         {
             return;
         }
+        if (remember && RegionLocked && !_astroGrid) _regionClip = null;
         if (FollowsImage && _viewport.ViewWidth > 0 && _viewport.ViewHeight > 0)
         {
             // Leave room for the caption buttons at the smallest zoom.
@@ -1640,9 +1718,15 @@ public sealed partial class ImageViewer : UserControl
         {
             _lockedView = _transitionActive ? _transTargetViewport : _viewport;
         }
-        double r = RasterScale;
+        if (remember && RegionLocked && !_astroGrid &&
+            CaptureRegion(_transitionActive ? _transTargetViewport : _viewport) is { } region)
+        {
+            _lockedRegion = region;
+        }
         if (_useFallback)
         {
+            double r = RasterScale;
+            PictureImage.Clip = !_astroGrid && _regionClip is { } crop ? new RectangleGeometry { Rect = crop } : null;
             PictureTransform.ScaleX = _viewport.Scale / r;
             PictureTransform.ScaleY = _viewport.Scale / r;
             PictureTransform.TranslateX = _viewport.OffsetX / r;
@@ -1708,6 +1792,7 @@ public sealed partial class ImageViewer : UserControl
 
     private Rect VisibleImageRect()
     {
+        if (!_astroGrid && _regionClip is { } crop) return crop;
         double s = Math.Max(_viewport.Scale, 1e-9);
         double x0 = Math.Max(0, -_viewport.OffsetX / s);
         double y0 = Math.Max(0, -_viewport.OffsetY / s);
@@ -1953,7 +2038,7 @@ public sealed partial class ImageViewer : UserControl
                 SetFull(pendingFull);
             }
         }
-        ApplyView();
+        ApplyView(remember: false);
         RendererStateChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -2192,6 +2277,9 @@ public sealed partial class ImageViewer : UserControl
             ContentPeakNits = _contentPeakNits,
             AstroGrid = _astroGrid ? 1 : 0,
             AstroGridProgress = (float)easedGridProgress,
+            ImageClip = !_astroGrid && _regionClip is { } crop
+                ? new NativeRectF { X = (float)crop.X, Y = (float)crop.Y, Width = (float)crop.Width, Height = (float)crop.Height }
+                : default,
         };
     }
 
@@ -2304,6 +2392,13 @@ public sealed partial class ImageViewer : UserControl
     private void ResizeView(double width, double height)
     {
         if (_viewport.ViewWidth != width || _viewport.ViewHeight != height) EndHoldZoom();
+        if (_hasImage && !_astroGrid && _regionClip.HasValue)
+        {
+            _viewport.ViewWidth = width;
+            _viewport.ViewHeight = height;
+            FitRegion();
+            return;
+        }
         bool initial = _viewport.ViewWidth <= 0 || _viewport.ViewHeight <= 0;
         if (!FollowsImage || initial || !_hasImage)
         {
