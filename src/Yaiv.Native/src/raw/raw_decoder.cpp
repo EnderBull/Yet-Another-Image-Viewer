@@ -29,6 +29,9 @@
 #include "libraw_preview.h"
 #include "raw_unpack.h"
 #include "dng_sdk_reader.h"
+#if defined(YAIV_HAVE_LIBTIFF)
+#include "spp_dp2q.h"
+#endif
 #include <windows.h>
 #include <filesystem>
 
@@ -354,6 +357,16 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         } else {
             status = raw->open_buffer(file.bytes.data(), file.bytes.size());
         }
+#if defined(YAIV_HAVE_LIBTIFF)
+        if (status == LIBRAW_SUCCESS && x3f && request.quality == core::QualityTier::Full &&
+            (request.applyExifOrientation || raw->imgdata.sizes.flip == 0) &&
+            (_stricmp(raw->imgdata.idata.normalized_model, "dp2 Quattro") == 0 ||
+             _stricmp(raw->imgdata.idata.model, "SIGMA dp2 Quattro") == 0 ||
+             _stricmp(raw->imgdata.idata.model, "dp2 Quattro") == 0)) {
+            auto spp = DecodeSppDp2Quattro(utf8Path, request);
+            if (spp.status == DecodeStatus::Ok || spp.status == DecodeStatus::Cancelled) return spp;
+        }
+#endif
         const bool dng = !x3f && (raw->imgdata.idata.dng_version || extension == "dng");
         // JPEG XL has no native LibRaw unpacker. Preserve an uncompressed
         // camera preview as a tone reference before unpack() resets the state.

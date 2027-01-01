@@ -199,7 +199,9 @@ public sealed partial class InfoDrawer : UserControl
         }
         if (md.IsRaw)
         {
-            color.Add(new("RAW", (m.Flags & NativeImageFlags.EmbeddedPreview) != 0 ? "当前显示机内嵌入预览" : "LibRaw 完整解码"));
+            color.Add(new("RAW", (m.Flags & NativeImageFlags.EmbeddedPreview) != 0 ? "当前显示机内嵌入预览"
+                : (m.Flags & NativeImageFlags.SppDeveloped) != 0 ? "SIGMA Photo Pro 6.10 · 16 位"
+                : "LibRaw 完整解码"));
         }
         AddSection("色彩与 HDR", color);
 

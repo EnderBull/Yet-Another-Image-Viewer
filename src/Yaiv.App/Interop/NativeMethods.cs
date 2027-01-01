@@ -76,6 +76,7 @@ internal enum NativeImageFlags : uint
     Xisf = 1u << 11,
     DdsCube = 1u << 12,
     DdsVolume = 1u << 13,
+    SppDeveloped = 1u << 14,
 }
 
 [Flags]

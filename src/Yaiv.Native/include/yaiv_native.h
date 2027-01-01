@@ -220,6 +220,7 @@ enum {
     YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10, /* Saved preview only (Photoshop or Illustrator) */
     YAIV_IMAGE_DDS_CUBE = 1u << 12,       /* frame_count counts faces (+X,-X,+Y,-Y,+Z,-Z) */
     YAIV_IMAGE_DDS_VOLUME = 1u << 13,     /* frame_count counts base-level slices */
+    YAIV_IMAGE_SPP_DEVELOPED = 1u << 14,  /* dp2 Quattro developed by SIGMA Photo Pro */
     YAIV_IMAGE_XISF = 1u << 11              /* astronomical XISF: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
 };
 
