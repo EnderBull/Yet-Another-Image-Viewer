@@ -23,7 +23,6 @@ add_library(Yaiv.Native SHARED
     src/wic/wic_decoder.cpp
     src/raw/raw_decoder.h
     src/raw/raw_decoder.cpp
-    src/raw/spp_dp2q.cpp
     src/svg/svg_decoder.h
     src/svg/svg_decoder.cpp
     src/render/render_backend.h

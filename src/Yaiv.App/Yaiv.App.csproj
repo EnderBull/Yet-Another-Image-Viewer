@@ -63,8 +63,6 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="$(YaivRepoRoot)scripts\render_spp_dp2q.py" Link="render_spp_dp2q.py"
-          CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="$(_YaivNativeBinDir)Yaiv.Native.dll"
           Condition="Exists('$(_YaivNativeBinDir)Yaiv.Native.dll')"
           Link="Yaiv.Native.dll"

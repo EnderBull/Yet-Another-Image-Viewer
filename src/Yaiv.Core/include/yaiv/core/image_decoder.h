@@ -133,7 +133,6 @@ enum ImageFlags : std::uint32_t {
     kImageFlagDdsCube = 1u << 12,    // frameCount is face count, six per cube
     kImageFlagDdsVolume = 1u << 13,  // frameCount is base-level depth
     kImageFlagXisf = 1u << 11,        // XISF with the same stretch control as FITS
-    kImageFlagSppDeveloped = 1u << 14,  // dp2 Quattro developed by SIGMA Photo Pro
 };
 
 // Version of the file that supplied the pixels. A zero change time means the
