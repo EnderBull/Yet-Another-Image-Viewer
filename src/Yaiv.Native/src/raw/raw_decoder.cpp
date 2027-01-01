@@ -29,8 +29,11 @@
 #include "libraw_preview.h"
 #include "raw_unpack.h"
 #include "dng_sdk_reader.h"
+#include "spp_develop.h"
 #include <windows.h>
+#include <cstring>
 #include <filesystem>
+#include <vector>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 #endif
@@ -290,14 +293,14 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         if (decoded.status != DecodeStatus::Ok || halfSize) return decoded;
     }
 #endif
-    // Decode a tiny (~256 px) copy of the embedded camera preview straight from
-    // `file.bytes` (zero extra disk I/O) as the tonal reference for Stage-2 RAW.
+    // Decode a tiny (~256 px) copy of the embedded camera preview as the tonal
+    // reference for Stage-2 RAW. X3F keeps its compressed planes on disk and
+    // leaves file.bytes empty, so its preview is read lazily from the file.
     core::FrameBuffer refPreview;
-    // Keep the existing X3F full-decode tone mapping. The in-camera preview can
-    // use a different crop, color mode or white balance from the RAW.
-    if (!halfSize && !x3f) {
+    auto readPreviewReference = [&]() {
         core::MemoryByteSource memSrc(std::as_bytes(std::span<const std::uint8_t>(file.bytes)));
-        core::RawPreview preview = core::ExtractRawPreview(memSrc, extension, 256, 256);
+        core::RawPreview preview = x3f ? core::ExtractRawPreviewFile(utf8Path, 256, 256)
+                                       : core::ExtractRawPreview(memSrc, extension, 256, 256);
         if (preview.status == RawPreviewStatus::Ok && !preview.jpeg.empty() && !request.cancel.IsCancelled()) {
             core::DecodeRequest refReq;
             refReq.quality = core::QualityTier::Preview;
@@ -322,13 +325,17 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
                 refPreview = std::move(rr.image.frame);
             }
         }
-    }
+    };
+    // All non-X3F RAW formats keep their existing stage-2 tonal reference.
+    if (!halfSize && !x3f) readPreviewReference();
     if (request.cancel.IsCancelled()) {
         return Make(DecodeStatus::Cancelled, "cancelled");
     }
 
     try {
         std::optional<NikonInput> nikon;
+        bool dp2Quattro = false;
+        bool developFoveon = false;
         if (!halfSize && core::ExtractExtension(utf8Path) == "nef")
             nikon.emplace(file.bytes.data(), file.bytes.size(), request.cancel);
         auto raw = std::make_unique<CameraRaw>(file.bytes.data(), file.bytes.size());
@@ -349,6 +356,17 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         if (x3f) {
             // LibRaw can seek straight to the compressed planes in the X3F directory.
             status = raw->open_file(core::PathFromUtf8(utf8Path).c_str());
+            dp2Quattro =
+                status == LIBRAW_SUCCESS &&
+                (_stricmp(raw->imgdata.idata.normalized_model, "dp2 Quattro") == 0 ||
+                 _stricmp(raw->imgdata.idata.model, "SIGMA dp2 Quattro") == 0 ||
+                 _stricmp(raw->imgdata.idata.model, "dp2 Quattro") == 0);
+            // The other X3F families keep their established LibRaw rendering.
+            // dp2 Quattro uses the raw's own preview as the exposure and tone
+            // reference, in the same way as the Bayer RAW paths above.
+            developFoveon = dp2Quattro && request.quality == core::QualityTier::Full &&
+                            (!request.applyExifOrientation || raw->imgdata.sizes.flip == 0);
+            if (developFoveon) readPreviewReference();
         } else if (nikon) {
             status = raw->open_datastream(&*nikon);
         } else {
@@ -418,8 +436,32 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
                                         ? (axesSwapped ? rawHeight : rawWidth) : out.image->width;
         const std::uint32_t height = halfSize && rawWidth != 0 && rawHeight != 0
                                          ? (axesSwapped ? rawWidth : rawHeight) : out.image->height;
-        return RenderRaw(utf8Path, request, refPreview, reinterpret_cast<const std::uint16_t*>(out.image->data),
-                         out.image->width, out.image->height, width, height);
+        const auto* pixels = reinterpret_cast<const std::uint16_t*>(out.image->data);
+        std::uint32_t renderedWidth = width;
+        std::uint32_t renderedHeight = height;
+        std::vector<std::uint16_t> foveon;
+        if (developFoveon && out.image->width >= 5424 && out.image->height >= 3616) {
+            // dp2 Quattro's active area, as written by its developer, is
+            // 5424x3616 at (12,4) inside LibRaw's 5446x3624 buffer.
+            renderedWidth = 5424;
+            renderedHeight = 3616;
+            foveon.resize(static_cast<std::size_t>(renderedWidth) * renderedHeight * 3);
+            for (std::uint32_t y = 0; y < renderedHeight; ++y) {
+                std::memcpy(foveon.data() + static_cast<std::size_t>(y) * renderedWidth * 3,
+                            pixels + (static_cast<std::size_t>(y + 4) * out.image->width + 12) * 3,
+                            static_cast<std::size_t>(renderedWidth) * 3 * sizeof(std::uint16_t));
+            }
+            SppDevelopOptions foveonOptions;
+            foveonOptions.contrast = 1.0f;
+            foveonOptions.sharpness = 1.0f;
+            if (!DevelopFoveon(foveon.data(), renderedWidth, renderedHeight, request.cancel, foveonOptions)) {
+                return Make(request.cancel.IsCancelled() ? DecodeStatus::Cancelled : DecodeStatus::Unsupported,
+                            "Foveon: development failed");
+            }
+            pixels = foveon.data();
+        }
+        return RenderRaw(utf8Path, request, refPreview, pixels, renderedWidth, renderedHeight, renderedWidth,
+                         renderedHeight);
     } catch (const std::bad_alloc&) {
         return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
     } catch (...) {
