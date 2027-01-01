@@ -53,6 +53,17 @@ DecodeResult Make(DecodeStatus status, std::string message) {
     return r;
 }
 
+bool ContainsName(const char* name, const char* needle) {
+    if (!name) return false;
+    const std::size_t length = std::strlen(needle);
+    for (; *name; ++name) {
+        if (_strnicmp(name, needle, length) == 0) return true;
+    }
+    return false;
+}
+
+bool IsQuattroName(const char* name) { return ContainsName(name, "quattro"); }
+
 DecodeStatus MapPreviewStatus(RawPreviewStatus s) noexcept {
     switch (s) {
         case RawPreviewStatus::Ok: return DecodeStatus::Ok;
@@ -163,9 +174,9 @@ struct ProcessedImage {
 
 DecodeResult RenderRaw(std::string_view utf8Path, const core::DecodeRequest& request, core::FrameBuffer& refPreview,
                        const std::uint16_t* rgb16, std::uint32_t bufferWidth, std::uint32_t bufferHeight,
-                       std::uint32_t width, std::uint32_t height) {
-    const core::RawToneCurve curve = core::FitRawToneCurve(
-        rgb16, bufferWidth, bufferHeight, refPreview.Valid() ? &refPreview : nullptr);
+                       std::uint32_t width, std::uint32_t height, float colorBalanceLimit = 1.18f) {
+    const core::RawToneCurve curve = core::FitRawToneCurveWithBalance(
+        rgb16, bufferWidth, bufferHeight, refPreview.Valid() ? &refPreview : nullptr, colorBalanceLimit);
     refPreview = {};
 
     const bool toScRgb = request.allowHdrPromotion || request.format == core::PixelFormat::Rgba16FloatPremultiplied;
@@ -334,6 +345,7 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
 
     try {
         std::optional<NikonInput> nikon;
+        bool quattroNormal = false;
         bool dp2Quattro = false;
         bool developFoveon = false;
         if (!halfSize && core::ExtractExtension(utf8Path) == "nef")
@@ -356,15 +368,22 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         if (x3f) {
             // LibRaw can seek straight to the compressed planes in the X3F directory.
             status = raw->open_file(core::PathFromUtf8(utf8Path).c_str());
-            dp2Quattro =
-                status == LIBRAW_SUCCESS &&
-                (_stricmp(raw->imgdata.idata.normalized_model, "dp2 Quattro") == 0 ||
-                 _stricmp(raw->imgdata.idata.model, "SIGMA dp2 Quattro") == 0 ||
-                 _stricmp(raw->imgdata.idata.model, "dp2 Quattro") == 0);
+            // dp0/1/2/3 Quattro and sd Quattro share the 5446x3624 LibRaw
+            // canvas and the 5424x3616 camera/developer active area. The
+            // larger sd Quattro H has a different active area and stays on
+            // the generic path until its crop and profile are calibrated.
+            quattroNormal =
+                status == LIBRAW_SUCCESS && raw->imgdata.sizes.width == 5446 &&
+                raw->imgdata.sizes.height == 3624 &&
+                (IsQuattroName(raw->imgdata.idata.normalized_model) ||
+                 IsQuattroName(raw->imgdata.idata.model));
+            dp2Quattro = quattroNormal &&
+                         (ContainsName(raw->imgdata.idata.normalized_model, "dp2 Quattro") ||
+                          ContainsName(raw->imgdata.idata.model, "dp2 Quattro"));
             // The other X3F families keep their established LibRaw rendering.
-            // dp2 Quattro uses the raw's own preview as the exposure and tone
+            // Normal Quattro uses the raw's own preview as the exposure and tone
             // reference, in the same way as the Bayer RAW paths above.
-            developFoveon = dp2Quattro && request.quality == core::QualityTier::Full &&
+            developFoveon = quattroNormal && request.quality == core::QualityTier::Full &&
                             (!request.applyExifOrientation || raw->imgdata.sizes.flip == 0);
             if (developFoveon) readPreviewReference();
         } else if (nikon) {
@@ -440,8 +459,9 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         std::uint32_t renderedWidth = width;
         std::uint32_t renderedHeight = height;
         std::vector<std::uint16_t> foveon;
+        bool calibratedColor = false;
         if (developFoveon && out.image->width >= 5424 && out.image->height >= 3616) {
-            // dp2 Quattro's active area, as written by its developer, is
+            // Normal Quattro's active area, as written by its developer, is
             // 5424x3616 at (12,4) inside LibRaw's 5446x3624 buffer.
             renderedWidth = 5424;
             renderedHeight = 3616;
@@ -450,6 +470,13 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
                 std::memcpy(foveon.data() + static_cast<std::size_t>(y) * renderedWidth * 3,
                             pixels + (static_cast<std::size_t>(y + 4) * out.image->width + 12) * 3,
                             static_cast<std::size_t>(renderedWidth) * 3 * sizeof(std::uint16_t));
+            }
+            if (!dp2Quattro && refPreview.Valid()) {
+                SppColorMatrix matrix;
+                if (FitPreviewColorMatrix(foveon.data(), renderedWidth, renderedHeight, refPreview, matrix)) {
+                    ApplyColorMatrix(foveon.data(), renderedWidth, renderedHeight, matrix);
+                    calibratedColor = true;
+                }
             }
             SppDevelopOptions foveonOptions;
             foveonOptions.contrast = 1.0f;
@@ -461,7 +488,7 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
             pixels = foveon.data();
         }
         return RenderRaw(utf8Path, request, refPreview, pixels, renderedWidth, renderedHeight, renderedWidth,
-                         renderedHeight);
+                         renderedHeight, calibratedColor ? 1.0f : (quattroNormal ? 3.0f : 1.18f));
     } catch (const std::bad_alloc&) {
         return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
     } catch (...) {

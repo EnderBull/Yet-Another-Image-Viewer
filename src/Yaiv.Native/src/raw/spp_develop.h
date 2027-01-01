@@ -3,6 +3,7 @@
 
 #include <cstdint>
 
+#include "yaiv/core/frame_buffer.h"
 #include "yaiv/core/image_decoder.h"
 
 namespace yaiv::native::raw {
@@ -19,6 +20,18 @@ struct SppDevelopOptions {
 // The reciprocal dark-side branch measured from the reference developer.
 // `contrast` is the effective expansion factor (8/3 at the neutral setting).
 float SppContrastGain(float ratio, float contrast) noexcept;
+
+// 3x3 linear colour matrix, row-major: out[c] = sum_i matrix[c * 3 + i] * in[i].
+// Foveon LibRaw output is not camera-calibrated, so the embedded camera JPEG
+// is used as a scene-referred colour reference before the contrast stages.
+struct SppColorMatrix {
+    float value[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+};
+
+bool FitPreviewColorMatrix(const std::uint16_t* rgb, std::uint32_t width, std::uint32_t height,
+                           const core::FrameBuffer& preview, SppColorMatrix& matrix);
+void ApplyColorMatrix(std::uint16_t* rgb, std::uint32_t width, std::uint32_t height,
+                      const SppColorMatrix& matrix);
 
 bool DevelopFoveon(std::uint16_t* rgb, std::uint32_t width, std::uint32_t height,
                    const core::CancellationToken& cancel, const SppDevelopOptions& options = {});

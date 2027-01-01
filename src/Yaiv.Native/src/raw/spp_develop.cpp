@@ -7,9 +7,13 @@
 #include <cstddef>
 #include <vector>
 
+#include "yaiv/core/color_transfer.h"
+
 namespace yaiv::native::raw {
 namespace {
 
+constexpr float kInv255 = 1.0f / 255.0f;
+constexpr float kInv65535 = 1.0f / 65535.0f;
 constexpr float kWorkingScale = 0.08f;           // 16-bit linear RGB -> SPP working units
 constexpr float kLumaR = 0.2126f;
 constexpr float kLumaG = 0.7152f;
@@ -139,7 +143,139 @@ float SampleBilinear(const std::vector<float>& plane, std::uint32_t width, std::
     return top + (bottom - top) * ty;
 }
 
+bool Solve3x3(const double a[3][3], const double b[3], double out[3]) {
+    double m[3][4] = {};
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) m[r][c] = a[r][c];
+        m[r][3] = b[r];
+    }
+    for (int col = 0; col < 3; ++col) {
+        int pivot = col;
+        for (int r = col + 1; r < 3; ++r) {
+            if (std::fabs(m[r][col]) > std::fabs(m[pivot][col])) pivot = r;
+        }
+        if (std::fabs(m[pivot][col]) < 1e-12) return false;
+        if (pivot != col) {
+            for (int c = col; c < 4; ++c) std::swap(m[pivot][c], m[col][c]);
+        }
+        const double divisor = m[col][col];
+        for (int c = col; c < 4; ++c) m[col][c] /= divisor;
+        for (int r = 0; r < 3; ++r) {
+            if (r == col) continue;
+            const double factor = m[r][col];
+            if (factor == 0.0) continue;
+            for (int c = col; c < 4; ++c) m[r][c] -= factor * m[col][c];
+        }
+    }
+    for (int r = 0; r < 3; ++r) out[r] = m[r][3];
+    return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+}
+
 }  // namespace
+
+bool FitPreviewColorMatrix(const std::uint16_t* rgb, std::uint32_t width, std::uint32_t height,
+                           const core::FrameBuffer& preview, SppColorMatrix& matrix) {
+    if (!rgb || width < 16 || height < 16 || !preview.Valid() ||
+        preview.Format() != core::PixelFormat::Bgra8Premultiplied || preview.Width() < 24 ||
+        preview.Height() < 24)
+        return false;
+
+    const double srcAspect = static_cast<double>(width) / height;
+    const double refAspect = static_cast<double>(preview.Width()) / preview.Height();
+    double srcW = width, srcH = height, refW = preview.Width(), refH = preview.Height();
+    if (srcAspect > refAspect * 1.01) {
+        srcW = srcH * refAspect;
+    } else if (refAspect > srcAspect * 1.01) {
+        refW = refH * srcAspect;
+    }
+    srcW *= 0.92;
+    srcH *= 0.92;
+    refW *= 0.92;
+    refH *= 0.92;
+    const double srcX0 = (width - srcW) * 0.5;
+    const double srcY0 = (height - srcH) * 0.5;
+    const double refX0 = (preview.Width() - refW) * 0.5;
+    const double refY0 = (preview.Height() - refH) * 0.5;
+
+    constexpr std::uint32_t kGridX = 96;
+    constexpr std::uint32_t kGridY = 64;
+    double normal[3][3] = {};
+    double rhs[3][3] = {};
+    std::uint32_t samples = 0;
+    for (std::uint32_t gy = 0; gy < kGridY; ++gy) {
+        const double ty = (static_cast<double>(gy) + 0.5) / kGridY;
+        const auto sy = static_cast<std::uint32_t>(
+            std::clamp(srcY0 + ty * srcH, 0.0, static_cast<double>(height - 1)));
+        const auto ry = static_cast<std::uint32_t>(
+            std::clamp(refY0 + ty * refH, 0.0, static_cast<double>(preview.Height() - 1)));
+        const auto* refRow = reinterpret_cast<const std::uint8_t*>(preview.Row(ry));
+        for (std::uint32_t gx = 0; gx < kGridX; ++gx) {
+            const double tx = (static_cast<double>(gx) + 0.5) / kGridX;
+            const auto sx = static_cast<std::uint32_t>(
+                std::clamp(srcX0 + tx * srcW, 0.0, static_cast<double>(width - 1)));
+            const auto rx = static_cast<std::uint32_t>(
+                std::clamp(refX0 + tx * refW, 0.0, static_cast<double>(preview.Width() - 1)));
+            float s[3] = {};
+            int n = 0;
+            for (int dy = -1; dy <= 1; ++dy) {
+                const int yy = std::clamp(static_cast<int>(sy) + dy, 0, static_cast<int>(height) - 1);
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int xx = std::clamp(static_cast<int>(sx) + dx, 0, static_cast<int>(width) - 1);
+                    const std::size_t at = (static_cast<std::size_t>(yy) * width + xx) * 3;
+                    s[0] += rgb[at];
+                    s[1] += rgb[at + 1];
+                    s[2] += rgb[at + 2];
+                    ++n;
+                }
+            }
+            for (float& value : s) value /= n * 65535.0f;
+            const auto* rp = refRow + static_cast<std::size_t>(rx) * 4;
+            const double rr = core::SrgbToLinear(rp[2] * kInv255);
+            const double rg = core::SrgbToLinear(rp[1] * kInv255);
+            const double rb = core::SrgbToLinear(rp[0] * kInv255);
+            const double target[3] = {rr, rg, rb};
+            const double targetMean = (rr + rg + rb) / 3.0;
+            const double sourceMean = (s[0] + s[1] + s[2]) / 3.0;
+            if (targetMean <= 0.003 || targetMean >= 0.7 || sourceMean <= 0.005) continue;
+            for (int i = 0; i < 3; ++i) {
+                for (int j = 0; j < 3; ++j) {
+                    normal[i][j] += static_cast<double>(s[i]) * s[j];
+                    rhs[i][j] += static_cast<double>(s[i]) * target[j];
+                }
+            }
+            ++samples;
+        }
+    }
+    if (samples < 128) return false;
+    for (int i = 0; i < 3; ++i) normal[i][i] += 1e-9;
+    SppColorMatrix fitted;
+    for (int out = 0; out < 3; ++out) {
+        const double b[3] = {rhs[0][out], rhs[1][out], rhs[2][out]};
+        double x[3];
+        if (!Solve3x3(normal, b, x)) return false;
+        for (int in = 0; in < 3; ++in) {
+            if (std::fabs(x[in]) > 8.0) return false;
+            fitted.value[out * 3 + in] = static_cast<float>(x[in]);
+        }
+    }
+    matrix = fitted;
+    return true;
+}
+
+void ApplyColorMatrix(std::uint16_t* rgb, std::uint32_t width, std::uint32_t height,
+                      const SppColorMatrix& matrix) {
+    if (!rgb || !width || !height) return;
+    const std::size_t count = static_cast<std::size_t>(width) * height;
+    for (std::size_t i = 0; i < count; ++i) {
+        const float in[3] = {rgb[i * 3] * kInv65535, rgb[i * 3 + 1] * kInv65535,
+                             rgb[i * 3 + 2] * kInv65535};
+        for (int out = 0; out < 3; ++out) {
+            const float* row = matrix.value + out * 3;
+            const float value = row[0] * in[0] + row[1] * in[1] + row[2] * in[2];
+            rgb[i * 3 + out] = static_cast<std::uint16_t>(Clamp(value, 0.0f, 1.0f) * 65535.0f + 0.5f);
+        }
+    }
+}
 
 float SppContrastGain(float ratio, float contrast) noexcept {
     ratio = std::max(ratio, 1e-8f);

@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <utility>
 #include <vector>
 
 #include "raw/spp_develop.h"
 #include "test_harness.h"
+#include "yaiv/core/color_transfer.h"
 
 using namespace yaiv::native::raw;
 
@@ -145,6 +147,63 @@ TEST_CASE("SppDevelop: cancellation is checked and malformed input is rejected")
     const yaiv::core::CancellationToken live;
     CHECK(!DevelopFoveon(nullptr, 32, 32, live));
     CHECK(!DevelopFoveon(rgb.data(), 0, 32, live));
+}
+
+TEST_CASE("SppDevelop: preview colour calibration recovers a known linear camera matrix") {
+    constexpr std::uint32_t kWidth = 144;
+    constexpr std::uint32_t kHeight = 96;
+    constexpr float kMatrix[9] = {2.0f, 0.8f, 0.2f, -0.4f, 2.2f, 1.1f, 0.1f, 0.9f, 2.6f};
+    std::vector<std::uint16_t> raw(kWidth * kHeight * 3);
+    yaiv::core::FrameBuffer preview =
+        yaiv::core::FrameBuffer::Allocate(kWidth, kHeight, yaiv::core::PixelFormat::Bgra8Premultiplied);
+    REQUIRE(preview.Valid());
+    for (std::uint32_t y = 0; y < kHeight; ++y) {
+        auto* row = reinterpret_cast<std::uint8_t*>(preview.Row(y));
+        for (std::uint32_t x = 0; x < kWidth; ++x) {
+            const float u = (static_cast<float>(x) + 0.5f) / kWidth;
+            const float v = (static_cast<float>(y) + 0.5f) / kHeight;
+            const float in[3] = {0.01f + 0.18f * u, 0.01f + 0.18f * v,
+                                 0.01f + 0.18f * (1.0f - 0.7f * u * v)};
+            const std::size_t at = (static_cast<std::size_t>(y) * kWidth + x) * 3;
+            for (int c = 0; c < 3; ++c) raw[at + c] = static_cast<std::uint16_t>(in[c] * 65535.0f + 0.5f);
+            for (int c = 0; c < 3; ++c) {
+                const float out = kMatrix[c * 3] * in[0] + kMatrix[c * 3 + 1] * in[1] +
+                                  kMatrix[c * 3 + 2] * in[2];
+                row[x * 4 + c] = static_cast<std::uint8_t>(
+                    std::clamp(yaiv::core::LinearToSrgb(std::clamp(out, 0.0f, 1.0f)), 0.0f, 1.0f) * 255.0f + 0.5f);
+            }
+        }
+    }
+    // BGRA storage: the blue byte is stored first.
+    for (std::uint32_t y = 0; y < kHeight; ++y) {
+        auto* row = reinterpret_cast<std::uint8_t*>(preview.Row(y));
+        for (std::uint32_t x = 0; x < kWidth; ++x) {
+            std::swap(row[x * 4], row[x * 4 + 2]);
+            row[x * 4 + 3] = 255;
+        }
+    }
+
+    SppColorMatrix fitted;
+    REQUIRE(FitPreviewColorMatrix(raw.data(), kWidth, kHeight, preview, fitted));
+    const auto before = raw;
+    ApplyColorMatrix(raw.data(), kWidth, kHeight, fitted);
+    double error = 0.0;
+    int channels = 0;
+    for (std::uint32_t y = 8; y + 8 < kHeight; y += 7) {
+        for (std::uint32_t x = 8; x + 8 < kWidth; x += 7) {
+            const std::size_t at = (static_cast<std::size_t>(y) * kWidth + x) * 3;
+            const float in[3] = {before[at] / 65535.0f, before[at + 1] / 65535.0f,
+                                 before[at + 2] / 65535.0f};
+            for (int c = 0; c < 3; ++c) {
+                const float expected = std::clamp(kMatrix[c * 3] * in[0] + kMatrix[c * 3 + 1] * in[1] +
+                                                      kMatrix[c * 3 + 2] * in[2], 0.0f, 1.0f);
+                error += std::fabs(raw[at + c] / 65535.0f - expected);
+                ++channels;
+            }
+        }
+    }
+    CHECK(channels > 100);
+    CHECK(error / channels < 0.01);
 }
 
 YAIV_TEST_MAIN()

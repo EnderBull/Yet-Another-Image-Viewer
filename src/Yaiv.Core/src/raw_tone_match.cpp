@@ -203,6 +203,11 @@ float RawToneCurve::EvalLinear(int channel, float linearVal) const noexcept {
 
 RawToneCurve FitRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
                              const FrameBuffer* preview) noexcept {
+    return FitRawToneCurveWithBalance(rgb16, width, height, preview, 1.18f);
+}
+
+RawToneCurve FitRawToneCurveWithBalance(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
+                                        const FrameBuffer* preview, float colorBalanceLimit) noexcept {
     try {
         if (rgb16 == nullptr || width < 16 || height < 16) {
             return MakeGentleFallbackCurve(1.0f);
@@ -318,16 +323,20 @@ RawToneCurve FitRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, st
             return MakeGentleFallbackCurve(EstimateFallbackExposure(rgb16, width, height));
         }
 
-        // Subtle relative colour-balance alignment clamped to [0.85, 1.18].
+        // Relative colour-balance alignment. Conventional Bayer RAWs already
+        // have camera white balance, so the default is a subtle [0.85, 1.18].
+        // Foveon profiles can request a wider range when the embedded preview
+        // is the only reliable colour reference.
+        const float balanceLimit = std::max(1.0f, colorBalanceLimit);
         float wbR = 1.0f;
         float wbB = 1.0f;
         if (ratiosR.size() >= 64) {
             std::sort(ratiosR.begin(), ratiosR.end());
-            wbR = std::clamp(Quantile(ratiosR, 0.5f), 0.85f, 1.18f);
+            wbR = std::clamp(Quantile(ratiosR, 0.5f), 1.0f / balanceLimit, balanceLimit);
         }
         if (ratiosB.size() >= 64) {
             std::sort(ratiosB.begin(), ratiosB.end());
-            wbB = std::clamp(Quantile(ratiosB, 0.5f), 0.85f, 1.18f);
+            wbB = std::clamp(Quantile(ratiosB, 0.5f), 1.0f / balanceLimit, balanceLimit);
         }
         const std::array<float, 3> wb = {wbR, 1.0f, wbB};
 
