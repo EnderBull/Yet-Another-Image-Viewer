@@ -87,12 +87,21 @@ std::string Upper(std::string s) {
 }
 
 // Stage one: embedded JPEG. `largest` ignores the box (Full-tier fallback).
-DecodeResult DecodeEmbeddedPreview(std::string_view utf8Path, const core::DecodeRequest& request, bool largest) {
+// `asFull` is used for X3F: the camera writes a SPP-resolution, SPP-coloured
+// JPEG (called "full color" by Sigma) into the container. It is the native
+// colour rendition of the file, not a downscaled thumbnail, so do not mark it
+// as a fallback preview when it is returned for a Full request.
+DecodeResult DecodeEmbeddedPreview(std::string_view utf8Path, const core::DecodeRequest& request, bool largest,
+                                   bool asFull = false) {
     const std::uint32_t boxW = largest ? 0 : request.maxWidth;
     const std::uint32_t boxH = largest ? 0 : request.maxHeight;
     core::RawPreview preview = core::ExtractRawPreviewFile(utf8Path, boxW, boxH);
     if (preview.status != RawPreviewStatus::Ok) {
         return Make(MapPreviewStatus(preview.status), "RAW: no usable embedded preview");
+    }
+    if (asFull && (preview.width < 1200 || preview.height < 800 ||
+                   static_cast<std::uint64_t>(preview.width) * preview.height < 1'000'000)) {
+        return Make(DecodeStatus::Unsupported, "RAW: preview is too small for Full tier");
     }
     if (request.cancel.IsCancelled()) {
         return Make(DecodeStatus::Cancelled, "cancelled");
@@ -116,22 +125,25 @@ DecodeResult DecodeEmbeddedPreview(std::string_view utf8Path, const core::Decode
         return r;
     }
     r.image.formatName = preview.format;
-    r.image.flags |= core::kImageFlagEmbeddedPreview;
+    if (!asFull) {
+        r.image.flags |= core::kImageFlagEmbeddedPreview;
 
-    // Report the largest embedded rendition as the source size when a smaller
-    // one was decoded (same aspect ratio only), so the viewer knows there is
-    // more resolution to fetch when the user zooms in.
-    const int o = request.applyExifOrientation ? preview.orientation : 1;
-    const bool swap = core::OrientationSwapsAxes(o);
-    const std::uint32_t lw = swap ? preview.largestHeight : preview.largestWidth;
-    const std::uint32_t lh = swap ? preview.largestWidth : preview.largestHeight;
-    if (lw > r.image.sourceWidth && lh > r.image.sourceHeight && r.image.sourceWidth > 0 && r.image.sourceHeight > 0) {
-        const double a = static_cast<double>(lw) / lh;
-        const double b = static_cast<double>(r.image.sourceWidth) / r.image.sourceHeight;
-        if (a / b > 0.98 && a / b < 1.02) {
-            r.image.sourceWidth = lw;
-            r.image.sourceHeight = lh;
-            r.image.flags |= core::kImageFlagDownscaled;
+        // Report the largest embedded rendition as the source size when a smaller
+        // one was decoded (same aspect ratio only), so the viewer knows there is
+        // more resolution to fetch when the user zooms in.
+        const int o = request.applyExifOrientation ? preview.orientation : 1;
+        const bool swap = core::OrientationSwapsAxes(o);
+        const std::uint32_t lw = swap ? preview.largestHeight : preview.largestWidth;
+        const std::uint32_t lh = swap ? preview.largestWidth : preview.largestHeight;
+        if (lw > r.image.sourceWidth && lh > r.image.sourceHeight && r.image.sourceWidth > 0 &&
+            r.image.sourceHeight > 0) {
+            const double a = static_cast<double>(lw) / lh;
+            const double b = static_cast<double>(r.image.sourceWidth) / r.image.sourceHeight;
+            if (a / b > 0.98 && a / b < 1.02) {
+                r.image.sourceWidth = lw;
+                r.image.sourceHeight = lh;
+                r.image.flags |= core::kImageFlagDownscaled;
+            }
         }
     }
     return r;
@@ -386,6 +398,23 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
             developFoveon = quattroNormal && request.quality == core::QualityTier::Full &&
                             (!request.applyExifOrientation || raw->imgdata.sizes.flip == 0);
             if (developFoveon) readPreviewReference();
+            // SD9/SD10 predate the full-size JPEG rendition. LibRaw still
+            // provides a small camera-rendered thumbnail for those files; use
+            // it as the colour/tone reference instead of falling back to an
+            // uncalibrated neutral rendering.
+            if (!refPreview.Valid() && !request.cancel.IsCancelled()) {
+                core::DecodeRequest thumbRequest = request;
+                thumbRequest.quality = core::QualityTier::Preview;
+                thumbRequest.format = core::PixelFormat::Bgra8Premultiplied;
+                thumbRequest.maxWidth = 256;
+                thumbRequest.maxHeight = 256;
+                thumbRequest.allowHdrPromotion = false;
+                DecodeResult thumb = DecodeLibRawPreview(utf8Path, thumbRequest);
+                if (thumb.status == DecodeStatus::Ok && thumb.image.frame.Valid() &&
+                    thumb.image.frame.Format() == core::PixelFormat::Bgra8Premultiplied) {
+                    refPreview = std::move(thumb.image.frame);
+                }
+            }
         } else if (nikon) {
             status = raw->open_datastream(&*nikon);
         } else {
@@ -460,6 +489,7 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         std::uint32_t renderedHeight = height;
         std::vector<std::uint16_t> foveon;
         bool calibratedColor = false;
+        std::vector<std::uint16_t> legacyFoveon;
         if (developFoveon && out.image->width >= 5424 && out.image->height >= 3616) {
             // Normal Quattro's active area, as written by its developer, is
             // 5424x3616 at (12,4) inside LibRaw's 5446x3624 buffer.
@@ -486,9 +516,32 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
                             "Foveon: development failed");
             }
             pixels = foveon.data();
+        } else if (x3f && refPreview.Valid() && request.quality == core::QualityTier::Full) {
+            // SD9/SD10 have no full-size JPEG; their LibRaw thumbnail supplies
+            // the camera white balance and colour matrix that LibRaw's Foveon
+            // unpacker does not provide.
+            const std::size_t samples = static_cast<std::size_t>(width) * height * 3;
+            legacyFoveon.assign(pixels, pixels + samples);
+            SppColorMatrix matrix;
+            if (FitPreviewColorMatrix(legacyFoveon.data(), width, height, refPreview, matrix)) {
+                ApplyColorMatrix(legacyFoveon.data(), width, height, matrix);
+                SppDevelopOptions foveonOptions;
+                foveonOptions.contrast = 1.0f;
+                foveonOptions.sharpness = 1.0f;
+                if (!DevelopFoveon(legacyFoveon.data(), width, height, request.cancel, foveonOptions)) {
+                    return Make(request.cancel.IsCancelled() ? DecodeStatus::Cancelled : DecodeStatus::Unsupported,
+                                "Foveon: development failed");
+                }
+                pixels = legacyFoveon.data();
+                calibratedColor = true;
+            }
         }
+        const float colorBalanceLimit = calibratedColor && !quattroNormal ? 3.0f
+                                        : calibratedColor                  ? 1.0f
+                                        : quattroNormal                   ? 3.0f
+                                                                          : 1.18f;
         return RenderRaw(utf8Path, request, refPreview, pixels, renderedWidth, renderedHeight, renderedWidth,
-                         renderedHeight, calibratedColor ? 1.0f : (quattroNormal ? 3.0f : 1.18f));
+                         renderedHeight, colorBalanceLimit);
     } catch (const std::bad_alloc&) {
         return Make(DecodeStatus::OutOfMemory, "LibRaw: out of memory");
     } catch (...) {
@@ -554,6 +607,19 @@ DecodeResult RawDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     }
 
 #if defined(YAIV_HAVE_LIBRAW)
+    // Sigma's X3F contains a full-size camera/SPP-coloured JPEG next to the
+    // compressed sensor planes. LibRaw delivers only the raw planes and has no
+    // usable camera colour matrix for Foveon, so a raw-first path produces
+    // lifeless or colour-shifted pictures. Prefer the file's native full-size
+    // colour rendition, which also has the canvas size SPP exports. Old models
+    // without such a JPEG continue through LibRaw below.
+    if (core::ExtractExtension(utf8Path) == "x3f") {
+        DecodeResult foveon = DecodeEmbeddedPreview(utf8Path, request, true, true);
+        if (foveon.status == DecodeStatus::Ok || foveon.status == DecodeStatus::Cancelled ||
+            foveon.status == DecodeStatus::NotFound) {
+            return foveon;
+        }
+    }
     // Phase 3B: full LibRaw demosaic first; WIC / embedded preview otherwise.
     {
         DecodeResult libraw = DecodeLibRaw(utf8Path, request);

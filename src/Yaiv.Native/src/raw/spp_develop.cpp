@@ -254,7 +254,10 @@ bool FitPreviewColorMatrix(const std::uint16_t* rgb, std::uint32_t width, std::u
         double x[3];
         if (!Solve3x3(normal, b, x)) return false;
         for (int in = 0; in < 3; ++in) {
-            if (std::fabs(x[in]) > 8.0) return false;
+            // SD10's three layers are nearly co-linear; its camera-rendered
+            // thumbnail still contains usable colour, but the inverse needs
+            // larger cross-channel coefficients than the Quattro profiles.
+            if (std::fabs(x[in]) > 16.0) return false;
             fitted.value[out * 3 + in] = static_cast<float>(x[in]);
         }
     }
