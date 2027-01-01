@@ -103,6 +103,9 @@ public:
         if (std::memcmp(header.data(), "FUJIFILMCCD-RAW ", 16) == 0) {
             scan_.format = "RAF";
             ParseRaf();
+        } else if (std::memcmp(header.data(), "FOVb", 4) == 0) {
+            scan_.format = "X3F";
+            ParseX3f(Get32(header.data() + 4, true));
         } else if (std::memcmp(header.data() + 4, "ftyp", 4) == 0) {
             if (std::memcmp(header.data() + 8, "crx ", 4) == 0) {
                 scan_.format = "CR3";
@@ -645,6 +648,65 @@ private:
 
     // ---------------------------------------------------------------- RAF
 
+    void ParseX3f(std::uint32_t version) {
+        constexpr std::uint32_t kQuattroVersion = 0x00040000;
+        constexpr std::uint32_t kNextMajorVersion = 0x00050000;
+        constexpr std::size_t kDirectoryHeaderSize = 12;
+        constexpr std::size_t kEntrySize = 12;
+        constexpr std::size_t kMaxSections = 50;
+        constexpr std::size_t kImageHeaderSize = 28;
+        const std::uint64_t rotationOffset = version < kQuattroVersion ? 36 : 48;
+
+        std::array<std::uint8_t, 4> word{};
+        if (version >= kNextMajorVersion || size_ < rotationOffset + 8 ||
+            !src_.Read(size_ - word.size(), word.data(), word.size())) {
+            return;
+        }
+        const std::uint64_t footer = size_ - word.size();
+        const std::uint64_t directory = Get32(word.data(), true);
+        std::array<std::uint8_t, kDirectoryHeaderSize> dirHeader{};
+        if (directory < rotationOffset + word.size() ||
+            !RangeOk(footer, directory, dirHeader.size()) ||
+            !src_.Read(directory, dirHeader.data(), dirHeader.size()) ||
+            std::memcmp(dirHeader.data(), "SECd", 4) != 0) {
+            return;
+        }
+        const std::size_t count = Get32(dirHeader.data() + 8, true);
+        std::array<std::uint8_t, kMaxSections * kEntrySize> entries{};
+        const std::uint64_t entriesOffset = directory + dirHeader.size();
+        if (count > kMaxSections || !RangeOk(footer, entriesOffset, count * kEntrySize) ||
+            !src_.Read(entriesOffset, entries.data(), count * kEntrySize)) {
+            return;
+        }
+        structureOk_ = true;
+
+        if (src_.Read(rotationOffset, word.data(), word.size())) {
+            switch (Get32(word.data(), true)) {
+                case 0: scan_.containerOrientation = 1; break;
+                case 90: scan_.containerOrientation = 6; break;
+                case 180: scan_.containerOrientation = 3; break;
+                case 270: scan_.containerOrientation = 8; break;
+            }
+        }
+
+        for (std::size_t i = 0; i < count; ++i) {
+            const auto* entry = entries.data() + i * kEntrySize;
+            const std::uint64_t offset = Get32(entry, true);
+            const std::uint64_t length = Get32(entry + 4, true);
+            std::array<std::uint8_t, kImageHeaderSize> image{};
+            if (offset < rotationOffset + word.size() || length < image.size() ||
+                !RangeOk(directory, offset, length) || !src_.Read(offset, image.data(), image.size()) ||
+                std::memcmp(image.data(), "SECi", 4) != 0) {
+                continue;
+            }
+            // JPEG previews and JPEG thumbnails use formats 18 and 25.
+            const auto format = Get32(image.data() + 12, true);
+            if (Get32(image.data() + 8, true) == 2 && (format == 18 || format == 25)) {
+                AddCandidate(offset + image.size(), length - image.size());
+            }
+        }
+    }
+
     void ParseRaf() {
         std::array<std::uint8_t, 8> b{};
         if (!RangeOk(size_, 0x54, 8) || !src_.Read(0x54, b.data(), b.size())) {
@@ -740,6 +802,19 @@ const RawPreviewCandidate* SelectRawPreview(const RawPreviewScan& scan, std::uin
     const RawPreviewCandidate* best = &scan.candidates.front();  // largest
     if (boxWidth == 0 || boxHeight == 0) {
         return best;
+    }
+    if (scan.format == "X3F") {
+        // X3F JPEGs often come as a full rendition and a small rendition with
+        // the same framing. A square thumbnail request is fitted to that
+        // framing, so a 160x106 JPEG can cover the visible part of a 160x160 box.
+        const bool swap = OrientationSwapsAxes(scan.EffectiveOrientation(*best));
+        const std::uint32_t width = swap ? best->height : best->width;
+        const std::uint32_t height = swap ? best->width : best->height;
+        if (static_cast<std::uint64_t>(boxWidth) * height < static_cast<std::uint64_t>(boxHeight) * width) {
+            boxHeight = std::max(1u, static_cast<std::uint32_t>(static_cast<std::uint64_t>(boxWidth) * height / width));
+        } else {
+            boxWidth = std::max(1u, static_cast<std::uint32_t>(static_cast<std::uint64_t>(boxHeight) * width / height));
+        }
     }
     for (const RawPreviewCandidate& c : scan.candidates) {  // largest -> smallest
         const bool swap = OrientationSwapsAxes(scan.EffectiveOrientation(c));

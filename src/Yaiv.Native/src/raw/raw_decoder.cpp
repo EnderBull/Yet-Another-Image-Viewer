@@ -267,19 +267,25 @@ DecodeResult DecodeLibRawPreview(std::string_view utf8Path, const core::DecodeRe
 // camera preview so Stage-2 sharpening does not jump to lifted shadows or
 // compressed highlights.
 DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& request) {
-    const bool halfSize = request.quality == core::QualityTier::Preview;
-    // Read through std::filesystem (UTF-16 on Windows): LibRaw never sees the UTF-8 path.
-    codecs::FileBytes file = codecs::ReadAll(utf8Path, 2ull << 30);
-    if (file.status != DecodeStatus::Ok) {
-        return Make(file.status == DecodeStatus::NotFound ? DecodeStatus::NotFound : DecodeStatus::Unsupported,
-                    "LibRaw: cannot read file");
+    const auto extension = core::ExtractExtension(utf8Path);
+    const bool x3f = extension == "x3f";
+    // The three X3F planes are already sampled at the sensor's native sizes.
+    // Apply viewer scaling after LibRaw has reconstructed the full image.
+    const bool halfSize = request.quality == core::QualityTier::Preview && !x3f;
+    codecs::FileBytes file;
+    if (!x3f) {
+        file = codecs::ReadAll(utf8Path, 2ull << 30);
+        if (file.status != DecodeStatus::Ok) {
+            return Make(file.status == DecodeStatus::NotFound ? DecodeStatus::NotFound : DecodeStatus::Unsupported,
+                        "LibRaw: cannot read file");
+        }
     }
     if (request.cancel.IsCancelled()) {
         return Make(DecodeStatus::Cancelled, "cancelled");
     }
 
 #if defined(YAIV_HAVE_GPR)
-    if (core::ExtractExtension(utf8Path) == "gpr") {
+    if (extension == "gpr") {
         auto decoded = DecodeGpr(file.bytes, request);
         if (decoded.status != DecodeStatus::Ok || halfSize) return decoded;
     }
@@ -287,9 +293,11 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
     // Decode a tiny (~256 px) copy of the embedded camera preview straight from
     // `file.bytes` (zero extra disk I/O) as the tonal reference for Stage-2 RAW.
     core::FrameBuffer refPreview;
-    if (!halfSize) {
+    // Keep the existing X3F full-decode tone mapping. The in-camera preview can
+    // use a different crop, color mode or white balance from the RAW.
+    if (!halfSize && !x3f) {
         core::MemoryByteSource memSrc(std::as_bytes(std::span<const std::uint8_t>(file.bytes)));
-        core::RawPreview preview = core::ExtractRawPreview(memSrc, core::ExtractExtension(utf8Path), 256, 256);
+        core::RawPreview preview = core::ExtractRawPreview(memSrc, extension, 256, 256);
         if (preview.status == RawPreviewStatus::Ok && !preview.jpeg.empty() && !request.cancel.IsCancelled()) {
             core::DecodeRequest refReq;
             refReq.quality = core::QualityTier::Preview;
@@ -337,8 +345,16 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
         p.highlight = 0;      // clean clip without magenta highlight artefacts
         p.user_flip = request.applyExifOrientation ? -1 : 0;
         raw->set_progress_handler(LibRawProgress, const_cast<core::CancellationToken*>(&request.cancel));
-        int status = nikon ? raw->open_datastream(&*nikon) : raw->open_buffer(file.bytes.data(), file.bytes.size());
-        const bool dng = raw->imgdata.idata.dng_version || core::ExtractExtension(utf8Path) == "dng";
+        int status;
+        if (x3f) {
+            // LibRaw can seek straight to the compressed planes in the X3F directory.
+            status = raw->open_file(core::PathFromUtf8(utf8Path).c_str());
+        } else if (nikon) {
+            status = raw->open_datastream(&*nikon);
+        } else {
+            status = raw->open_buffer(file.bytes.data(), file.bytes.size());
+        }
+        const bool dng = !x3f && (raw->imgdata.idata.dng_version || extension == "dng");
         // JPEG XL has no native LibRaw unpacker. Preserve an uncompressed
         // camera preview as a tone reference before unpack() resets the state.
         libraw_decoder_info_t decoder{};

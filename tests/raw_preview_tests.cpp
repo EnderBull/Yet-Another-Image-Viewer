@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // RawPreviewExtractor on synthetic RAW containers (DNG / CR2 / NEF / ORF / RW2 /
-// PEF / CR3 / RAF) plus out-of-bounds defence: truncation at every length,
+// PEF / CR3 / RAF / X3F) plus out-of-bounds defence: truncation at every length,
 // IFD loops, absurd counts and offsets, broken ISO BMFF boxes and a seeded
 // mutation fuzz (run under ASan/UBSan in Debug).
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -490,6 +491,63 @@ TEST_CASE("raw preview: RAF — header offsets, orientation from the embedded JP
     CHECK_EQ(s.candidates[0].jpegOrientation, 6);
     CHECK_EQ(s.EffectiveOrientation(s.candidates[0]), 6);
     CHECK_EQ(s.candidates[0].offset, 0x100u);
+}
+
+TEST_CASE("raw preview: X3F / Quattro JPEG formats, rotation and bounded sections") {
+    for (const auto version : {0x00030000u, 0x00040000u}) {
+        Bytes file(64);
+        std::memcpy(file.data(), "FOVb", 4);
+        Put32(file, 4, version, true);
+        Put32(file, version == 0x00030000u ? 36 : 48, 90, true);
+        struct Section {
+            std::uint32_t offset;
+            std::uint32_t length;
+        };
+        const auto appendImage = [&file](std::uint32_t type, std::uint32_t format, std::uint16_t w, std::uint16_t h) {
+            const auto offset = static_cast<std::uint32_t>(file.size());
+            file.resize(file.size() + 28);
+            std::memcpy(file.data() + offset, "SECi", 4);
+            Put32(file, offset + 8, type, true);
+            Put32(file, offset + 12, format, true);
+            const Bytes jpeg = MakeJpeg(w, h, 0xC0, 8);
+            file.insert(file.end(), jpeg.begin(), jpeg.end());
+            return Section{offset, static_cast<std::uint32_t>(file.size()) - offset};
+        };
+        const std::array sections{
+            appendImage(2, 18, 900, 600),
+            appendImage(2, 25, 450, 300),
+            appendImage(1, 35, 2000, 1000),
+        };
+        const auto directory = static_cast<std::uint32_t>(file.size());
+        AppendStr(file, "SECd", 4);
+        Put32(file, directory + 4, version, true);
+        Put32(file, directory + 8, static_cast<std::uint32_t>(sections.size()), true);
+        for (const auto& section : sections) {
+            const std::size_t entry = file.size();
+            Put32(file, entry, section.offset, true);
+            Put32(file, entry + 4, section.length, true);
+            AppendStr(file, "IMAG", 4);
+        }
+        Put32(file, file.size(), directory, true);
+
+        const RawPreviewScan scan = Scan(file);
+        REQUIRE(scan.status == RawPreviewStatus::Ok);
+        CHECK_EQ(scan.format, std::string("X3F"));
+        REQUIRE(scan.candidates.size() == 2);
+        CHECK_EQ(scan.EffectiveOrientation(scan.candidates.front()), 6);
+        CHECK_EQ(scan.candidates.front().width, 900u);
+        CHECK_EQ(SelectRawPreview(scan, 290, 440)->width, 450u);
+        CHECK_EQ(SelectRawPreview(scan, 300, 450)->width, 450u);
+        CHECK_EQ(SelectRawPreview(scan, 490, 700)->width, 900u);
+
+        Bytes bad = file;
+        Put32(bad, directory + 12 + 4, 0xFFFFFFFFu, true);
+        CHECK_EQ(Scan(bad).candidates.size(), 1u);
+        Put32(bad, directory + 8, 0xFFFFFFFFu, true);
+        CHECK(Scan(bad).status == RawPreviewStatus::Corrupt);
+        Put32(file, file.size() - 4, 0xFFFFFFF0u, true);
+        CHECK(Scan(file).status == RawPreviewStatus::Corrupt);
+    }
 }
 
 TEST_CASE("raw preview: non-RAW inputs are rejected cleanly") {
