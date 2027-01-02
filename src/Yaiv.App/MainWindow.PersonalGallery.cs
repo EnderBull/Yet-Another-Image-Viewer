@@ -18,13 +18,36 @@ public sealed partial class MainWindow
     // Stays true in the single-image viewer opened from this collection.
     private bool _personalGallery;
     private bool _personalTreeCollapsed = true;
+    private GallerySnapshot _personalSnapshot = GallerySnapshot.Empty;
+    private CancellationTokenSource? _galleryImport;
+    private int _personalRevision;
+    private bool _committingGallery;
+
+    private void CancelGalleryImport()
+    {
+        if (_committingGallery || _galleryImport == null) return;
+        _galleryImport.Cancel();
+        _gallery?.SetImportStatus("正在取消…", false);
+    }
+
+    private void LeavePersonalGallery()
+    {
+        if (!_personalGallery) return;
+        CancelGalleryImport();
+        ++_personalRevision;
+        _personalGallery = false;
+        _personalSnapshot = GallerySnapshot.Empty;
+        _personalRows = [];
+        _pendingPersonalRows = null;
+    }
+
     private bool OnPersonalGalleryPage => _personalGallery && _galleryMode;
 
     private async void PersonalGalleryButton_Click(object sender, RoutedEventArgs e) => await ShowPersonalGalleryAsync();
 
     private async Task ShowPersonalGalleryAsync()
     {
-        if (_editing || _editorStarting || AnyDialogOpen || (_viewerMode && _deleteInProgress) || OnPersonalGalleryPage) return;
+        if (_closing || _editing || _editorStarting || AnyDialogOpen || _deleteInProgress || OnPersonalGalleryPage) return;
         _openingBook?.Cancel();
         _openingPreview?.TrySetResult(null);
         _backWhenIndexed = null;
@@ -44,6 +67,7 @@ public sealed partial class MainWindow
         RefreshFilmstripSource();
         _personalRows = [];
         _pendingPersonalRows = null;
+        _personalSnapshot = GallerySnapshot.Empty;
         RebuildGallery(null, resetScroll: true);
         _gallery!.Focus(FocusState.Programmatic);
         if (!VerifyNative()) return;
@@ -52,14 +76,20 @@ public sealed partial class MainWindow
         try
         {
             var rows = await Task.Run(PersonalGalleryStore.Read);
-            if (OnPersonalGalleryPage && generation == _openGeneration)
+            if (!_closing && OnPersonalGalleryPage && generation == _openGeneration)
             {
-                SetPersonalGalleryRows(rows, resetScroll: true);
+                await SetPersonalGalleryRowsAsync(rows, resetScroll: true);
             }
         }
         catch (Exception ex) when (IsGalleryStorageError(ex))
         {
-            if (OnPersonalGalleryPage) ShowHint("无法读取画廊记录");
+            if (!_closing && OnPersonalGalleryPage && generation == _openGeneration)
+            {
+                ReturnToWelcome();
+                EnsureWelcomePanel().ShowError(ex is InvalidDataException
+                    ? "画廊记录损坏，已单独备份。再次打开可新建画廊，原照片不受影响。"
+                    : "无法读取画廊记录，请检查访问权限。");
+            }
         }
         finally
         {
@@ -67,25 +97,36 @@ public sealed partial class MainWindow
         }
     }
 
-    private void SetPersonalGalleryRows(PersonalGalleryRow[] rows, bool resetScroll = false)
+    private async Task SetPersonalGalleryRowsAsync(PersonalGalleryRow[] rows, bool resetScroll = false)
     {
+        int revision = ++_personalRevision;
         var list = new NativeImageList();
-        int status;
+        bool bound = false;
         try
         {
-            status = list.SetPaths(rows.SelectMany(row => row.Paths).ToArray());
+            var snapshot = await Task.Run(() =>
+            {
+                if (list.SetPaths(rows.SelectMany(row => row.Paths).ToArray()) != NativeStatus.Ok)
+                    throw new IOException("Cannot create ordered list");
+                return BuildPersonalGallery(rows);
+            });
+            if (_closing || !_personalGallery || revision != _personalRevision) return;
+            if (!OnPersonalGalleryPage)
+            {
+                _pendingPersonalRows = rows;
+                return;
+            }
+            _personalSnapshot = snapshot;
+            bound = true;
         }
-        catch (EntryPointNotFoundException)
+        catch (Exception ex) when (ex is IOException or EntryPointNotFoundException)
         {
-            list.Dispose();
-            ShowHint("当前 Yaiv.Native.dll 不支持启动画廊，请更新盯帧");
+            if (!_closing) ShowHint("无法更新画廊图片列表");
             return;
         }
-        if (status != NativeStatus.Ok)
+        finally
         {
-            list.Dispose();
-            ShowHint("无法更新画廊图片列表");
-            return;
+            if (!bound) list.Dispose();
         }
         _list?.Dispose();
         _list = list;
@@ -96,11 +137,12 @@ public sealed partial class MainWindow
         RebuildGallery(null, resetScroll);
     }
 
-    private GallerySnapshot BuildPersonalGallery()
+    private static GallerySnapshot BuildPersonalGallery(PersonalGalleryRow[] rows)
     {
-        var entries = new List<GalleryEntry>();
+        var entries = new List<GalleryEntry>(rows.Sum(row => row.Paths.Length));
+        var badges = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var groups = new List<GalleryGroup>();
-        foreach (var row in _personalRows)
+        foreach (var row in rows)
         {
             groups.Add(new GalleryGroup
             {
@@ -108,10 +150,12 @@ public sealed partial class MainWindow
             });
             foreach (string path in row.Paths)
             {
+                string suffix = path.EndsWith(".fits.gz", StringComparison.OrdinalIgnoreCase) ? ".fits.gz" : Path.GetExtension(path);
+                if (!badges.TryGetValue(suffix, out string? badge)) badges[suffix] = badge = NativeGallery.FormatBadge(path);
                 entries.Add(new GalleryEntry
                 {
                     EntryIndex = entries.Count, PrimaryPath = path, ThumbnailPath = path,
-                    Badge = NativeGallery.FormatBadge(path), GroupIndex = groups.Count - 1,
+                    Badge = badge, GroupIndex = groups.Count - 1,
                     PrimaryListIndex = entries.Count,
                 });
             }
@@ -142,7 +186,16 @@ public sealed partial class MainWindow
 
     private async Task ImportPersonalGalleryAsync(IReadOnlyList<IStorageItem> items, Guid? targetRow)
     {
-        if (_closing || !VerifyNative()) return;
+        if (_closing || !OnPersonalGalleryPage || _galleryImport != null || !VerifyNative()) return;
+        using var import = new CancellationTokenSource();
+        _galleryImport = import;
+        var token = import.Token;
+        _gallery!.SetImportStatus("正在扫描…");
+        var progress = new Progress<int>(count =>
+        {
+            if (!_closing && !token.IsCancellationRequested && !_committingGallery && _galleryImport == import)
+                _gallery.SetImportStatus($"已找到 {count} 张");
+        });
         await _galleryEdits.WaitAsync();
         var copies = new List<StorageFile>();
         bool saved = false;
@@ -151,6 +204,7 @@ public sealed partial class MainWindow
             var sources = new List<string>();
             foreach (IStorageItem item in items)
             {
+                token.ThrowIfCancellationRequested();
                 string path = item.Path;
                 if (string.IsNullOrEmpty(path) && item is StorageFile file && NativeMethods.IsSupportedPath(file.Name) != 0)
                 {
@@ -164,18 +218,25 @@ public sealed partial class MainWindow
                 }
                 if (!string.IsNullOrEmpty(path)) sources.Add(path);
             }
-            var (rows, added) = await Task.Run(() =>
-                PersonalGalleryStore.Append(targetRow, FindGalleryPhotos(sources)));
+            var photos = await Task.Run(() => PersonalGalleryStore.FindGalleryPhotos(sources, token, progress), token);
+            token.ThrowIfCancellationRequested();
+            _committingGallery = true;
+            _gallery.SetImportStatus("正在保存…", false);
+            var (rows, added) = await Task.Run(() => PersonalGalleryStore.Append(targetRow, photos));
             saved = true;
             if (OnPersonalGalleryPage && !_closing)
             {
-                SetPersonalGalleryRows(rows);
+                await SetPersonalGalleryRowsAsync(rows);
                 ShowHint(added > 0 ? $"已添加 {added} 张照片" : "没有可添加的新照片");
             }
             else if (_personalGallery && !_closing)
             {
                 _pendingPersonalRows = rows;
             }
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            if (!_closing && OnPersonalGalleryPage) ShowHint("已取消添加，画廊未更改");
         }
         catch (Exception ex) when (IsGalleryStorageError(ex))
         {
@@ -196,34 +257,12 @@ public sealed partial class MainWindow
             }
             finally
             {
+                _committingGallery = false;
+                _galleryImport = null;
+                if (!_closing) _gallery.SetImportStatus(null);
                 _galleryEdits.Release();
             }
         }
-    }
-
-    private static List<string> FindGalleryPhotos(IEnumerable<string> sources)
-    {
-        var photos = new List<string>();
-        var options = new EnumerationOptions
-        {
-            RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = System.IO.FileAttributes.ReparsePoint,
-        };
-        foreach (string source in sources)
-        {
-            string path = Path.GetFullPath(source);
-            if (Directory.Exists(path))
-            {
-                var contents = Directory.EnumerateFiles(path, "*", options)
-                    .Where(file => NativeMethods.IsSupportedPath(file) != 0).ToList();
-                contents.Sort(NativeMethods.NaturalCompare);
-                photos.AddRange(contents);
-            }
-            else if (NativeMethods.IsSupportedPath(path) != 0 && File.Exists(path))
-            {
-                photos.Add(path);
-            }
-        }
-        return photos;
     }
 
     private async Task RemovePersonalGalleryItemsAsync(IReadOnlyCollection<string> paths)
@@ -235,7 +274,7 @@ public sealed partial class MainWindow
             var rows = await Task.Run(() => PersonalGalleryStore.Remove(paths));
             if (_closing || !_personalGallery) return;
             if (_viewerMode) BackToGallery();
-            SetPersonalGalleryRows(rows);
+            await SetPersonalGalleryRowsAsync(rows);
             ShowHint("已从画廊移除");
         }
         catch (Exception ex) when (IsGalleryStorageError(ex))
@@ -249,5 +288,5 @@ public sealed partial class MainWindow
     }
 
     private static bool IsGalleryStorageError(Exception ex) =>
-        ex is IOException or UnauthorizedAccessException or JsonException or COMException;
+        ex is IOException or InvalidDataException or UnauthorizedAccessException or JsonException or COMException;
 }

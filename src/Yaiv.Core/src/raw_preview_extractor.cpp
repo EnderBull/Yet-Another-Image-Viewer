@@ -680,6 +680,12 @@ private:
         }
         structureOk_ = true;
 
+        // FOVb v2/v3 and v4 both store the active canvas immediately before rotation.
+        std::array<std::uint8_t, 8> canvas{};
+        if (src_.Read(rotationOffset - canvas.size(), canvas.data(), canvas.size())) {
+            scan_.x3fWidth = Get32(canvas.data(), true);
+            scan_.x3fHeight = Get32(canvas.data() + 4, true);
+        }
         if (src_.Read(rotationOffset, word.data(), word.size())) {
             switch (Get32(word.data(), true)) {
                 case 0: scan_.containerOrientation = 1; break;
@@ -856,6 +862,8 @@ RawPreview ExtractRawPreview(IByteSource& source, std::string_view extensionHint
     result.width = c->width;
     result.height = c->height;
     result.orientation = scan.EffectiveOrientation(*c);
+    result.cameraFull = scan.format == "X3F" && c->width == scan.x3fWidth && c->height == scan.x3fHeight &&
+                        c == &scan.candidates.front();
     result.largestWidth = scan.candidates.front().width;
     result.largestHeight = scan.candidates.front().height;
     return result;

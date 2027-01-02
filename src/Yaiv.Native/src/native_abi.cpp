@@ -631,6 +631,7 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
             if (options->struct_size >= sizeof(yaiv_decode_options)) {
                 request.subImageIndex = options->sub_image_index;
                 request.allowHdrPromotion = (options->decode_flags & YAIV_DECODE_NO_HDR_PROMOTION) == 0;
+                request.cameraRendition = (options->decode_flags & YAIV_DECODE_CAMERA_RENDITION) != 0;
                 request.fitsLinear = (options->decode_flags & YAIV_DECODE_FITS_LINEAR) != 0;
                 if (!(options->vector_scale >= 0.0f) || !(options->region_width >= 0.0f) ||
                     !(options->region_height >= 0.0f)) {

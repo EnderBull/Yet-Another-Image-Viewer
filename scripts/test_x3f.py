@@ -10,9 +10,9 @@ from time import perf_counter
 from test_jxl_dng import Info, Options, load
 
 
-def decode(lib, path, preview, pixel_format, compare_pixels):
+def decode(lib, path, preview, pixel_format, compare_pixels, camera=False):
     options = Options(ct.sizeof(Options), pixel_format, 160 if preview else 0,
-                      160 if preview else 0, 1, preview, None, -1, 1, 1)
+                      160 if preview else 0, 1, preview, None, -1, 5 if camera else 1, 1)
     image = ct.c_void_p()
     start = perf_counter()
     status = lib.yaiv_decode_file(str(path).encode("utf-8"), ct.byref(options), ct.byref(image))
@@ -27,6 +27,13 @@ def decode(lib, path, preview, pixel_format, compare_pixels):
         if preview:
             assert info.flags & 16, "expected a camera preview"
             assert max(info.width, info.height) <= 160
+        elif camera and info.flags & (1 << 14):
+            with path.open("rb") as file:
+                header = file.read(52)
+            pos = 28 if int.from_bytes(header[4:8], "little") < 0x40000 else 40
+            canvas = [int.from_bytes(header[i:i+4], "little") for i in (pos, pos+4)]
+            assert sorted((info.width, info.height)) == sorted(canvas)
+            assert not info.flags & (8 | 16 | 64)
         else:
             assert info.flags & 64 and not info.flags & (8 | 16), "expected full high-bit-depth RAW"
             assert (info.width, info.height) == (info.full_w, info.full_h)
@@ -55,13 +62,13 @@ def main():
     baseline = load(args.baseline) if args.baseline else None
     for path in args.files:
         path = path.resolve(strict=True)
-        for preview, fmt, label in ((True, 1, "preview"), (False, 2, "full"), (False, 1, "SDR")):
+        for preview, fmt, label in ((True, 1, "preview"), (False, 1, "display"), (False, 2, "full"), (False, 1, "SDR")):
             count = 1 if label == "SDR" else args.repeat
             times, old_times = [], []
             for _ in range(count):
-                elapsed, signature = decode(lib, path, preview, fmt, not preview)
+                elapsed, signature = decode(lib, path, preview, fmt, not preview, label == "display")
                 times.append(elapsed)
-                if baseline:
+                if baseline and label != "display":
                     old_ms, old_signature = decode(baseline, path, preview, fmt, not preview)
                     old_times.append(old_ms)
                     if not preview:

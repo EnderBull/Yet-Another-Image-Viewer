@@ -143,6 +143,8 @@ public sealed partial class MainWindow
         DecodeCancellation cancel, uint expected)
     {
         if (_cache is not { } cache || !_cacheListBound || _currentIndex < 0 || ImageIsAstronomical) return null;
+        // Display-only X3F pixels cannot seed a RAW copy. Decode once on the copy worker.
+        if (file.Path.EndsWith(".x3f", StringComparison.OrdinalIgnoreCase)) return null;
         bool raw;
         using (var preview = Viewer.RetainBaseImage())
         {

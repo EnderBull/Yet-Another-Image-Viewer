@@ -196,6 +196,11 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += OnAppWindowClosing;
         ApplyAppearance();
         InitializeDockedTreeLayout();
+        if (string.IsNullOrWhiteSpace(initialPath) && !AppConfig.Browse.StartInPersonalGallery)
+        {
+            EnsureWelcomePanel();
+            RefreshWelcomeShortcuts();
+        }
         RootGrid.Loaded += (_, _) =>
         {
             // Start the slow-file fallback when the window can actually draw.
@@ -318,6 +323,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            CancelGalleryImport();
             _pendingCopy?.Cancel();
             ReleasePicture();
             _galleryIdle?.Stop();
@@ -369,7 +375,7 @@ public sealed partial class MainWindow : Window
         {
             _ = OpenPathAsync(initialPath, fromTree: false, startup);
         }
-        else
+        else if (AppConfig.Browse.StartInPersonalGallery)
         {
             _ = ShowPersonalGalleryAsync();
         }
@@ -434,11 +440,7 @@ public sealed partial class MainWindow : Window
 
         WindowChrome.BringToForeground(WindowNative.GetWindowHandle(this));
         AppWindow.MoveInZOrderAtTop();
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            _ = ShowPersonalGalleryAsync();
-        }
-        else
+        if (!string.IsNullOrWhiteSpace(path))
         {
             if (_editing || _editorStarting)
             {
@@ -746,7 +748,27 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== zoom bar sync
 
-    private void ViewLockButton_Click(object sender, RoutedEventArgs e) => ToggleViewLock();
+    private void ViewLockButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (Viewer.RegionLocked) ToggleRegionLock();
+        else ToggleViewLock();
+    }
+
+    private void ViewLockButton_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        var menu = new MenuFlyout();
+        TrackViewerMenu(menu);
+        var view = new ToggleMenuFlyoutItem
+        {
+            Text = "锁定缩放和位置", IsChecked = Viewer.ViewLocked,
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(ViewAction.LockView)
+        };
+        view.Click += (_, _) => ToggleViewLock();
+        menu.Items.Add(view);
+        AddRegionLockCommand(menu);
+        menu.ShowAt(ViewLockButton);
+    }
 
     private void ToggleViewLock()
     {
@@ -767,15 +789,17 @@ public sealed partial class MainWindow : Window
 
     private void UpdateViewLockButton()
     {
-        bool locked = Viewer.ViewLocked;
-        ViewLockIcon.Glyph = locked ? "\uE72E" : "\uE785";
+        bool region = Viewer.RegionLocked;
+        bool locked = Viewer.ViewLocked || region;
+        ViewLockIcon.Glyph = region ? "\uE7A7" : locked ? "\uE72E" : "\uE785";
         if (locked && Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var accent))
             ViewLockIcon.Foreground = (Brush)accent;
         else
             ViewLockIcon.ClearValue(FontIcon.ForegroundProperty);
-        string text = locked ? "解除缩放和位置锁定" : "锁定切图时的缩放和位置";
+        string text = region ? "解除翻图区域锁定" : locked ? "解除缩放和位置锁定" : "锁定切图时的缩放和位置";
+        text += "（右键选择锁定方式）";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ViewLockButton, text);
-        SetViewTip(ViewLockButton, text, ViewAction.LockView);
+        SetViewTip(ViewLockButton, text, region ? ViewAction.LockRegion : ViewAction.LockView);
     }
 
     private void SyncZoomControls()
@@ -848,6 +872,7 @@ public sealed partial class MainWindow : Window
         var view = new WelcomeView();
         view.OpenImage += OpenFile_Click;
         view.OpenFolder += OpenFolder_Click;
+        view.OpenPersonalGallery += PersonalGalleryButton_Click;
         view.OpenShortcut += OpenPath;
         GalleryCanvas.Children.Insert(0, view);
         return _welcome = view;
@@ -1008,7 +1033,7 @@ public sealed partial class MainWindow : Window
                     return;
                 }
                 // Show the requested image right away; the folder is indexed in parallel.
-                _personalGallery = false;
+                LeavePersonalGallery();
                 HideGalleryVisuals();
                 // Direct launches can select the presenter while the window
                 // is still hidden. Leave gallery transitions and already
@@ -1080,7 +1105,7 @@ public sealed partial class MainWindow : Window
             }
             if (!isFile)
             {
-                _personalGallery = false;
+                LeavePersonalGallery();
                 if (_book?.Folder != path) SetBook(null);
                 // The folder has pictures: only now leave the current one.
                 ReleaseHeldKey();
@@ -1203,7 +1228,6 @@ public sealed partial class MainWindow : Window
             return;
         }
         _viewerMode = true;
-        PersonalGalleryButton.Visibility = _personalGallery ? Visibility.Collapsed : Visibility.Visible;
         ViewTools.Visibility = Visibility.Visible;
         int display = requestedDisplay ?? AppConfig.Browse.WindowDisplay;
         SetDropFeedback(false);
@@ -1844,6 +1868,12 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (OnPersonalGalleryPage && _galleryImport != null && e.Key == VirtualKey.Escape && !AnyDialogOpen)
+        {
+            CancelGalleryImport();
+            e.Handled = true;
+            return;
+        }
         if (_pictureDrag != null && e.Key == VirtualKey.Escape)
         {
             CancelPictureDrag();
@@ -1951,7 +1981,9 @@ public sealed partial class MainWindow : Window
             {
                 if (!repeat)
                 {
-                    if (e.Key == VirtualKey.V) _ = PasteFilesAsync();
+                    if (_personalGallery && e.Key != VirtualKey.C)
+                        ShowHint("画廊只收藏原图位置。请拖入照片或使用添加按钮。");
+                    else if (e.Key == VirtualKey.V) _ = PasteFilesAsync();
                     else _ = PublishFilesAsync(e.Key == VirtualKey.X);
                 }
                 e.Handled = true;
@@ -4053,7 +4085,7 @@ public sealed partial class MainWindow : Window
     {
         if (_personalGallery && _currentPath is { } galleryPath)
         {
-            if (!AnyDialogOpen && !_editing && !_editorStarting && !_deleteInProgress)
+            if (!AnyDialogOpen && !_editing && !_editorStarting && !_deleteInProgress && IsShownFile(galleryPath, _sequence))
                 _ = RemovePersonalGalleryItemsAsync([galleryPath]);
             return;
         }
@@ -4272,6 +4304,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The folder became empty: back to the welcome canvas (no disk scan).</summary>
     private void ReturnToWelcome()
     {
+        LeavePersonalGallery();
         CancelFolderStep(resetStart: true);
         ++_openGeneration;
         _openingPreview?.TrySetResult(null);
@@ -4321,7 +4354,15 @@ public sealed partial class MainWindow : Window
         ApplyDockedTreeLayout();
         SetDropFeedback(false);
         GalleryHost.Visibility = Visibility.Visible;
-        _ = ShowPersonalGalleryAsync();
+        var welcome = EnsureWelcomePanel();
+        welcome.Visibility = Visibility.Visible;
+        welcome.ClearError();
+        welcome.PrepareArtwork();
+        RefreshWelcomeShortcuts();
+        welcome.FocusOpenImage();
+        UpdateTitle(null);
+        UpdateFloatingBackdropMode();
+        UpdateGlassSuppression();
     }
 
     private void ShowUndoToast(string fileName)

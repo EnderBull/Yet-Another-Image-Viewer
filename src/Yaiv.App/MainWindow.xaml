@@ -256,13 +256,6 @@
                     </StackPanel>
                 </Button>
 
-                <Button x:Name="PersonalGalleryButton" Click="PersonalGalleryButton_Click"
-                        Height="26" Padding="8,0" Visibility="Collapsed"
-                        Style="{StaticResource StatusBarButtonStyle}"
-                        ToolTipService.ToolTip="我的画廊" AutomationProperties.Name="我的画廊">
-                    <FontIcon FontSize="13" Glyph="&#xE91B;" />
-                </Button>
-
                 <!-- Docked folder tree for the welcome and gallery canvas -->
                 <Button x:Name="DockedTreeToggleButton"
                         Click="DockedTreeToggleButton_Click"
@@ -687,7 +680,7 @@
                     </Button>
 
                     <Button x:Name="ViewLockButton"
-                            Click="ViewLockButton_Click" Width="34" Height="30" Padding="0"
+                            Click="ViewLockButton_Click" RightTapped="ViewLockButton_RightTapped" Width="34" Height="30" Padding="0"
                             Style="{StaticResource StatusBarButtonStyle}"
                             ToolTipService.ToolTip="锁定切图时的缩放和位置"
                             AutomationProperties.Name="锁定切图时的缩放和位置">

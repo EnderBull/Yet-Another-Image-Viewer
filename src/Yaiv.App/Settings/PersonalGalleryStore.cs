@@ -2,6 +2,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Yaiv.App.Interop;
 
 namespace Yaiv.App.Settings;
 
@@ -16,7 +17,26 @@ internal static class PersonalGalleryStore
     private static readonly string MutexName = "Yaiv.PersonalGallery." +
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(FilePath.ToUpperInvariant())).AsSpan(0, 8));
 
+    // Serialize recovery with writers and re-read under the mutex. A different
+    // window may have replaced the index between a failed read and recovery.
     internal static PersonalGalleryRow[] Read()
+    {
+        try { return ReadIndex(); }
+        catch (Exception ex) when (ex is JsonException or InvalidDataException)
+        {
+            return WithLock(() =>
+            {
+                try { return ReadIndex(); }
+                catch (Exception second) when (second is JsonException or InvalidDataException)
+                {
+                    File.Move(FilePath, FilePath + $".invalid-{Guid.NewGuid():N}.bak");
+                    throw new InvalidDataException("Invalid index backed up", second);
+                }
+            });
+        }
+    }
+
+    private static PersonalGalleryRow[] ReadIndex()
     {
         try
         {
@@ -56,6 +76,50 @@ internal static class PersonalGalleryStore
         });
     }
 
+    internal static List<string> FindGalleryPhotos(IEnumerable<string> sources, CancellationToken token, IProgress<int> progress)
+    {
+        var photos = new List<string>();
+        var options = new EnumerationOptions
+        {
+            RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = System.IO.FileAttributes.ReparsePoint,
+        };
+        foreach (string source in sources)
+        {
+            token.ThrowIfCancellationRequested();
+            string path = Path.GetFullPath(source);
+            if (Directory.Exists(path))
+            {
+                int first = photos.Count;
+                foreach (string file in Directory.EnumerateFiles(path, "*", options))
+                {
+                    token.ThrowIfCancellationRequested();
+                    if (NativeMethods.IsSupportedPath(file) == 0) continue;
+                    photos.Add(file);
+                    if ((photos.Count & 511) == 0) progress.Report(photos.Count);
+                }
+                // Preserve natural order per source. List.Sort wraps comparer exceptions.
+                int comparisons = 0;
+                try
+                {
+                    photos.Sort(first, photos.Count - first, Comparer<string>.Create((a, b) =>
+                    {
+                        if ((++comparisons & 1023) == 0) token.ThrowIfCancellationRequested();
+                        return NativeMethods.NaturalCompare(a, b);
+                    }));
+                }
+                catch (InvalidOperationException) when (token.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(token);
+                }
+            }
+            else if (NativeMethods.IsSupportedPath(path) != 0 && File.Exists(path))
+            {
+                photos.Add(path);
+            }
+        }
+        return photos;
+    }
+
     internal static PersonalGalleryRow[] Remove(IReadOnlyCollection<string> paths)
     {
         var removed = new HashSet<string>(paths, StringComparer.OrdinalIgnoreCase);
@@ -69,6 +133,23 @@ internal static class PersonalGalleryStore
 
     private static (PersonalGalleryRow[] Rows, int Added) Update(
         Func<PersonalGalleryRow[], (PersonalGalleryRow[] Rows, int Added)> edit)
+        => WithLock(() =>
+        {
+            var original = ReadIndex();
+            var result = edit(original);
+            if (ReferenceEquals(original, result.Rows) && result.Added == 0) return result;
+            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
+            string temporary = FilePath + ".tmp";
+            using (var file = File.Create(temporary))
+            {
+                JsonSerializer.Serialize(file, result.Rows);
+                file.Flush(flushToDisk: true);
+            }
+            File.Move(temporary, FilePath, overwrite: true);
+            return result;
+        });
+
+    private static T WithLock<T>(Func<T> action)
     {
         using var mutex = new Mutex(false, MutexName);
         try
@@ -81,18 +162,7 @@ internal static class PersonalGalleryStore
         }
         try
         {
-            var original = Read();
-            var result = edit(original);
-            if (ReferenceEquals(original, result.Rows) && result.Added == 0) return result;
-            Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
-            string temporary = FilePath + ".tmp";
-            using (var file = File.Create(temporary))
-            {
-                JsonSerializer.Serialize(file, result.Rows);
-                file.Flush(flushToDisk: true);
-            }
-            File.Move(temporary, FilePath, overwrite: true);
-            return result;
+            return action();
         }
         finally
         {

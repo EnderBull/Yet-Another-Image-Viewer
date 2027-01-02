@@ -175,6 +175,9 @@ public sealed partial class MainWindow
         _gallery.SetToolbarState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending, g.GroupByFormat,
                                  g.CombineRawJpg, g.GalleryTileSize);
         _gallery.OpenRequested += (_, entry) => OpenFromGallery(entry);
+        _gallery.PersonalGalleryRequested += async (_, _) => await ShowPersonalGalleryAsync();
+        _gallery.WelcomeRequested += (_, _) => ReturnToWelcome();
+        _gallery.CancelImportRequested += (_, _) => CancelGalleryImport();
         _gallery.AddPhotosRequested += async (_, _) => await PickPersonalGalleryItemsAsync(folder: false);
         _gallery.AddFolderRequested += async (_, _) => await PickPersonalGalleryItemsAsync(folder: true);
         _gallery.ContextMenuRequested += (_, args) => ShowGalleryContextMenu(args);
@@ -468,7 +471,7 @@ public sealed partial class MainWindow
         _galleryCover?.Cancel();
         LeaveViewerForGallery();
         _galleryMode = true;
-        if (_welcomeTreeCollapsed is bool welcomeCollapsed)
+        if (!_personalGallery && _welcomeTreeCollapsed is bool welcomeCollapsed)
         {
             _welcomeTreeCollapsed = null;
             if (AppConfig.Gallery.DockedTreeCollapsed != welcomeCollapsed)
@@ -483,7 +486,6 @@ public sealed partial class MainWindow
         _gallery!.SetPersonalMode(_personalGallery);
         _gallery.Visibility = Visibility.Visible;
         GalleryHost.Visibility = Visibility.Visible;
-        PersonalGalleryButton.Visibility = _personalGallery ? Visibility.Collapsed : Visibility.Visible;
         TreeGlassButton.Visibility = Visibility.Collapsed;
         DockedTreeToggleButton.Visibility = Visibility.Visible;
         BackButton.Visibility = Visibility.Collapsed;
@@ -629,7 +631,7 @@ public sealed partial class MainWindow
         {
             if (!allowReuse || _galleryModel is null)
             {
-                _galleryModel = BuildPersonalGallery();
+                _galleryModel = preparedModel ?? _personalSnapshot;
                 _gallery.SetData(_galleryModel, _galleryThumbs, focusPath, resetScroll);
             }
             _gallery.ResumeImages();
@@ -769,7 +771,7 @@ public sealed partial class MainWindow
         if (_personalGallery && _pendingPersonalRows is { } pending)
         {
             _pendingPersonalRows = null;
-            SetPersonalGalleryRows(pending);
+            _ = SetPersonalGalleryRowsAsync(pending);
         }
         RebuildGallery(current, resetScroll: !galleryExisted, allowReuse: true);
         int index = current is null ? -1 : gallery.IndexOfPath(current);
@@ -806,7 +808,7 @@ public sealed partial class MainWindow
         if (_book != null) { menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position }); return; }
         if (_personalGallery)
         {
-            var remove = new MenuFlyoutItem { Text = "从画廊移除", Icon = new FontIcon { Glyph = "\uE710" } };
+            var remove = new MenuFlyoutItem { Text = "从画廊移除", Icon = new FontIcon { Glyph = "\uE738" } };
             remove.Click += (_, _) => _ = RemovePersonalGalleryItemsAsync(selected.Select(entry => entry.PrimaryPath).ToArray());
             var showOriginal = new MenuFlyoutItem { Text = "在资源管理器中显示" };
             showOriginal.Click += (_, _) => RevealInExplorer(clicked.PrimaryPath);
@@ -934,7 +936,6 @@ public sealed partial class MainWindow
         };
         copyImage.Click += (_, _) => _ = CopyCurrentImageAsync(currentPath, sequence);
         menu.Items.Add(copyImage);
-        AddRegionLockCommand(menu);
 
         if (_book is null)
         {
@@ -967,7 +968,7 @@ public sealed partial class MainWindow
         if (_book == null)
         {
             menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
-            menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
+            if (!_personalGallery) menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         var edit = new MenuFlyoutItem

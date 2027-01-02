@@ -75,6 +75,7 @@ internal enum NativeImageFlags : uint
     DocumentPreview = 1u << 10,
     Xisf = 1u << 11,
     DdsCube = 1u << 12,
+    CameraFull = 1u << 14,
     DdsVolume = 1u << 13,
 }
 
@@ -85,6 +86,7 @@ internal enum NativeDecodeFlags : uint
     NoHdrPromotion = 1u << 0,
     /// <summary>Phase 3B: FITS original linear brightness instead of the Auto-STF stretch.</summary>
     FitsLinear = 1u << 1,
+    CameraRendition = 1u << 2,
 }
 
 /// <summary>Transparency background drawn behind alpha &lt; 1 pixels (decision Q15).</summary>

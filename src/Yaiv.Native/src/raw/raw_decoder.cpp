@@ -99,9 +99,8 @@ DecodeResult DecodeEmbeddedPreview(std::string_view utf8Path, const core::Decode
     if (preview.status != RawPreviewStatus::Ok) {
         return Make(MapPreviewStatus(preview.status), "RAW: no usable embedded preview");
     }
-    if (asFull && (preview.width < 1200 || preview.height < 800 ||
-                   static_cast<std::uint64_t>(preview.width) * preview.height < 1'000'000)) {
-        return Make(DecodeStatus::Unsupported, "RAW: preview is too small for Full tier");
+    if (asFull && !preview.cameraFull) {
+        return Make(DecodeStatus::Unsupported, "RAW: no verified camera rendition");
     }
     if (request.cancel.IsCancelled()) {
         return Make(DecodeStatus::Cancelled, "cancelled");
@@ -125,7 +124,9 @@ DecodeResult DecodeEmbeddedPreview(std::string_view utf8Path, const core::Decode
         return r;
     }
     r.image.formatName = preview.format;
-    if (!asFull) {
+    if (asFull) {
+        r.image.flags |= core::kImageFlagCameraFull;
+    } else {
         r.image.flags |= core::kImageFlagEmbeddedPreview;
 
         // Report the largest embedded rendition as the source size when a smaller
@@ -186,9 +187,12 @@ struct ProcessedImage {
 
 DecodeResult RenderRaw(std::string_view utf8Path, const core::DecodeRequest& request, core::FrameBuffer& refPreview,
                        const std::uint16_t* rgb16, std::uint32_t bufferWidth, std::uint32_t bufferHeight,
-                       std::uint32_t width, std::uint32_t height, float colorBalanceLimit = 1.18f) {
-    const core::RawToneCurve curve = core::FitRawToneCurveWithBalance(
-        rgb16, bufferWidth, bufferHeight, refPreview.Valid() ? &refPreview : nullptr, colorBalanceLimit);
+                       std::uint32_t width, std::uint32_t height, float colorBalanceLimit = 0.0f) {
+    const auto* reference = refPreview.Valid() ? &refPreview : nullptr;
+    const auto curve = colorBalanceLimit > 0.0f
+        ? core::FitRawToneCurveWithBalance(rgb16, bufferWidth, bufferHeight, reference,
+                                           1.0f / colorBalanceLimit, colorBalanceLimit)
+        : core::FitRawToneCurve(rgb16, bufferWidth, bufferHeight, reference);
     refPreview = {};
 
     const bool toScRgb = request.allowHdrPromotion || request.format == core::PixelFormat::Rgba16FloatPremultiplied;
@@ -484,62 +488,60 @@ DecodeResult DecodeLibRaw(std::string_view utf8Path, const core::DecodeRequest& 
                                         ? (axesSwapped ? rawHeight : rawWidth) : out.image->width;
         const std::uint32_t height = halfSize && rawWidth != 0 && rawHeight != 0
                                          ? (axesSwapped ? rawWidth : rawHeight) : out.image->height;
-        const auto* pixels = reinterpret_cast<const std::uint16_t*>(out.image->data);
+        auto* pixels = reinterpret_cast<std::uint16_t*>(out.image->data);
+        // Half-size LibRaw output has fewer pixels than its source dimensions.
+        if (!x3f) {
+            return RenderRaw(utf8Path, request, refPreview, pixels, out.image->width, out.image->height, width, height);
+        }
         std::uint32_t renderedWidth = width;
         std::uint32_t renderedHeight = height;
-        std::vector<std::uint16_t> foveon;
         bool calibratedColor = false;
-        std::vector<std::uint16_t> legacyFoveon;
-        if (developFoveon && out.image->width >= 5424 && out.image->height >= 3616) {
+        if (developFoveon && out.image->width >= 5424 + 12 && out.image->height >= 3616 + 4) {
             // Normal Quattro's active area, as written by its developer, is
             // 5424x3616 at (12,4) inside LibRaw's 5446x3624 buffer.
             renderedWidth = 5424;
             renderedHeight = 3616;
-            foveon.resize(static_cast<std::size_t>(renderedWidth) * renderedHeight * 3);
+            // Compact in place. The private processed buffer outlives RenderRaw.
             for (std::uint32_t y = 0; y < renderedHeight; ++y) {
-                std::memcpy(foveon.data() + static_cast<std::size_t>(y) * renderedWidth * 3,
+                std::memmove(pixels + static_cast<std::size_t>(y) * renderedWidth * 3,
                             pixels + (static_cast<std::size_t>(y + 4) * out.image->width + 12) * 3,
                             static_cast<std::size_t>(renderedWidth) * 3 * sizeof(std::uint16_t));
             }
             if (!dp2Quattro && refPreview.Valid()) {
                 SppColorMatrix matrix;
-                if (FitPreviewColorMatrix(foveon.data(), renderedWidth, renderedHeight, refPreview, matrix)) {
-                    ApplyColorMatrix(foveon.data(), renderedWidth, renderedHeight, matrix);
+                if (FitPreviewColorMatrix(pixels, renderedWidth, renderedHeight, refPreview, matrix)) {
+                    ApplyColorMatrix(pixels, renderedWidth, renderedHeight, matrix);
                     calibratedColor = true;
                 }
             }
             SppDevelopOptions foveonOptions;
             foveonOptions.contrast = 1.0f;
             foveonOptions.sharpness = 1.0f;
-            if (!DevelopFoveon(foveon.data(), renderedWidth, renderedHeight, request.cancel, foveonOptions)) {
+            if (!DevelopFoveon(pixels, renderedWidth, renderedHeight, request.cancel, foveonOptions)) {
                 return Make(request.cancel.IsCancelled() ? DecodeStatus::Cancelled : DecodeStatus::Unsupported,
                             "Foveon: development failed");
             }
-            pixels = foveon.data();
-        } else if (x3f && refPreview.Valid() && request.quality == core::QualityTier::Full) {
+        } else if (refPreview.Valid() && request.quality == core::QualityTier::Full) {
             // SD9/SD10 have no full-size JPEG; their LibRaw thumbnail supplies
             // the camera white balance and colour matrix that LibRaw's Foveon
             // unpacker does not provide.
-            const std::size_t samples = static_cast<std::size_t>(width) * height * 3;
-            legacyFoveon.assign(pixels, pixels + samples);
             SppColorMatrix matrix;
-            if (FitPreviewColorMatrix(legacyFoveon.data(), width, height, refPreview, matrix)) {
-                ApplyColorMatrix(legacyFoveon.data(), width, height, matrix);
+            if (FitPreviewColorMatrix(pixels, width, height, refPreview, matrix)) {
+                ApplyColorMatrix(pixels, width, height, matrix);
                 SppDevelopOptions foveonOptions;
                 foveonOptions.contrast = 1.0f;
                 foveonOptions.sharpness = 1.0f;
-                if (!DevelopFoveon(legacyFoveon.data(), width, height, request.cancel, foveonOptions)) {
+                if (!DevelopFoveon(pixels, width, height, request.cancel, foveonOptions)) {
                     return Make(request.cancel.IsCancelled() ? DecodeStatus::Cancelled : DecodeStatus::Unsupported,
                                 "Foveon: development failed");
                 }
-                pixels = legacyFoveon.data();
                 calibratedColor = true;
             }
         }
         const float colorBalanceLimit = calibratedColor && !quattroNormal ? 3.0f
                                         : calibratedColor                  ? 1.0f
                                         : quattroNormal                   ? 3.0f
-                                                                          : 1.18f;
+                                                                          : 0.0f;
         return RenderRaw(utf8Path, request, refPreview, pixels, renderedWidth, renderedHeight, renderedWidth,
                          renderedHeight, colorBalanceLimit);
     } catch (const std::bad_alloc&) {
@@ -613,7 +615,7 @@ DecodeResult RawDecoder::Decode(std::string_view utf8Path, const core::DecodeReq
     // lifeless or colour-shifted pictures. Prefer the file's native full-size
     // colour rendition, which also has the canvas size SPP exports. Old models
     // without such a JPEG continue through LibRaw below.
-    if (core::ExtractExtension(utf8Path) == "x3f") {
+    if (request.cameraRendition && core::ExtractExtension(utf8Path) == "x3f") {
         DecodeResult foveon = DecodeEmbeddedPreview(utf8Path, request, true, true);
         if (foveon.status == DecodeStatus::Ok || foveon.status == DecodeStatus::Cancelled ||
             foveon.status == DecodeStatus::NotFound) {

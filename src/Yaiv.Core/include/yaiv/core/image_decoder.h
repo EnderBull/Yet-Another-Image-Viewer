@@ -94,6 +94,8 @@ struct DecodeRequest {
     // FITS/XISF: false (default) = Auto-STF stretch (faint nebulae visible at once),
     // true = original linear brightness (valid min/max or 0..1 mapping).
     bool fitsLinear = false;
+    // Only the interactive viewer may substitute a verified camera rendition.
+    bool cameraRendition = false;
     // Persistent thumbnails must never bake a temporary JXL DNG contact sheet into the cache.
     bool finalThumbnail = false;
     // Astronomy-only request: return original pixel statistics without rendering.
@@ -131,6 +133,7 @@ enum ImageFlags : std::uint32_t {
     kImageFlagThumbCache = 1u << 9,    // thumbnail served by the on-disk thumbnail cache
     kImageFlagDocumentPreview = 1u << 10,  // Saved preview only (Photoshop or Illustrator)
     kImageFlagDdsCube = 1u << 12,    // frameCount is face count, six per cube
+    kImageFlagCameraFull = 1u << 14,
     kImageFlagDdsVolume = 1u << 13,  // frameCount is base-level depth
     kImageFlagXisf = 1u << 11,        // XISF with the same stretch control as FITS
 };

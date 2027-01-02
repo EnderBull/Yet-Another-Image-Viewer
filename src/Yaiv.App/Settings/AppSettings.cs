@@ -59,8 +59,6 @@ internal sealed class AppSettings
 
     private static string GetDataDirectory()
     {
-        string portable = Path.Combine(AppContext.BaseDirectory, "Yaiv.LocalState");
-        if (Directory.Exists(portable)) return portable;
         string? localData = Environment.GetEnvironmentVariable("LOCALAPPDATA");
         if (localData is null || !Path.IsPathFullyQualified(localData))
         {
@@ -346,6 +344,8 @@ internal sealed class BrowseSettings
     public bool LivePhotoMuted { get; set; }
     public PhotoFields FullScreenFields { get; set; } = PhotoFields.All;
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
+
+    public bool StartInPersonalGallery { get; set; }
 
     /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>
     public bool RawAutoRefine { get; set; } = true;

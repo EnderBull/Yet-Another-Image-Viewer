@@ -188,6 +188,12 @@ public sealed partial class MainWindow
             menu.Items.Add(item);
         }
         Add("返回缩略图", ViewAction.Gallery);
+        if (!_personalGallery)
+        {
+            var personal = new MenuFlyoutItem { Text = "我的画廊", Icon = new FontIcon { Glyph = "\uE91B" } };
+            personal.Click += PersonalGalleryButton_Click;
+            menu.Items.Add(personal);
+        }
         if (compact)
         {
             Add("编辑", ViewAction.Edit);

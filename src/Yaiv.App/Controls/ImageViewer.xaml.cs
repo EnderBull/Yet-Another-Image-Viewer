@@ -917,6 +917,7 @@ public sealed partial class ImageViewer : UserControl
     internal bool ViewLocked => _lockedView.HasValue;
     private Rect? _lockedRegion; // Normalized in the picture's displayed orientation.
     private Rect? _regionClip;    // Source pixels on the current picture.
+    internal Rect? RegionClip => _astroGrid ? null : _regionClip;
     internal bool RegionLocked => _lockedRegion.HasValue;
     internal double DisplayWidth => !_astroGrid && _regionClip is { } crop ? crop.Width : _sourceWidth;
     internal double DisplayHeight => !_astroGrid && _regionClip is { } crop ? crop.Height : _sourceHeight;

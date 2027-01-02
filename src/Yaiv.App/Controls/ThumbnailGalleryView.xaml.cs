@@ -217,6 +217,21 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
     internal GallerySnapshot Snapshot => _snapshot;
 
+    internal event EventHandler? PersonalGalleryRequested;
+    private void PersonalGallery_Click(object sender, RoutedEventArgs e) => PersonalGalleryRequested?.Invoke(this, EventArgs.Empty);
+    internal event EventHandler? WelcomeRequested;
+    internal event EventHandler? CancelImportRequested;
+    private void Welcome_Click(object sender, RoutedEventArgs e) => WelcomeRequested?.Invoke(this, EventArgs.Empty);
+    private void CancelImport_Click(object sender, RoutedEventArgs e) => CancelImportRequested?.Invoke(this, EventArgs.Empty);
+
+    internal void SetImportStatus(string? status, bool cancellable = true)
+    {
+        AddPhotos.Visibility = AddFolder.Visibility = status == null ? Visibility.Visible : Visibility.Collapsed;
+        ImportStatus.Text = status ?? "";
+        ImportStatus.Visibility = status == null ? Visibility.Collapsed : Visibility.Visible;
+        CancelImport.Visibility = status != null && cancellable ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     internal event EventHandler? AddPhotosRequested;
     internal event EventHandler? AddFolderRequested;
 
@@ -1462,8 +1477,9 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
         var groups = entries.Select(e => (IReadOnlyList<string>)e.Files.ToArray()).ToArray();
         GalleryDragContext.Begin(groups);
-        args.AllowedOperations = DataPackageOperation.Copy | DataPackageOperation.Move;
-        args.Data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
+        var operations = _personal ? DataPackageOperation.Copy : DataPackageOperation.Copy | DataPackageOperation.Move;
+        args.AllowedOperations = operations;
+        args.Data.RequestedOperation = operations;
         args.Data.SetData(GalleryDragContext.FormatId, "1");
         args.DragUI.SetContentFromDataPackage();
         IReadOnlyList<string> files = GalleryDragContext.Paths;
@@ -1754,7 +1770,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private void UpdateStatusTexts()
     {
         IReadOnlyList<GalleryEntry> entries = _snapshot.Entries;
-        int files = entries.Sum(e => e.IsPair ? 2 : 1);
+        int files = _personal ? entries.Count : entries.Sum(e => e.IsPair ? 2 : 1);
         CountText.Text = files != entries.Count
             ? string.Create(CultureInfo.InvariantCulture, $"共 {entries.Count} 张（{files} 个文件）")
             : string.Create(CultureInfo.InvariantCulture, $"共 {entries.Count} 张");

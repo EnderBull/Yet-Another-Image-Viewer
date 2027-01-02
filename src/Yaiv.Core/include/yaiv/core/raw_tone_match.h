@@ -64,7 +64,7 @@ RawToneCurve FitRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, st
 // have no reliable LibRaw camera white balance; their embedded camera preview
 // supplies the reference and may need a wider correction than Bayer RAWs.
 RawToneCurve FitRawToneCurveWithBalance(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
-                                        const FrameBuffer* preview, float colorBalanceLimit) noexcept;
+                                        const FrameBuffer* preview, float minBalance, float maxBalance) noexcept;
 
 // Applies `curve` to 16-bit linear interleaved RGB and packs directly into
 // either linear RGBA16F scRGB (`toScRgb == true`) or sRGB BGRA8 (`false`) via

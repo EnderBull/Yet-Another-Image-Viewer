@@ -1037,7 +1037,8 @@ public sealed partial class FolderTreePanel : UserControl
 
     private static bool IsCopyDrop(DragEventArgs e, string target)
     {
-        if (GalleryDragContext.DisplayedFileCheck != null) return true;
+        if (GalleryDragContext.DisplayedFileCheck != null ||
+            e.AllowedOperations == Windows.ApplicationModel.DataTransfer.DataPackageOperation.Copy) return true;
         var modifiers = e.Modifiers;
         if ((modifiers & Windows.ApplicationModel.DataTransfer.DragDrop.DragDropModifiers.Control) != 0)
         {

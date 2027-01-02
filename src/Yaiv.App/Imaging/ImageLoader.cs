@@ -237,7 +237,7 @@ internal sealed class ImageLoader : IDisposable
             if (!ArchiveBook.Ready(path)) throw new IOException();
             // Preview lane: fast tier (RAW embedded JPEG); full lane: best quality.
             status = NativeImage.Decode(path, NativePixelFormat.Bgra8Premultiplied, maxWidth, maxHeight, cancellation,
-                                        out image, preferEmbeddedPreview: !isFull);
+                                        out image, preferEmbeddedPreview: !isFull, decodeFlags: NativeDecodeFlags.CameraRendition);
         }
         catch (DllNotFoundException)
         {

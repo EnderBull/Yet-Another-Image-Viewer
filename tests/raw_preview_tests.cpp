@@ -540,6 +540,16 @@ TEST_CASE("raw preview: X3F / Quattro JPEG formats, rotation and bounded section
         CHECK_EQ(SelectRawPreview(scan, 300, 450)->width, 450u);
         CHECK_EQ(SelectRawPreview(scan, 490, 700)->width, 900u);
 
+        const auto canvas = version == 0x00030000u ? 28u : 40u;
+        MemoryByteSource source(std::as_bytes(std::span<const std::uint8_t>(file)));
+        CHECK(!ExtractRawPreview(source, "x3f").cameraFull);
+        Put32(file, canvas, 5424, true);
+        Put32(file, canvas + 4, 3616, true);
+        CHECK(!ExtractRawPreview(source, "x3f").cameraFull);
+        Put32(file, canvas, 900, true);
+        Put32(file, canvas + 4, 600, true);
+        CHECK(ExtractRawPreview(source, "x3f").cameraFull);
+        CHECK(!ExtractRawPreview(source, "x3f", 290, 440).cameraFull);
         Bytes bad = file;
         Put32(bad, directory + 12 + 4, 0xFFFFFFFFu, true);
         CHECK_EQ(Scan(bad).candidates.size(), 1u);

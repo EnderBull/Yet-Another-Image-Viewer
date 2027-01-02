@@ -93,6 +93,19 @@ TEST_CASE("RawToneMatch: aligns exposure, shadow depth, highlights and subtle WB
     const double meanErr = sumAbsErr / static_cast<double>(count);
     CHECK(meanErr < 0.025);
 
+    // Conventional RAW has a 0.85 lower bound (not the reciprocal of 1.18).
+    auto cool = FrameBuffer::Allocate(kW, kH, PixelFormat::Bgra8Premultiplied);
+    REQUIRE(cool.Valid());
+    for (std::uint32_t y = 0; y < kH; ++y) {
+        const auto* src = reinterpret_cast<const std::uint8_t*>(preview.Row(y));
+        auto* dst = reinterpret_cast<std::uint8_t*>(cool.Row(y));
+        for (std::uint32_t i = 0; i < kW * 4; ++i)
+            dst[i] = i % 4 == 2 ? static_cast<std::uint8_t>(src[i] * 0.75f) : src[i];
+    }
+    const auto bounded = FitRawToneCurve(raw.data(), kW, kH, &cool);
+    REQUIRE(bounded.matchedPreview);
+    CHECK(std::abs(bounded.channelGain[0] / bounded.channelGain[1] - 0.85f) < 1e-5f);
+
     // Apply into linear RGBA16F scRGB and check finite [0, 1] values.
     const FrameBuffer matched16 = ApplyRawToneCurve(raw.data(), kW, kH, curve, true);
     REQUIRE(matched16.Valid());

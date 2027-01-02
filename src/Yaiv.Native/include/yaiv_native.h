@@ -222,6 +222,7 @@ enum {
     YAIV_IMAGE_THUMB_CACHE = 1u << 9,    /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
     YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10, /* Saved preview only (Photoshop or Illustrator) */
     YAIV_IMAGE_DDS_CUBE = 1u << 12,       /* frame_count counts faces (+X,-X,+Y,-Y,+Z,-Z) */
+    YAIV_IMAGE_CAMERA_FULL = 1u << 14, /* display only, not high-bit-depth RAW */
     YAIV_IMAGE_DDS_VOLUME = 1u << 13,     /* frame_count counts base-level slices */
     YAIV_IMAGE_XISF = 1u << 11              /* astronomical XISF: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
 };
@@ -233,6 +234,7 @@ enum {
     YAIV_DECODE_NO_HDR_PROMOTION = 1u << 0,
     /* Phase 3B: FITS original linear brightness instead of the default
      * Auto-STF stretch (valid min..max, or 0..1 for normalised float data). */
+    YAIV_DECODE_CAMERA_RENDITION = 1u << 2,
     YAIV_DECODE_FITS_LINEAR = 1u << 1
 };
 
