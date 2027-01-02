@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Stand-alone x64 tool. Windows 11 includes .NET Framework and WPF. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net48</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <LangVersion>latest</LangVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputPath>bin\$(Configuration)\</OutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <ApplicationIcon>..\Yaiv.App\Assets\app-icon.ico</ApplicationIcon>
+    <ApplicationManifest>..\Yaiv.App\app.manifest</ApplicationManifest>
+    <Product>盯帧批量关联助手</Product>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+    <AutoGenerateBindingRedirects>false</AutoGenerateBindingRedirects>
+    <FrameworkPathOverride>$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
+    <WinFXAssemblyDirectory>$(FrameworkPathOverride)\WPF</WinFXAssemblyDirectory>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="UIAutomationClient;UIAutomationTypes" Private="false" />
+  </ItemGroup>
+</Project>
