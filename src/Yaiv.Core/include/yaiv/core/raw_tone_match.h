@@ -60,6 +60,12 @@ struct RawToneCurve {
 RawToneCurve FitRawToneCurve(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
                              const FrameBuffer* preview) noexcept;
 
+// Same fit with a caller-selected relative colour-balance limit. Foveon files
+// have no reliable LibRaw camera white balance; their embedded camera preview
+// supplies the reference and may need a wider correction than Bayer RAWs.
+RawToneCurve FitRawToneCurveWithBalance(const std::uint16_t* rgb16, std::uint32_t width, std::uint32_t height,
+                                        const FrameBuffer* preview, float minBalance, float maxBalance) noexcept;
+
 // Applies `curve` to 16-bit linear interleaved RGB and packs directly into
 // either linear RGBA16F scRGB (`toScRgb == true`) or sRGB BGRA8 (`false`) via
 // a 65,536-entry per-channel LUT. Returns an invalid FrameBuffer on OOM or

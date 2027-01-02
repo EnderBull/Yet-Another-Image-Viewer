@@ -13,6 +13,8 @@ public sealed partial class WelcomeView : UserControl
 
     internal event RoutedEventHandler? OpenImage;
     internal event RoutedEventHandler? OpenFolder;
+    internal event RoutedEventHandler? OpenPersonalGallery;
+    private void PersonalGallery_Click(object sender, RoutedEventArgs e) => OpenPersonalGallery?.Invoke(sender, e);
     internal event Action<string>? OpenShortcut;
 
     public WelcomeView()

@@ -367,6 +367,34 @@ yaiv_status YAIV_CALL yaiv_list_open(yaiv_list* list, const char* utf8Target) {
     }
 }
 
+yaiv_status YAIV_CALL yaiv_list_set_paths(yaiv_list* list, const char* utf8Paths, int32_t byteCount) {
+    if (list == nullptr || byteCount < 0 || (byteCount != 0 && utf8Paths == nullptr)) {
+        return YAIV_E_INVALID_ARG;
+    }
+    try {
+        std::vector<std::string> paths;
+        if (byteCount > 0) {
+            std::string_view remaining(utf8Paths, static_cast<std::size_t>(byteCount));
+            while (!remaining.empty()) {
+                const auto end = remaining.find('\0');
+                if (end == 0 || end == std::string_view::npos) {
+                    return YAIV_E_INVALID_ARG;
+                }
+                paths.emplace_back(remaining.substr(0, end));
+                remaining.remove_prefix(end + 1);
+            }
+        }
+        std::lock_guard lock(list->mutex);
+        list->list.AssignOrdered(std::move(paths));
+        list->directory.clear();
+        return YAIV_OK;
+    } catch (const std::bad_alloc&) {
+        return YAIV_E_OUT_OF_MEMORY;
+    } catch (...) {
+        return YAIV_E_FAILED;
+    }
+}
+
 int32_t YAIV_CALL yaiv_list_count(const yaiv_list* list) {
     if (list == nullptr) {
         return 0;
@@ -603,6 +631,7 @@ yaiv_status YAIV_CALL yaiv_decode_file(const char* utf8Path, const yaiv_decode_o
             if (options->struct_size >= sizeof(yaiv_decode_options)) {
                 request.subImageIndex = options->sub_image_index;
                 request.allowHdrPromotion = (options->decode_flags & YAIV_DECODE_NO_HDR_PROMOTION) == 0;
+                request.cameraRendition = (options->decode_flags & YAIV_DECODE_CAMERA_RENDITION) != 0;
                 request.fitsLinear = (options->decode_flags & YAIV_DECODE_FITS_LINEAR) != 0;
                 if (!(options->vector_scale >= 0.0f) || !(options->region_width >= 0.0f) ||
                     !(options->region_height >= 0.0f)) {

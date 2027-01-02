@@ -1,0 +1,132 @@
+--- a/src/x3f/x3f_parse_process.cpp
++++ b/src/x3f/x3f_parse_process.cpp
+@@ -102,6 +102,34 @@
+     if (cur[0] == cs[0] && memcmp(cur, cs, s_len) == 0)
+       return cur;
+   return NULL;
++}
++
++// Legacy cameras embed RGB thumbnails alongside, or in place of, JPEG.
++static x3f_directory_entry_t *x3f_best_preview(x3f_t *x3f)
++{
++  if (auto *jpeg = x3f_get_thumb_jpeg(x3f))
++    return jpeg;
++  x3f_directory_entry_t *best = nullptr;
++  uint64_t best_area = 0;
++  const auto &sections = x3f->directory_section;
++  for (uint32_t i = 0; i < sections.num_directory_entries; ++i)
++  {
++    auto &section = sections.directory_entry[i];
++    if (section.header.identifier != X3F_SECi || section.input.size <= X3F_IMAGE_HEADER_SIZE)
++      continue;
++    const auto &image = section.header.data_subsection.image_data;
++    if (image.type_format != X3F_IMAGE_THUMB_PLAIN && image.type_format != X3F_IMAGE_THUMB_HUFFMAN)
++      continue;
++    if (image.columns > 65535 || image.rows > 65535)
++      continue;
++    const uint64_t area = uint64_t(image.columns) * image.rows;
++    if (area > best_area && area * 3 <= 1024ULL * 1024ULL * LIBRAW_MAX_THUMBNAIL_MB)
++    {
++      best = &section;
++      best_area = area;
++    }
++  }
++  return best;
+ }
+ 
+ void LibRaw::parse_x3f()
+@@ -280,15 +308,7 @@
+     // else
+   }
+   // Try to get thumbnail data
+-  LibRaw_thumbnail_formats format = LIBRAW_THUMBNAIL_UNKNOWN;
+-  if ((DE = x3f_get_thumb_jpeg(x3f)))
+-  {
+-    format = LIBRAW_THUMBNAIL_JPEG;
+-  }
+-  else if ((DE = x3f_get_thumb_plain(x3f)))
+-  {
+-    format = LIBRAW_THUMBNAIL_BITMAP;
+-  }
++  DE = x3f_best_preview(x3f);
+   if (DE)
+   {
+     x3f_directory_entry_header_t *_DEH = &DE->header;
+@@ -296,7 +316,8 @@
+     imgdata.thumbnail.twidth = _ID->columns;
+     imgdata.thumbnail.theight = _ID->rows;
+     imgdata.thumbnail.tcolors = 3;
+-    imgdata.thumbnail.tformat = format;
++    imgdata.thumbnail.tformat = _ID->type_format == X3F_IMAGE_THUMB_JPEG
++        ? LIBRAW_THUMBNAIL_JPEG : LIBRAW_THUMBNAIL_BITMAP;
+     libraw_internal_data.internal_data.toffset = DE->input.offset;
+     libraw_internal_data.unpacker_data.thumb_format = LIBRAW_INTERNAL_THUMBNAIL_X3F;
+   }
+@@ -315,11 +336,12 @@
+     x3f_t *x3f = (x3f_t *)_x3f_data;
+     if (!x3f)
+       return -1; // No data pointer set
+-    x3f_directory_entry_t *DE = x3f_get_thumb_jpeg(x3f);
+-    if (!DE)
+-      DE = x3f_get_thumb_plain(x3f);
++    x3f_directory_entry_t *DE = x3f_best_preview(x3f);
+     if (!DE)
+       return -1;
++    const auto &image = DE->header.data_subsection.image_data;
++    if (image.type_format == X3F_IMAGE_THUMB_HUFFMAN)
++      return int32_t(DE->input.size - X3F_IMAGE_HEADER_SIZE);
+     int32_t p = x3f_load_data_size(x3f, DE);
+     if (p < 0 || p > 0xffffffff)
+       return -1;
+@@ -339,9 +361,7 @@
+     x3f_t *x3f = (x3f_t *)_x3f_data;
+     if (!x3f)
+       return; // No data pointer set
+-    x3f_directory_entry_t *DE = x3f_get_thumb_jpeg(x3f);
+-    if (!DE)
+-      DE = x3f_get_thumb_plain(x3f);
++    x3f_directory_entry_t *DE = x3f_best_preview(x3f);
+     if (!DE)
+       return;
+     if (X3F_OK != x3f_load_data(x3f, DE))
+@@ -365,24 +385,27 @@
+     }
+     else if (imgdata.thumbnail.tformat == LIBRAW_THUMBNAIL_BITMAP)
+     {
++      const bool compressed = ID->type_format == X3F_IMAGE_THUMB_HUFFMAN;
+       INT64 alloc_size = INT64(ID->columns) * INT64(ID->rows) * 3LL;
+-	  if ((alloc_size > 2 * checked_size) ||
++	  if ((!compressed && alloc_size > 2 * checked_size) ||
+           (alloc_size > 1024LL * 1024LL * LIBRAW_MAX_THUMBNAIL_MB)) throw LIBRAW_EXCEPTION_TOOBIG;
+       if (alloc_size < 64LL)
+         throw LIBRAW_EXCEPTION_IO_CORRUPT;
+ 
+-      imgdata.thumbnail.tlength = ID->columns * ID->rows * 3;
+-      imgdata.thumbnail.thumb = (char *)malloc(ID->columns * ID->rows * 3);
+-      char *src0 = (char *)ID->data;
+-      for (int row = 0; row < (int)ID->rows; row++)
+-      {
+-        int offset = row * ID->row_stride;
+-        if (offset + ID->columns * 3 > ID->data_size || offset < 0)
+-          break;
+-        char *dest = &imgdata.thumbnail.thumb[row * ID->columns * 3];
+-        char *src = &src0[offset];
+-        memmove(dest, src, ID->columns * 3);
+-      }
++      const size_t row_bytes = size_t(ID->columns) * 3;
++      const size_t stride = compressed ? row_bytes : ID->row_stride;
++      if (!compressed &&
++          (stride < row_bytes || uint64_t(stride) * (ID->rows - 1) + row_bytes > ID->data_size))
++        throw LIBRAW_EXCEPTION_IO_CORRUPT;
++      const auto *src = compressed ? ID->huffman->rgb8.data : (const uint8_t *)ID->data;
++      if (!src)
++        throw LIBRAW_EXCEPTION_IO_CORRUPT;
++      imgdata.thumbnail.thumb = (char *)malloc(size_t(alloc_size));
++      if (!imgdata.thumbnail.thumb)
++        throw LIBRAW_EXCEPTION_ALLOC;
++      imgdata.thumbnail.tlength = unsigned(alloc_size);
++      for (uint32_t row = 0; row < ID->rows; ++row)
++        memcpy(imgdata.thumbnail.thumb + row * row_bytes, src + row * stride, row_bytes);
+     }
+   }
+   catch (...)

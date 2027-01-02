@@ -121,6 +121,13 @@ public sealed partial class MainWindow
             };
         }
         var (left, top, right, bottomEdge) = view.VisibleFractions();
+        if (Viewer.RegionClip is { } crop)
+        {
+            left = Math.Max(left, crop.Left / sourceW);
+            top = Math.Max(top, crop.Top / sourceH);
+            right = Math.Min(right, crop.Right / sourceW);
+            bottomEdge = Math.Min(bottomEdge, crop.Bottom / sourceH);
+        }
         double bw = Math.Clamp((right - left) * w, Math.Min(4, w), w);
         double bh = Math.Clamp((bottomEdge - top) * h, Math.Min(4, h), h);
         double x = Math.Clamp((left + right) * w / 2 - bw / 2, 0, w - bw);

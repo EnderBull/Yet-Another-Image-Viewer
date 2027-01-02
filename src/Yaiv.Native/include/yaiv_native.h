@@ -123,6 +123,9 @@ YAIV_API void YAIV_CALL yaiv_list_destroy(yaiv_list* list);
  * Returns YAIV_E_NOT_FOUND, YAIV_E_UNSUPPORTED (file type), YAIV_E_EMPTY
  * (folder without images) or YAIV_E_IO on failure; the list is then empty. */
 YAIV_API yaiv_status YAIV_CALL yaiv_list_open(yaiv_list* list, const char* utf8_target);
+/* Set an explicit ordered list with no browse directory. Paths must be unique.
+ * utf8_paths contains consecutive NUL-terminated paths; byte_count includes all terminators. */
+YAIV_API yaiv_status YAIV_CALL yaiv_list_set_paths(yaiv_list* list, const char* utf8_paths, int32_t byte_count);
 YAIV_API int32_t YAIV_CALL yaiv_list_count(const yaiv_list* list);
 /* -1 when empty. */
 YAIV_API int32_t YAIV_CALL yaiv_list_current(const yaiv_list* list);
@@ -219,6 +222,7 @@ enum {
     YAIV_IMAGE_THUMB_CACHE = 1u << 9,    /* yaiv_decode_thumbnail: served by the on-disk thumbnail cache */
     YAIV_IMAGE_DOCUMENT_PREVIEW = 1u << 10, /* Saved preview only (Photoshop or Illustrator) */
     YAIV_IMAGE_DDS_CUBE = 1u << 12,       /* frame_count counts faces (+X,-X,+Y,-Y,+Z,-Z) */
+    YAIV_IMAGE_CAMERA_FULL = 1u << 14, /* display only, not high-bit-depth RAW */
     YAIV_IMAGE_DDS_VOLUME = 1u << 13,     /* frame_count counts base-level slices */
     YAIV_IMAGE_XISF = 1u << 11              /* astronomical XISF: Auto-STF / linear via YAIV_DECODE_FITS_LINEAR */
 };
@@ -230,6 +234,7 @@ enum {
     YAIV_DECODE_NO_HDR_PROMOTION = 1u << 0,
     /* Phase 3B: FITS original linear brightness instead of the default
      * Auto-STF stretch (valid min..max, or 0..1 for normalised float data). */
+    YAIV_DECODE_CAMERA_RENDITION = 1u << 2,
     YAIV_DECODE_FITS_LINEAR = 1u << 1
 };
 
@@ -556,6 +561,8 @@ typedef struct yaiv_render_params {
     int32_t tone_map_operator;     /* 0 = Reinhard-Jodie shoulder, 1 = ACES fitted */
     int32_t astro_grid;            /* 1 = nine original-scale regions */
     float astro_grid_progress;     /* 0 = whole image, 1 = nine regions, in between = transition */
+    uint32_t reserved_render;     /* must be zero */
+    yaiv_rect_f image_clip;        /* image pixels; empty means the entire image */
 } yaiv_render_params;
 
 YAIV_API yaiv_status YAIV_CALL yaiv_renderer_create(const yaiv_renderer_config* config, yaiv_renderer** out_renderer);

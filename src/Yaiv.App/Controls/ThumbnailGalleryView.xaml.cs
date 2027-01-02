@@ -123,6 +123,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private bool _suppressToolbar;
     private SortKey _sortKey;
     private bool _groupByFormat;
+    private bool _personal;
 
     // pointer gesture state
     private enum PressKind { None, Card, CheckBox, Empty }
@@ -216,6 +217,49 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
     internal GallerySnapshot Snapshot => _snapshot;
 
+    internal event EventHandler? PersonalGalleryRequested;
+    private void PersonalGallery_Click(object sender, RoutedEventArgs e) => PersonalGalleryRequested?.Invoke(this, EventArgs.Empty);
+    internal event EventHandler? WelcomeRequested;
+    internal event EventHandler? CancelImportRequested;
+    private void Welcome_Click(object sender, RoutedEventArgs e) => WelcomeRequested?.Invoke(this, EventArgs.Empty);
+    private void CancelImport_Click(object sender, RoutedEventArgs e) => CancelImportRequested?.Invoke(this, EventArgs.Empty);
+
+    internal void SetImportStatus(string? status, bool cancellable = true)
+    {
+        AddPhotos.Visibility = AddFolder.Visibility = status == null ? Visibility.Visible : Visibility.Collapsed;
+        ImportStatus.Text = status ?? "";
+        ImportStatus.Visibility = status == null ? Visibility.Collapsed : Visibility.Visible;
+        CancelImport.Visibility = status != null && cancellable ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal event EventHandler? AddPhotosRequested;
+    internal event EventHandler? AddFolderRequested;
+
+    private void AddPhotos_Click(object sender, RoutedEventArgs e) => AddPhotosRequested?.Invoke(this, EventArgs.Empty);
+    private void AddFolder_Click(object sender, RoutedEventArgs e) => AddFolderRequested?.Invoke(this, EventArgs.Empty);
+
+    internal void SetPersonalMode(bool personal)
+    {
+        _personal = personal;
+        PersonalActions.Visibility = RemoveFromGalleryButton.Visibility = AddRow.Visibility =
+            personal ? Visibility.Visible : Visibility.Collapsed;
+        ToolbarOptions.Visibility = CopyToButton.Visibility = MoveToButton.Visibility = RenameButton.Visibility =
+            ResizeButton.Visibility = DeleteButton.Visibility = personal ? Visibility.Collapsed : Visibility.Visible;
+        EmptyText.Visibility = !personal && _snapshot.Entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    internal int DropRowIndex(DragEventArgs e)
+    {
+        Point viewport = e.GetPosition(Scroller);
+        if (viewport.X < 0 || viewport.X >= Scroller.ActualWidth || viewport.Y < 0 || viewport.Y >= Scroller.ActualHeight)
+        {
+            return -1;
+        }
+        double y = e.GetPosition(ItemsCanvas).Y;
+        int row = FirstRowAtOrBelow(y);
+        return row < _rows.Count && y >= _rows[row].Top ? _rows[row].GroupIndex : -1;
+    }
+
     internal int SelectedCount => _selected.Count;
 
     internal int FocusedIndex => _focus;
@@ -289,7 +333,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
             _anchor = _focus;
         }
         RecycleAll();
-        EmptyText.Visibility = snapshot.Entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        EmptyText.Visibility = !_personal && snapshot.Entries.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AddRowText.Text = snapshot.Entries.Count == 0 ? "拖入照片或文件夹" : "拖入照片或文件夹，新开一行";
         if (resetScroll)
         {
             Scroller.ChangeView(null, 0, null, disableAnimation: true);
@@ -473,6 +518,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
 
         bool wrapActions = e.NewSize.Width < 590;
         Grid.SetColumnSpan(ToolbarOptions, wrapActions ? 2 : 1);
+        Grid.SetColumnSpan(PersonalActions, wrapActions ? 2 : 1);
         Grid.SetRow(SelectionActions, wrapActions ? 1 : 0);
         SelectionActions.Margin = wrapActions ? new Thickness(0, 4, 0, 0) : new Thickness(0);
     }
@@ -624,7 +670,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
         // Ultra-fast path during horizontal resize / splitter drag when the column count did not
         // change and no group animation is active: only reposition realized cards & header widths
         // (zero row rebuild, zero header recycling, zero ScrollViewer.ChangeView, zero lock contention).
-        if (allowFastPath && newColumns == _columns && _rows.Count > 0 && _groupAnims.Count == 0)
+        if (allowFastPath && !_personal && newColumns == _columns && _rows.Count > 0 && _groupAnims.Count == 0)
         {
             bool heightGrew = Math.Abs(viewportH - _lastViewportHeight) > 0.5;
             _layoutWidth = width;
@@ -691,7 +737,18 @@ public sealed partial class ThumbnailGalleryView : UserControl
         _visibleOrder.Clear();
 
         double y = TopMargin;
-        if (_snapshot.Groups.Count == 0)
+        if (_personal)
+        {
+            foreach (GalleryGroup group in _snapshot.Groups)
+            {
+                y = AddEntryRows(y, group.FirstEntry, group.Count, group.GroupIndex, 1.0, double.PositiveInfinity);
+            }
+            Canvas.SetTop(AddRow, y);
+            Canvas.SetLeft(AddRow, SideMargin);
+            AddRow.Width = available;
+            y += AddRow.Height;
+        }
+        else if (_snapshot.Groups.Count == 0)
         {
             y = AddEntryRows(y, 0, count, -1, 1.0, double.PositiveInfinity);
         }
@@ -1420,8 +1477,9 @@ public sealed partial class ThumbnailGalleryView : UserControl
         }
         var groups = entries.Select(e => (IReadOnlyList<string>)e.Files.ToArray()).ToArray();
         GalleryDragContext.Begin(groups);
-        args.AllowedOperations = DataPackageOperation.Copy | DataPackageOperation.Move;
-        args.Data.RequestedOperation = DataPackageOperation.Copy | DataPackageOperation.Move;
+        var operations = _personal ? DataPackageOperation.Copy : DataPackageOperation.Copy | DataPackageOperation.Move;
+        args.AllowedOperations = operations;
+        args.Data.RequestedOperation = operations;
         args.Data.SetData(GalleryDragContext.FormatId, "1");
         args.DragUI.SetContentFromDataPackage();
         IReadOnlyList<string> files = GalleryDragContext.Paths;
@@ -1712,7 +1770,7 @@ public sealed partial class ThumbnailGalleryView : UserControl
     private void UpdateStatusTexts()
     {
         IReadOnlyList<GalleryEntry> entries = _snapshot.Entries;
-        int files = entries.Sum(e => e.IsPair ? 2 : 1);
+        int files = _personal ? entries.Count : entries.Sum(e => e.IsPair ? 2 : 1);
         CountText.Text = files != entries.Count
             ? string.Create(CultureInfo.InvariantCulture, $"共 {entries.Count} 张（{files} 个文件）")
             : string.Create(CultureInfo.InvariantCulture, $"共 {entries.Count} 张");
@@ -1730,7 +1788,8 @@ public sealed partial class ThumbnailGalleryView : UserControl
                 bytes += entries[i].TotalSize;
             }
         }
-        string text = string.Create(CultureInfo.InvariantCulture, $"已选 {_selected.Count} 项 ({FormatBytes(bytes)})");
+        string text = _personal ? $"已选 {_selected.Count} 项" :
+            string.Create(CultureInfo.InvariantCulture, $"已选 {_selected.Count} 项 ({FormatBytes(bytes)})");
         SelectionText.Text = text;
         SelectionActionsText.Text = string.Create(CultureInfo.InvariantCulture, $"已选 {_selected.Count} 项");
         SelectionActions.Visibility = Visibility.Visible;

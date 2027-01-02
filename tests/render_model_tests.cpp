@@ -61,6 +61,23 @@ TEST_CASE("render model: output mode selection") {
     CHECK(SelectOutputMode(in) == OutputMode::SdrPassthrough);
 }
 
+TEST_CASE("render model: clip masks pixels without rescaling the texture") {
+    RenderInput in = BaseInput();
+    in.imageClip = {30.0f, 25.0f, 40.0f, 25.0f};
+    const auto constants = BuildRenderConstants(in);
+    std::vector<Call> calls;
+    const auto sample = Constant({1.0f, 0.0f, 0.0f, 1.0f}, &calls);
+    ShadePixel(constants, 79.5f, 35.5f, sample);
+    ShadePixel(constants, 80.5f, 34.5f, sample);
+    ShadePixel(constants, 120.0f, 35.5f, sample);
+    ShadePixel(constants, 80.5f, 60.0f, sample);
+    CHECK(calls.empty());
+    ShadePixel(constants, 80.5f, 35.5f, sample);
+    CHECK(calls.size() == 1);
+    CHECK_NEAR(calls.front().u, 0.305f, 1e-5);
+    CHECK_NEAR(calls.front().v, 0.31875f, 1e-5);
+}
+
 TEST_CASE("render model: nearest-neighbour from 200 % (per layer texel scale)") {
     RenderInput in = BaseInput();
     in.scale = 1.99;

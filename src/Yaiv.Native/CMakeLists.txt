@@ -23,6 +23,7 @@ add_library(Yaiv.Native SHARED
     src/wic/wic_decoder.cpp
     src/raw/raw_decoder.h
     src/raw/raw_decoder.cpp
+    src/raw/spp_develop.cpp
     src/svg/svg_decoder.h
     src/svg/svg_decoder.cpp
     src/render/render_backend.h
@@ -89,6 +90,9 @@ target_compile_definitions(Yaiv.Native PRIVATE YAIV_NATIVE_BUILD)
 # Never execute a target binary on a cross-compiling host.
 if(NOT CMAKE_CROSSCOMPILING)
     add_executable(yaiv_compile_shaders tools/compile_shaders.cpp)
+    set_property(SOURCE tools/compile_shaders.cpp APPEND PROPERTY OBJECT_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/render/d3d11_shaders.h"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/render/shader_compiler.h")
     target_include_directories(yaiv_compile_shaders PRIVATE src)
     target_link_libraries(yaiv_compile_shaders PRIVATE d3dcompiler)
     set(shader_header "${CMAKE_CURRENT_BINARY_DIR}/yaiv_shaders.generated.h")
@@ -96,6 +100,7 @@ if(NOT CMAKE_CROSSCOMPILING)
         COMMAND yaiv_compile_shaders yaiv_shaders.generated.h
         DEPENDS yaiv_compile_shaders src/render/d3d11_shaders.h src/render/shader_compiler.h
         VERBATIM)
+    set_property(SOURCE src/render/d3d11_backend.cpp APPEND PROPERTY OBJECT_DEPENDS "${shader_header}")
     target_sources(Yaiv.Native PRIVATE "${shader_header}")
     target_include_directories(Yaiv.Native PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(Yaiv.Native PRIVATE YAIV_EMBED_SHADERS=1)

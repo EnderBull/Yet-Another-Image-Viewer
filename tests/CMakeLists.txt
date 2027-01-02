@@ -57,6 +57,13 @@ foreach(name pixel_pack psd gainmap heif_gainmap fits_stretch raw_tone_match)
     add_test(NAME ${name}_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_${name}_tests>)
 endforeach()
 
+add_executable(yaiv_spp_develop_tests spp_develop_tests.cpp
+    ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src/raw/spp_develop.cpp)
+target_link_libraries(yaiv_spp_develop_tests PRIVATE Yaiv::Core)
+target_include_directories(yaiv_spp_develop_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/src/Yaiv.Native/src)
+add_test(NAME spp_develop_tests COMMAND ${YAIV_TEST_LAUNCHER} $<TARGET_FILE:yaiv_spp_develop_tests>)
+
 # Phase 4: folder sort orders + Remove, info drawer metadata (EXIF / FITS header /
 # ICC names / JPEG XL header / container walkers), histogram, Dock filmstrip layout.
 foreach(name browse metadata histogram dock_layout)

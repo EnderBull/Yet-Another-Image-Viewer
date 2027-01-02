@@ -113,6 +113,14 @@ RenderConstants BuildRenderConstants(const RenderInput& in) noexcept {
     c.image[1] = static_cast<float>(in.imageHeight);
     c.image[2] = Inv(in.imageWidth);
     c.image[3] = Inv(in.imageHeight);
+    c.imageClip[2] = c.image[0];
+    c.imageClip[3] = c.image[1];
+    if (in.imageClip.width > 0.0f && in.imageClip.height > 0.0f) {
+        c.imageClip[0] = std::max(in.imageClip.x, 0.0f);
+        c.imageClip[1] = std::max(in.imageClip.y, 0.0f);
+        c.imageClip[2] = std::min(in.imageClip.x + in.imageClip.width, c.image[0]);
+        c.imageClip[3] = std::min(in.imageClip.y + in.imageClip.height, c.image[1]);
+    }
     if (in.astroGridProgress > 0.0f && in.targetWidth >= 12 && in.targetHeight >= 12) {
         constexpr float gap = 3.0f;
         c.astroGrid[0] = std::floor((static_cast<float>(in.targetWidth) - 2.0f * gap) / 3.0f);
@@ -242,7 +250,8 @@ std::array<float, 4> ShadePixel(const RenderConstants& c, float px, float py, co
             opacity = c.astroRows[3];
         }
     }
-    if (opacity <= 0.0f || ix < 0.0f || iy < 0.0f || ix >= c.image[0] || iy >= c.image[1]) {
+    if (opacity <= 0.0f || ix < c.imageClip[0] || iy < c.imageClip[1] ||
+        ix >= c.imageClip[2] || iy >= c.imageClip[3]) {
         return {0.0f, 0.0f, 0.0f, 0.0f};  // outside the picture: transparent (Mica shows through)
     }
 

@@ -34,7 +34,7 @@ foreach ($bad in 343, 323, 46) {
 $legacy = $read.Bindings.GetType().GetMethod('Clone',$instance).Invoke($read.Bindings,@())
 $legacy.Keys = [int[]](0,0,37,78,0,0,0,87,82,594,121,122,69,81)
 $legacy.GetType().GetMethod('Normalize',$instance).Invoke($legacy,@())
-if ($legacy.Keys.Length -ne 33 -or $legacy.Keys[29] -ne 0 -or $legacy.Keys[4] -ne 0 -or $legacy.Keys[3] -ne 78 -or
+if ($legacy.Keys.Length -ne 34 -or $legacy.Keys[33] -ne 588 -or $legacy.Keys[29] -ne 0 -or $legacy.Keys[4] -ne 0 -or $legacy.Keys[3] -ne 78 -or
     $legacy.Keys[13] -ne 81 -or $legacy.Keys[14] -ne 8 -or $legacy.AlternateKeys[3] -ne 34) { throw 'upgrade' }
 $type = $legacy.GetType()
 $action = $legacy.Mouse.GetType().GetElementType()
@@ -45,9 +45,15 @@ $keyActions = @([Enum]::GetNames($action) | Where-Object { $_ -notin 'None','Mid
 if ($actions.Count -ne $names.Length-1 -or (Compare-Object $keyActions @($actions | ForEach-Object { $_.ToString() }))) { throw 'action groups incomplete' }
 foreach ($pair in @(@(8,'Gallery'),@(36,'First'),@(35,'Last'),@(322,'Tree'),@(335,'Open'),@(339,'SaveAs'),
                     @(336,'Print'),@(323,'CopyImage'),@(835,'CopyPath'),@(32,'PlayPause'),@(188,'PreviousFrame'),
-                    @(190,'NextFrame'),@(544,'LiveStop'),@(77,'LiveMute'),@(76,'LiveCycle'),@(444,'Settings'),@(33,'Previous'),@(34,'Next'))) {
+                    @(190,'NextFrame'),@(544,'LiveStop'),@(77,'LiveMute'),@(76,'LiveCycle'),@(588,'LockRegion'),@(444,'Settings'),@(33,'Previous'),@(34,'Next'))) {
     if ($lookup.Invoke($legacy,@($pair[0])) -ne $pair[1]) { throw "wrong default for $($pair[1])" }
 }
+# Do not steal a previously assigned Shift+L when migrating a 33-action profile.
+$custom = $type.GetMethod('Clone',$instance).Invoke($legacy,@())
+$custom.Keys = [int[]]$legacy.Keys[0..32]
+$custom.Keys[4] = 588
+$type.GetMethod('Normalize',$instance).Invoke($custom,@())
+if ($custom.Keys[33] -ne 0 -or $custom.Keys[4] -ne 588) { throw 'Shift+L conflict' }
 $assign = $type.GetMethod('Assign',$instance)
 $restore = $type.GetMethod('Restore',$instance)
 $label = $type.GetMethod('Label',$instance)

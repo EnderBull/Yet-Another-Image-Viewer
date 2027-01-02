@@ -75,6 +75,7 @@ internal enum NativeImageFlags : uint
     DocumentPreview = 1u << 10,
     Xisf = 1u << 11,
     DdsCube = 1u << 12,
+    CameraFull = 1u << 14,
     DdsVolume = 1u << 13,
 }
 
@@ -85,6 +86,7 @@ internal enum NativeDecodeFlags : uint
     NoHdrPromotion = 1u << 0,
     /// <summary>Phase 3B: FITS original linear brightness instead of the Auto-STF stretch.</summary>
     FitsLinear = 1u << 1,
+    CameraRendition = 1u << 2,
 }
 
 /// <summary>Transparency background drawn behind alpha &lt; 1 pixels (decision Q15).</summary>
@@ -403,7 +405,7 @@ internal struct NativeFrostedStyle
     public float PanelBrightness;
 }
 
-/// <summary>Mirror of <c>yaiv_render_params</c> (88 bytes).</summary>
+/// <summary>Mirror of <c>yaiv_render_params</c> (104 bytes).</summary>
 [StructLayout(LayoutKind.Sequential)]
 internal struct NativeRenderParams
 {
@@ -423,6 +425,8 @@ internal struct NativeRenderParams
     public int ToneMapOperator;
     public int AstroGrid;
     public float AstroGridProgress;
+    public uint ReservedRender;
+    public NativeRectF ImageClip;
 }
 
 /// <summary>Mirror of <c>yaiv_cache_config</c> (40 bytes).</summary>
@@ -662,6 +666,9 @@ internal static unsafe partial class NativeMethods
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_list_open", StringMarshalling = StringMarshalling.Utf8)]
     public static partial int ListOpen(nint list, string utf8Target);
+
+    [LibraryImport(LibraryName, EntryPoint = "yaiv_list_set_paths")]
+    public static unsafe partial int ListSetPaths(nint list, byte* utf8Paths, int byteCount);
 
     [LibraryImport(LibraryName, EntryPoint = "yaiv_list_count")]
     public static partial int ListCount(nint list);

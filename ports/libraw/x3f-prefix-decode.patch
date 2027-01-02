@@ -1,0 +1,370 @@
+--- a/src/x3f/x3f_utils_patched.cpp
++++ b/src/x3f/x3f_utils_patched.cpp
+@@ -876,82 +876,100 @@
+ 
+ /* Help machinery for reading bits in a memory */
+ 
+-typedef struct bit_state_s
+-{
+-  uint8_t *next_address;
+-  uint8_t *last_address;
+-  uint8_t bit_offset;
+-  uint8_t bits[8];
+-} bit_state_t;
+-
+-static void set_bit_state(bit_state_t *BS, uint8_t *address, uint8_t* last_addr)
+-{
+-  BS->next_address = address;
+-  BS->last_address = last_addr;
+-  BS->bit_offset = 8;
+-}
+-
+-static uint8_t get_bit(bit_state_t *BS)
+-{
+-  if (BS->bit_offset == 8)
+-  {
+-    uint8_t byte = *BS->next_address;
+-    int i;
+-
+-    for (i = 7; i >= 0; i--)
+-    {
+-      BS->bits[i] = byte & 1;
+-      byte = byte >> 1;
+-    }
+-    BS->next_address++;
+-	if (BS->next_address > BS->last_address) 
+-		throw LIBRAW_EXCEPTION_IO_CORRUPT;
+-    BS->bit_offset = 0;
+-  }
+-
+-  return BS->bits[BS->bit_offset++];
+-}
+-
+-/* Decode use the TRUE algorithm */
+-
+-static int32_t get_true_diff(bit_state_t *BS, x3f_hufftree_t *HTP)
+-{
+-  int32_t diff;
+-  x3f_huffnode_t *node = &HTP->nodes[0];
+-  uint8_t bits;
+-
+-  while (node->branch[0] != NULL || node->branch[1] != NULL)
+-  {
+-    uint8_t bit = get_bit(BS);
+-    x3f_huffnode_t *new_node = node->branch[bit];
+-
+-    node = new_node;
+-    if (node == NULL)
+-    {
+-      /* TODO: Shouldn't this be treated as a fatal error? */
+-      return 0;
+-    }
+-  }
+-
+-  bits = node->leaf;
+-
+-  if (bits == 0)
+-    diff = 0;
+-  else
+-  {
+-    uint8_t first_bit = get_bit(BS);
+-    int i;
+-
+-    diff = first_bit;
+-
+-    for (i = 1; i < bits; i++)
+-      diff = (diff << 1) + get_bit(BS);
+-
+-    if (first_bit == 0)
+-      diff -= (1 << bits) - 1;
+-  }
+-
+-  return diff;
++class x3f_bits
++{
++  const uint8_t *next;
++  const uint8_t *end;
++  uint64_t reservoir = 0;
++  unsigned available = 0;
++
++public:
++  x3f_bits(const uint8_t *first, const uint8_t *last) : next(first), end(last) {}
++
++  bool fill(unsigned count)
++  {
++    while (available < count && next < end)
++    {
++      reservoir = (reservoir << 8) | *next++;
++      available += 8;
++    }
++    return available >= count;
++  }
++
++  uint32_t peek(unsigned count) const
++  {
++    return uint32_t(reservoir >> (available - count)) & ((uint32_t(1) << count) - 1);
++  }
++
++  void consume(unsigned count) { available -= count; }
++
++  uint32_t read(unsigned count)
++  {
++    if (count > 31 || !fill(count))
++      throw LIBRAW_EXCEPTION_IO_CORRUPT;
++    const uint32_t value = peek(count);
++    consume(count);
++    return value;
++  }
++};
++
++class x3f_prefix_decoder
++{
++  static constexpr unsigned prefix_bits = 8;
++  struct entry
++  {
++    const x3f_huffnode_t *node;
++    unsigned consumed;
++  };
++  const x3f_huffnode_t *root;
++  entry table[1 << prefix_bits];
++
++  static bool has_branches(const x3f_huffnode_t *node)
++  {
++    return node && (node->branch[0] || node->branch[1]);
++  }
++
++public:
++  explicit x3f_prefix_decoder(const x3f_hufftree_t &tree) : root(tree.nodes)
++  {
++    for (unsigned prefix = 0; prefix < (1 << prefix_bits); ++prefix)
++    {
++      auto *node = root;
++      unsigned used = 0;
++      while (used < prefix_bits && has_branches(node))
++      {
++        node = node->branch[(prefix >> (prefix_bits - 1 - used)) & 1];
++        ++used;
++      }
++      table[prefix] = {node, used};
++    }
++  }
++
++  const x3f_huffnode_t *decode(x3f_bits &bits) const
++  {
++    const auto *node = root;
++    if (bits.fill(prefix_bits))
++    {
++      const auto &hit = table[bits.peek(prefix_bits)];
++      bits.consume(hit.consumed);
++      node = hit.node;
++    }
++    // A long code or the final partial prefix needs the original tree walk.
++    while (has_branches(node))
++      node = node->branch[bits.read(1)];
++    return node;
++  }
++};
++
++static int32_t get_true_diff(x3f_bits &stream, const x3f_prefix_decoder &decoder)
++{
++  const auto *node = decoder.decode(stream);
++  if (!node || !node->leaf)
++    return 0;
++  const unsigned count = node->leaf;
++  const uint32_t value = stream.read(count);
++  return value >> (count - 1) ? int32_t(value)
++                             : int32_t(value) - int32_t((uint32_t(1) << count) - 1);
+ }
+ 
+ /* This code (that decodes one of the X3F color planes, really is a
+@@ -965,15 +983,13 @@
+ 
+ /* TODO: write more about the compression */
+ 
+-static void true_decode_one_color(x3f_image_data_t *ID, int color)
++static void true_decode_one_color(x3f_image_data_t *ID, int color,
++                                  const x3f_prefix_decoder &decoder)
+ {
+   x3f_true_t *TRU = ID->tru;
+   x3f_quattro_t *Q = ID->quattro;
+   uint32_t seed = TRU->seed[color]; /* TODO : Is this correct ? */
+   int row;
+-
+-  x3f_hufftree_t *tree = &TRU->tree;
+-  bit_state_t BS;
+ 
+   int32_t row_start_acc[2][2];
+   uint32_t rows = ID->rows;
+@@ -981,7 +997,7 @@
+   x3f_area16_t *area = &TRU->x3rgb16;
+   uint16_t *dst = area->data + color;
+ 
+-  set_bit_state(&BS, TRU->plane_address[color],(uint8_t*)ID->data+ID->data_size);
++  x3f_bits stream(TRU->plane_address[color], (uint8_t *)ID->data + ID->data_size);
+ 
+   row_start_acc[0][0] = seed;
+   row_start_acc[0][1] = seed;
+@@ -1018,7 +1034,7 @@
+     for (col = 0; col < (int)cols; col++)
+     {
+       bool_t odd_col = col & 1;
+-      int32_t diff = get_true_diff(&BS, tree);
++      int32_t diff = get_true_diff(stream, decoder);
+       int32_t prev = col < 2 ? row_start_acc[odd_row][odd_col] : acc[odd_col];
+       int32_t value = prev + diff;
+ 
+@@ -1042,52 +1058,26 @@
+   x3f_image_data_t *ID = &DEH->data_subsection.image_data;
+   int color;
+ 
++  const x3f_prefix_decoder decoder(ID->tru->tree);
+   for (color = 0; color < 3; color++)
+   {
+-    true_decode_one_color(ID, color);
++    true_decode_one_color(ID, color, decoder);
+   }
+ }
+ 
+ /* Decode use the huffman tree */
+ 
+-static int32_t get_huffman_diff(bit_state_t *BS, x3f_hufftree_t *HTP)
+-{
+-  int32_t diff;
+-  x3f_huffnode_t *node = &HTP->nodes[0];
+-
+-  while (node->branch[0] != NULL || node->branch[1] != NULL)
+-  {
+-    uint8_t bit = get_bit(BS);
+-    x3f_huffnode_t *new_node = node->branch[bit];
+-
+-    node = new_node;
+-    if (node == NULL)
+-    {
+-      /* TODO: Shouldn't this be treated as a fatal error? */
+-      throw LIBRAW_EXCEPTION_IO_CORRUPT;
+-      return 0; /* unreachable code */
+-    }
+-  }
+-
+-  diff = node->leaf;
+-
+-  return diff;
+-}
+-
+-static void huffman_decode_row(x3f_info_t * /*I*/, x3f_directory_entry_t *DE,
+-                               int /*bits*/, int row, int offset, int *minimum)
+-{
+-  x3f_directory_entry_header_t *DEH = &DE->header;
+-  x3f_image_data_t *ID = &DEH->data_subsection.image_data;
++static void huffman_decode_row(x3f_image_data_t *ID, const x3f_prefix_decoder &decoder,
++                               int row, int offset, int *minimum)
++{
+   x3f_huffman_t *HUF = ID->huffman;
+-
+   int16_t c[3] = {(int16_t)offset, (int16_t)offset, (int16_t)offset};
+   int col;
+-  bit_state_t BS;
+-
+-  if (HUF->row_offsets.element[row] > ID->data_size - 1)
+-	  throw LIBRAW_EXCEPTION_IO_CORRUPT;
+-  set_bit_state(&BS, (uint8_t *)ID->data + HUF->row_offsets.element[row], (uint8_t*)ID->data+ID->data_size);
++  const auto row_offset = HUF->row_offsets.element[row];
++  if (row_offset >= ID->data_size)
++    throw LIBRAW_EXCEPTION_IO_CORRUPT;
++  const auto *data = (const uint8_t *)ID->data;
++  x3f_bits stream(data + row_offset, data + ID->data_size);
+ 
+   for (col = 0; col < (int)ID->columns; col++)
+   {
+@@ -1097,7 +1087,10 @@
+     {
+       uint16_t c_fix;
+ 
+-      c[color] += get_huffman_diff(&BS, &HUF->tree);
++      const auto *node = decoder.decode(stream);
++      if (!node)
++        throw LIBRAW_EXCEPTION_IO_CORRUPT;
++      c[color] += node->leaf;
+       if (c[color] < 0)
+       {
+         c_fix = 0;
+@@ -1127,7 +1120,7 @@
+   }
+ }
+ 
+-static void huffman_decode(x3f_info_t *I, x3f_directory_entry_t *DE, int bits)
++static void huffman_decode(x3f_info_t *, x3f_directory_entry_t *DE, int)
+ {
+   x3f_directory_entry_header_t *DEH = &DE->header;
+   x3f_image_data_t *ID = &DEH->data_subsection.image_data;
+@@ -1135,15 +1128,16 @@
+   int row;
+   int minimum = 0;
+   int offset = legacy_offset;
++  const x3f_prefix_decoder decoder(ID->huffman->tree);
+ 
+   for (row = 0; row < (int)ID->rows; row++)
+-    huffman_decode_row(I, DE, bits, row, offset, &minimum);
++    huffman_decode_row(ID, decoder, row, offset, &minimum);
+ 
+   if (auto_legacy_offset && minimum < 0)
+   {
+     offset = -minimum;
+     for (row = 0; row < (int)ID->rows; row++)
+-      huffman_decode_row(I, DE, bits, row, offset, &minimum);
++      huffman_decode_row(ID, decoder, row, offset, &minimum);
+   }
+ }
+ 
+@@ -1676,8 +1670,7 @@
+ 
+   bool_t odd_dst = 0;
+ 
+-  x3f_hufftree_t *tree = &CAMF->tree;
+-  bit_state_t BS;
++  const x3f_prefix_decoder decoder(CAMF->tree);
+ 
+   int32_t row_start_acc[2][2];
+   uint32_t rows = CAMF->t4.block_count;
+@@ -1691,7 +1684,7 @@
+   dst = (uint8_t *)CAMF->decoded_data;
+   dst_end = dst + dst_size;
+ 
+-  set_bit_state(&BS, CAMF->decoding_start,(uint8_t*)CAMF->data+CAMF->data_size);
++  x3f_bits stream(CAMF->decoding_start, (uint8_t *)CAMF->data + CAMF->data_size);
+ 
+   row_start_acc[0][0] = seed;
+   row_start_acc[0][1] = seed;
+@@ -1710,7 +1703,7 @@
+     for (col = 0; col < (int)cols; col++)
+     {
+       bool_t odd_col = col & 1;
+-      int32_t diff = get_true_diff(&BS, tree);
++      int32_t diff = get_true_diff(stream, decoder);
+       int32_t prev = col < 2 ? row_start_acc[odd_row][odd_col] : acc[odd_col];
+       int32_t value = prev + diff;
+ 
+@@ -1799,8 +1792,7 @@
+ 
+   uint8_t *dst;
+ 
+-  x3f_hufftree_t *tree = &CAMF->tree;
+-  bit_state_t BS;
++  const x3f_prefix_decoder decoder(CAMF->tree);
+ 
+   int32_t i;
+ 
+@@ -1809,11 +1801,11 @@
+ 
+   dst = (uint8_t *)CAMF->decoded_data;
+ 
+-  set_bit_state(&BS, CAMF->decoding_start,(uint8_t*)CAMF->data+CAMF->data_size);
++  x3f_bits stream(CAMF->decoding_start, (uint8_t *)CAMF->data + CAMF->data_size);
+ 
+   for (i = 0; i < (int)CAMF->decoded_data_size; i++)
+   {
+-    int32_t diff = get_true_diff(&BS, tree);
++    int32_t diff = get_true_diff(stream, decoder);
+ 
+     acc = acc + diff;
+     *dst++ = (uint8_t)(acc & 0xff);

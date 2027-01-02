@@ -84,13 +84,22 @@ void ImageList::Assign(std::vector<std::string> utf8Paths, std::vector<ImageFile
         paths.push_back(std::move(utf8Paths[i]));
         kept.push_back(infos[i]);
     }
-    static std::atomic<std::uint64_t> nextScan{1};
-    scanId_ = nextScan.fetch_add(1, std::memory_order_relaxed);
-    paths_ = std::move(paths);
-    infos_ = std::move(kept);
+    Replace(std::move(paths), std::move(kept));
     if (!(sort_ == SortOrder{})) {
         SortEntries();
     }
+}
+
+void ImageList::AssignOrdered(std::vector<std::string> utf8Paths) {
+    std::vector<ImageFileInfo> infos(utf8Paths.size());
+    Replace(std::move(utf8Paths), std::move(infos));
+}
+
+void ImageList::Replace(std::vector<std::string> paths, std::vector<ImageFileInfo> infos) {
+    static std::atomic<std::uint64_t> nextScan{1};
+    scanId_ = nextScan.fetch_add(1, std::memory_order_relaxed);
+    paths_ = std::move(paths);
+    infos_ = std::move(infos);
     current_ = paths_.empty() ? npos : 0;
 }
 

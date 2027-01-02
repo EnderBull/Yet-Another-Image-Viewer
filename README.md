@@ -57,6 +57,7 @@
 - **复制图片。** 复制时尽量直接使用原 JPG、PNG 或 GIF。需要转码时，不透明静图用 JPG，含透明像素的静图用 PNG，动图提供整段 GIF。只接受位图的程序仍会得到按键时的静态画面。等「已复制」提示出现后即可粘贴，关闭盯帧也能使用。
 - **工程文件角标。** 图库和底部缩略图栏用彩色角标区分 PSD、PSB、Ai 和 EPS。系统角标需安装新版并启用关联，资源管理器使用盯帧对应文件类型且开启「在缩略图上显示文件图标」时可见。详见[复制与工程格式角标](docs/复制与工程格式角标.md)。
 - **RAW / 超大 PSB / 天文图像专项优化**：
+  - 适马 X3F（开发版）在浏览时优先显示与文件标称画幅一致的全尺寸相机成片，信息栏会标明来源。复制图像和编辑时仍请求 RAW 精解，颜色、裁切可能与机内成片不同。
   - 相机 RAW 优先显示机内预览。没有内嵌预览时，先用半分辨率解码显示，停留或放大时可在后台切换到完整解码；
   - Photoshop `PSD / PSB` 直接读取文件中保存的合成图，支持原始像素、PackBits、ZIP 和带预测的 ZIP 压缩。缺少可用合成图时可显示文件内嵌的预览图；
   - 分层 TIFF 显示文件保存的最终合成图，普通多页 TIFF 显示第一张主图；
@@ -74,6 +75,12 @@
 ### 缩略图图库
 
 ![盯帧图库，左侧为目录树，右侧显示 JPG、RAW、FITS 和 TIFF 缩略图，两张照片已选中](docs/screenshots/gallery.jpg)
+
+### 我的画廊（开发版）
+
+在欢迎页点击「我的画廊」，也可从缩略图库工具栏或单图右键菜单进入。拖入照片或文件夹即可收藏原始路径，文件夹会包含子目录中支持的照片。拖到已有行可追加，拖到空白处可新建一行。双击看图后按方向键依次浏览，按 Backspace 返回。Delete 仅从画廊移除，保留原文件。移动原文件后需要重新添加。
+
+默认直接启动仍显示欢迎页。在「设置 → 常规与窗口 → 直接启动时显示」可改为「我的画廊」。从资源管理器打开照片始终按原文件夹浏览。
 
 ### 轻量编辑
 
@@ -235,6 +242,7 @@ GIF、WebP、APNG 和动画 AVIF 支持自动播放、暂停和逐帧查看。AP
 | | `Space` / `,` / `.` | 动图播放暂停 / 上一帧 / 下一帧 |
 | | `Ctrl+B` / `I` / `Ctrl+,` | 展开或收起目录树 / 信息与直方图抽屉 / 设置窗口 |
 | | `Ctrl+O` / `Ctrl+S` | 打开图片或压缩包 / 另存为 |
+| | Shift + L | 锁定或解除翻图区域，按画面相对位置对比不同尺寸的照片。右键底栏锁形按钮可切换锁定方式 |
 | | 底栏锁形按钮 | 切图时保持倍率和观察位置，再点一次解除锁定 |
 | | `Ctrl+C` / 右键「复制图片和原文件」 | 同时提供完整图片和原文件。图片按当前旋转方向，HDR 转 SDR。动图提供整段 GIF 和当前帧位图。压缩包内仅复制图片 |
 | | `Ctrl+P` / 右键「打印…」 | 单图查看时打开 Windows 打印预览 |
@@ -299,7 +307,7 @@ powershell -ExecutionPolicy Bypass -File scripts\package-windows.ps1
 感谢以下贡献者帮助改进盯帧！[查看详细贡献与参与方式](CONTRIBUTING.md#贡献者致谢)
 
 - [@MenYa-sky](https://github.com/MenYa-sky) 修复了 Windows 11 打印预览闪退（[PR #13](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/13)），并改进了资源管理器缩略图注册与安装迁移（[PR #19](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/19)）。
-- [@y-g-jiang](https://github.com/y-g-jiang) 让盯帧能够完整解码使用 JPEG XL 压缩的 DNG，并新增「复制文件」右键菜单项（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）。
+- [@y-g-jiang](https://github.com/y-g-jiang) 让盯帧能够完整解码使用 JPEG XL 压缩的 DNG，并新增「复制文件」右键菜单项（[PR #17](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/17)）。还为适马 X3F 提供快速预览和色彩校准，实现了翻图区域锁定与「我的画廊」（[PR #20](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/20)）。
 - [@ZacharyHu0](https://github.com/ZacharyHu0) 实现了 iPhone HDR HEIC 增益图解析与合成，以及实况照片播放和长曝光等功能（[PR #18](https://github.com/EnderBull/Yet-Another-Image-Viewer/pull/18)）。
 - [@ciscotr](https://github.com/ciscotr) 持续跟进[全屏与图库切换时的闪烁问题](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/9)，并提出了[跨文件夹连续浏览](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/5)和[按住鼠标临时放大](https://github.com/EnderBull/Yet-Another-Image-Viewer/issues/15)等建议。
 

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+using System.Text;
+
 namespace Yaiv.App.Interop;
 
 /// <summary>
@@ -35,6 +37,20 @@ internal sealed unsafe class NativeImageList : IDisposable
 
     /// <summary>Opens an image (selects it) or a folder (selects the first image). Returns a NativeStatus code.</summary>
     public int Open(string path) => NativeMethods.ListOpen(Handle, path);
+
+    public int SetPaths(IReadOnlyList<string> paths)
+    {
+        var encoded = new byte[paths.Sum(path => Encoding.UTF8.GetByteCount(path) + 1)];
+        int offset = 0;
+        foreach (string path in paths)
+        {
+            offset += Encoding.UTF8.GetBytes(path, encoded.AsSpan(offset)) + 1;
+        }
+        fixed (byte* buffer = encoded)
+        {
+            return NativeMethods.ListSetPaths(Handle, buffer, encoded.Length);
+        }
+    }
 
     public void SetWrap(bool wrap) => NativeMethods.ListSetWrap(Handle, wrap ? 1 : 0);
 

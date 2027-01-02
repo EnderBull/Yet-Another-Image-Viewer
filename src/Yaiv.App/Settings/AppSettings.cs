@@ -345,6 +345,8 @@ internal sealed class BrowseSettings
     public PhotoFields FullScreenFields { get; set; } = PhotoFields.All;
     public WheelAction Wheel { get; set; } = WheelAction.Zoom;
 
+    public bool StartInPersonalGallery { get; set; }
+
     /// <summary>Replace the embedded RAW preview with a full LibRaw decode after a short dwell / zoom.</summary>
     public bool RawAutoRefine { get; set; } = true;
 

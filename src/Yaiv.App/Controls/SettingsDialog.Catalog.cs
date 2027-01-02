@@ -72,6 +72,7 @@ internal static partial class SettingsDialog
 
             group = "打开图片";
             Choice("SingleInstance","窗口打开方式",["独立多窗口","单窗口复用"],()=>B.SingleInstance?1:0,i=>B.SingleInstance=i==1,"多开 启动 置顶");
+            Choice("StartInPersonalGallery","直接启动时显示",["欢迎页","我的画廊"],()=>B.StartInPersonalGallery?1:0,i=>B.StartInPersonalGallery=i==1,"启动页面 收藏 图库");
             Choice("WindowDisplay","默认看图模式",["普通窗口","无边框窗口","全屏"],()=>B.WindowDisplay,i=>B.WindowDisplay=i,"启动");
             Toggle("RememberWindow","记住窗口位置、大小和最大化状态",()=>B.RememberWindow,v=>B.RememberWindow=v);
             group = "全屏看图";

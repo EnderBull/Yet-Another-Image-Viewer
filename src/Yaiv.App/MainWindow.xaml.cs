@@ -196,7 +196,7 @@ public sealed partial class MainWindow : Window
         AppWindow.Closing += OnAppWindowClosing;
         ApplyAppearance();
         InitializeDockedTreeLayout();
-        if (string.IsNullOrWhiteSpace(initialPath))
+        if (string.IsNullOrWhiteSpace(initialPath) && !AppConfig.Browse.StartInPersonalGallery)
         {
             EnsureWelcomePanel();
             RefreshWelcomeShortcuts();
@@ -246,7 +246,7 @@ public sealed partial class MainWindow : Window
             }
             // Locked navigation can need full resolution on every single preview.
             // During a burst let key-up and the existing dwell timer request it once.
-            if (!Viewer.ViewLocked || (!_playing && !_arrowHeld && _heldKey == VirtualKey.None))
+            if ((!Viewer.ViewLocked && !Viewer.RegionLocked) || (!_playing && !_arrowHeld && _heldKey == VirtualKey.None))
                 RequestFullIfNeeded();
         };
         Viewer.AstroGridDetailReady += (_, _) => UpdateAstroGridButton(ImageIsAstronomical);
@@ -323,6 +323,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _closing = true;
+            CancelGalleryImport();
             _pendingCopy?.Cancel();
             ReleasePicture();
             _galleryIdle?.Stop();
@@ -373,6 +374,10 @@ public sealed partial class MainWindow : Window
         if (!string.IsNullOrWhiteSpace(initialPath))
         {
             _ = OpenPathAsync(initialPath, fromTree: false, startup);
+        }
+        else if (AppConfig.Browse.StartInPersonalGallery)
+        {
+            _ = ShowPersonalGalleryAsync();
         }
         // A missing or unsupported file, a dotted folder name, or a failed
         // cloak must still have the ordinary draggable title before activation.
@@ -743,7 +748,27 @@ public sealed partial class MainWindow : Window
 
     // ================================================================== zoom bar sync
 
-    private void ViewLockButton_Click(object sender, RoutedEventArgs e) => ToggleViewLock();
+    private void ViewLockButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (Viewer.RegionLocked) ToggleRegionLock();
+        else ToggleViewLock();
+    }
+
+    private void ViewLockButton_RightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        var menu = new MenuFlyout();
+        TrackViewerMenu(menu);
+        var view = new ToggleMenuFlyoutItem
+        {
+            Text = "锁定缩放和位置", IsChecked = Viewer.ViewLocked,
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(ViewAction.LockView)
+        };
+        view.Click += (_, _) => ToggleViewLock();
+        menu.Items.Add(view);
+        AddRegionLockCommand(menu);
+        menu.ShowAt(ViewLockButton);
+    }
 
     private void ToggleViewLock()
     {
@@ -753,17 +778,28 @@ public sealed partial class MainWindow : Window
         Viewer.Focus(FocusState.Programmatic);
     }
 
+    private void ToggleRegionLock()
+    {
+        if (!Viewer.HasImage || AstroGridActive || _editing) return;
+        Viewer.LockRegion(!Viewer.RegionLocked);
+        UpdateViewLockButton();
+        Viewer.Focus(FocusState.Programmatic);
+        ShowHint(Viewer.RegionLocked ? "已锁定翻图区域" : "已解除翻图区域锁定");
+    }
+
     private void UpdateViewLockButton()
     {
-        bool locked = Viewer.ViewLocked;
-        ViewLockIcon.Glyph = locked ? "\uE72E" : "\uE785";
+        bool region = Viewer.RegionLocked;
+        bool locked = Viewer.ViewLocked || region;
+        ViewLockIcon.Glyph = region ? "\uE7A7" : locked ? "\uE72E" : "\uE785";
         if (locked && Application.Current.Resources.TryGetValue("AccentTextFillColorPrimaryBrush", out var accent))
             ViewLockIcon.Foreground = (Brush)accent;
         else
             ViewLockIcon.ClearValue(FontIcon.ForegroundProperty);
-        string text = locked ? "解除缩放和位置锁定" : "锁定切图时的缩放和位置";
+        string text = region ? "解除翻图区域锁定" : locked ? "解除缩放和位置锁定" : "锁定切图时的缩放和位置";
+        text += "（右键选择锁定方式）";
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(ViewLockButton, text);
-        SetViewTip(ViewLockButton, text, ViewAction.LockView);
+        SetViewTip(ViewLockButton, text, region ? ViewAction.LockRegion : ViewAction.LockView);
     }
 
     private void SyncZoomControls()
@@ -836,6 +872,7 @@ public sealed partial class MainWindow : Window
         var view = new WelcomeView();
         view.OpenImage += OpenFile_Click;
         view.OpenFolder += OpenFolder_Click;
+        view.OpenPersonalGallery += PersonalGalleryButton_Click;
         view.OpenShortcut += OpenPath;
         GalleryCanvas.Children.Insert(0, view);
         return _welcome = view;
@@ -996,6 +1033,7 @@ public sealed partial class MainWindow : Window
                     return;
                 }
                 // Show the requested image right away; the folder is indexed in parallel.
+                LeavePersonalGallery();
                 HideGalleryVisuals();
                 // Direct launches can select the presenter while the window
                 // is still hidden. Leave gallery transitions and already
@@ -1067,6 +1105,7 @@ public sealed partial class MainWindow : Window
             }
             if (!isFile)
             {
+                LeavePersonalGallery();
                 if (_book?.Folder != path) SetBook(null);
                 // The folder has pictures: only now leave the current one.
                 ReleaseHeldKey();
@@ -1829,6 +1868,12 @@ public sealed partial class MainWindow : Window
 
     private void OnPreviewKeyDown(object sender, KeyRoutedEventArgs e)
     {
+        if (OnPersonalGalleryPage && _galleryImport != null && e.Key == VirtualKey.Escape && !AnyDialogOpen)
+        {
+            CancelGalleryImport();
+            e.Handled = true;
+            return;
+        }
         if (_pictureDrag != null && e.Key == VirtualKey.Escape)
         {
             CancelPictureDrag();
@@ -1936,7 +1981,9 @@ public sealed partial class MainWindow : Window
             {
                 if (!repeat)
                 {
-                    if (e.Key == VirtualKey.V) _ = PasteFilesAsync();
+                    if (_personalGallery && e.Key != VirtualKey.C)
+                        ShowHint("画廊只收藏原图位置。请拖入照片或使用添加按钮。");
+                    else if (e.Key == VirtualKey.V) _ = PasteFilesAsync();
                     else _ = PublishFilesAsync(e.Key == VirtualKey.X);
                 }
                 e.Handled = true;
@@ -3120,6 +3167,16 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var picker = CreateImagePicker(extensions, includeBooks: true);
+        StorageFile? file = await picker.PickSingleFileAsync();
+        if (file is not null && !string.IsNullOrEmpty(file.Path))
+        {
+            OpenPath(file.Path);
+        }
+    }
+
+    private FileOpenPicker CreateImagePicker(IReadOnlyList<string> extensions, bool includeBooks)
+    {
         var picker = new FileOpenPicker
         {
             ViewMode = PickerViewMode.Thumbnail,
@@ -3132,12 +3189,11 @@ public sealed partial class MainWindow : Window
         }
         // The picker filters on the last suffix. The decoder still checks the full name.
         if (extensions.Contains("fits.gz")) picker.FileTypeFilter.Add(".gz");
-        foreach (var ext in ArchiveBook.Extensions) if (ext != ".tar.gz") picker.FileTypeFilter.Add(ext);
-        StorageFile? file = await picker.PickSingleFileAsync();
-        if (file is not null && !string.IsNullOrEmpty(file.Path))
+        if (includeBooks)
         {
-            OpenPath(file.Path);
+            foreach (var ext in ArchiveBook.Extensions) if (ext != ".tar.gz") picker.FileTypeFilter.Add(ext);
         }
+        return picker;
     }
 
     private async Task PickFolderAsync()
@@ -3168,7 +3224,9 @@ public sealed partial class MainWindow : Window
             return;
         }
         e.AcceptedOperation = DataPackageOperation.Copy;
-        e.DragUIOverride.Caption = "打开";
+        e.DragUIOverride.Caption = OnPersonalGalleryPage
+            ? _gallery!.DropRowIndex(e) < 0 ? "添加到新行" : "添加到此行"
+            : "打开";
         e.DragUIOverride.IsCaptionVisible = true;
         SetDropFeedback(true);
     }
@@ -3199,22 +3257,30 @@ public sealed partial class MainWindow : Window
             return;
         }
         var deferral = e.GetDeferral();
+        bool import = OnPersonalGalleryPage;
+        int rowIndex = import ? _gallery!.DropRowIndex(e) : -1;
+        Guid? row = rowIndex >= 0 && rowIndex < _personalRows.Length ? _personalRows[rowIndex].Id : null;
+        IReadOnlyList<IStorageItem> items;
         try
         {
-            IReadOnlyList<IStorageItem> items = await e.DataView.GetStorageItemsAsync();
-            IStorageItem? first = items.FirstOrDefault(i => !string.IsNullOrEmpty(i.Path));
-            if (first is not null)
-            {
-                OpenPath(first.Path);
-            }
+            items = await e.DataView.GetStorageItemsAsync();
         }
         catch (Exception)
         {
             ShowOpenError("无法读取拖入的项目");
+            return;
         }
         finally
         {
             deferral.Complete();
+        }
+        if (import)
+        {
+            await ImportPersonalGalleryAsync(items, row);
+        }
+        else if (items.FirstOrDefault(i => !string.IsNullOrEmpty(i.Path)) is { } first)
+        {
+            OpenPath(first.Path);
         }
     }
 
@@ -3585,6 +3651,7 @@ public sealed partial class MainWindow : Window
     /// <summary>Re-sorts the open folder in place: same picture on screen, cached frames kept.</summary>
     private void ApplySortOrder(SortKey key, bool descending)
     {
+        if (_personalGallery) return;
         CancelFolderStep();
         AppConfig.Browse.SortKey = key;
         AppConfig.Browse.SortDescending = descending;
@@ -4016,6 +4083,12 @@ public sealed partial class MainWindow : Window
     /// </summary>
     private void RequestDelete(bool fromKey = false)
     {
+        if (_personalGallery && _currentPath is { } galleryPath)
+        {
+            if (!AnyDialogOpen && !_editing && !_editorStarting && !_deleteInProgress && IsShownFile(galleryPath, _sequence))
+                _ = RemovePersonalGalleryItemsAsync([galleryPath]);
+            return;
+        }
         if (BlockBookChanges()) return;
         if (_list is null || _currentPath is null || _currentIndex < 0 || AnyDialogOpen ||
             _restoreInProgress || _deleteInProgress || RootGrid.XamlRoot is null || !IsShownFile(_currentPath, _sequence))
@@ -4231,6 +4304,7 @@ public sealed partial class MainWindow : Window
     /// <summary>The folder became empty: back to the welcome canvas (no disk scan).</summary>
     private void ReturnToWelcome()
     {
+        LeavePersonalGallery();
         CancelFolderStep(resetStart: true);
         ++_openGeneration;
         _openingPreview?.TrySetResult(null);

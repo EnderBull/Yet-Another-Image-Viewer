@@ -199,7 +199,8 @@ public sealed partial class InfoDrawer : UserControl
         }
         if (md.IsRaw)
         {
-            color.Add(new("RAW", (m.Flags & NativeImageFlags.EmbeddedPreview) != 0 ? "当前显示机内嵌入预览" : "LibRaw 完整解码"));
+            color.Add(new("RAW", (m.Flags & NativeImageFlags.CameraFull) != 0 ? "全尺寸相机成片 (JPEG)" :
+                (m.Flags & NativeImageFlags.EmbeddedPreview) != 0 ? "当前显示机内嵌入预览" : "LibRaw 完整解码"));
         }
         AddSection("色彩与 HDR", color);
 

@@ -8,6 +8,7 @@
 //                Nikon / Olympus (PreviewImageStart/Length) / Pentax maker notes.
 //   Canon CR3    ISO BMFF: moov/uuid{CMT1 (orientation), THMB} + uuid{PRVW}.
 //   Fujifilm RAF fixed header: JPEG offset/length at 0x54/0x58.
+//   Foveon X3F  Footer points to SECd directory with SECi JPEG sections.
 //
 // Every offset and length read from the file is bounds checked against the
 // file size (overflow-safe), IFD loops / recursion / entry counts are capped,
@@ -94,6 +95,7 @@ struct RawPreviewCandidate {
 struct RawPreviewScan {
     RawPreviewStatus status = RawPreviewStatus::NotRaw;
     std::string format;            // "DNG", "NEF", "CR3", "RAF", ...
+    std::uint32_t x3fWidth = 0, x3fHeight = 0; // active image, before rotation
     int containerOrientation = 0;  // RAW-level EXIF orientation, 0 = unknown
     std::vector<RawPreviewCandidate> candidates;  // unique, largest area first
 
@@ -120,6 +122,7 @@ struct RawPreview {
     int orientation = 1;          // effective EXIF orientation to apply (1..8)
     std::uint32_t largestWidth = 0;   // largest embedded preview (stored orientation)
     std::uint32_t largestHeight = 0;
+    bool cameraFull = false;
     std::size_t candidateCount = 0;
 };
 

@@ -102,6 +102,7 @@ public sealed partial class MainWindow
         ReleaseHeldKey();
         int next = (CurrentTurns + step + 4) % 4;
         if (next == 0) _turns.Remove(path); else _turns[path] = next;
+        Viewer.RotateLockedRegion(step);
         LayoutTurn(next, true, step);
         if (_displayMode == 1) FitBorderless();
     }
@@ -187,6 +188,12 @@ public sealed partial class MainWindow
             menu.Items.Add(item);
         }
         Add("返回缩略图", ViewAction.Gallery);
+        if (!_personalGallery)
+        {
+            var personal = new MenuFlyoutItem { Text = "我的画廊", Icon = new FontIcon { Glyph = "\uE91B" } };
+            personal.Click += PersonalGalleryButton_Click;
+            menu.Items.Add(personal);
+        }
         if (compact)
         {
             Add("编辑", ViewAction.Edit);
@@ -196,6 +203,7 @@ public sealed partial class MainWindow
             Add("锁定缩放和位置", ViewAction.LockView);
         }
         Add("适应宽度", ViewAction.Width);
+        AddRegionLockCommand(menu);
         Add(_displayMode == 2 ? "退出全屏" : "全屏", ViewAction.FullScreen);
         Add(_displayMode == 1 ? "退出无边框" : "无边框", ViewAction.Borderless);
         Add(_treeOpen ? "关闭目录" : "显示目录", ViewAction.Tree);
@@ -222,6 +230,19 @@ public sealed partial class MainWindow
                 menu.Items.Add(maximize);
             }
         }
+    }
+
+    private void AddRegionLockCommand(MenuFlyout menu)
+    {
+        var item = new ToggleMenuFlyoutItem
+        {
+            Text = "锁定翻图区域",
+            IsChecked = Viewer.RegionLocked,
+            IsEnabled = Viewer.HasImage && !AstroGridActive,
+            KeyboardAcceleratorTextOverride = Viewer.Bindings.Label(ViewAction.LockRegion)
+        };
+        item.Click += (_, _) => RunViewAction(ViewAction.LockRegion);
+        menu.Items.Add(item);
     }
 
     private void ShowCompactMenu(object sender, RoutedEventArgs e)
@@ -290,6 +311,7 @@ public sealed partial class MainWindow
             case ViewAction.Last: Navigate(NavCommand.Last, false); break;
             case ViewAction.Tree: ToggleTree(); break;
             case ViewAction.LockView: ToggleViewLock(); break;
+            case ViewAction.LockRegion: ToggleRegionLock(); break;
             case ViewAction.AstroGrid: ToggleAstroGrid(); break;
             case ViewAction.Open: _ = PickFileAsync(); break;
             case ViewAction.SaveAs: _ = SaveCurrentAsAsync(); break;
@@ -534,7 +556,7 @@ public sealed partial class MainWindow
     }
 
     private (double Width, double Height) FrameSource => (Viewer.Turns & 1) == 0
-        ? (Viewer.SourceWidth, Viewer.SourceHeight) : (Viewer.SourceHeight, Viewer.SourceWidth);
+        ? (Viewer.DisplayWidth, Viewer.DisplayHeight) : (Viewer.DisplayHeight, Viewer.DisplayWidth);
 
     private void FrameMaximizeClick(object sender, RoutedEventArgs e)
     {
@@ -571,7 +593,7 @@ public sealed partial class MainWindow
 
     private void FitFrameScale(SizeInt32 box, double availableWidth, double availableHeight)
     {
-        if (Viewer.FittingWidth || Viewer.ViewLocked || Viewer.Mode != Interop.ZoomMode.Fit) return;
+        if (Viewer.FittingWidth || Viewer.ViewLocked || Viewer.RegionLocked || Viewer.Mode != Interop.ZoomMode.Fit) return;
         var (width, height) = FrameSource;
         if (width <= 0 || height <= 0) return;
         double fit = Math.Min(Math.Min(box.Width, availableWidth) / width,

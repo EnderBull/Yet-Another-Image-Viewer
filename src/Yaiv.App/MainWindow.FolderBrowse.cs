@@ -22,7 +22,7 @@ public sealed partial class MainWindow
     private SemaphoreSlim? _folderLane;
 
     private bool CanCrossFolder => AppConfig.Browse.FolderBrowse != FolderBrowseMode.Off &&
-        _viewerMode && _book == null && !_editing && !_editorStarting && !AnyDialogOpen &&
+        _viewerMode && !_personalGallery && _book == null && !_editing && !_editorStarting && !AnyDialogOpen &&
         !_deleteInProgress && _currentIndex >= 0 && _list != null;
 
     private void CancelFolderStep(bool resetStart = false)

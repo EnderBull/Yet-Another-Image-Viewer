@@ -107,6 +107,9 @@
                     </Button>
                 </StackPanel>
 
+                <HyperlinkButton HorizontalAlignment="Center" Margin="0,8,0,0" Content="我的画廊"
+                                 Click="PersonalGallery_Click" AutomationProperties.Name="我的画廊" />
+
                 <TextBlock x:Name="WelcomeError" Margin="0,14,0,0" HorizontalAlignment="Center" MaxWidth="480"
                            TextAlignment="Center" TextWrapping="Wrap" Visibility="Collapsed"
                            Foreground="{ThemeResource SystemFillColorCriticalBrush}" />

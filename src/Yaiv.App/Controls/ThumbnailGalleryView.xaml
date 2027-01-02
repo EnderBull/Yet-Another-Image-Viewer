@@ -164,6 +164,11 @@
                           VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled"
                           ZoomMode="Disabled">
                 <StackPanel Orientation="Horizontal" Spacing="4">
+                    <Button Click="PersonalGallery_Click" Height="30" Padding="8,0"
+                            Style="{StaticResource StatusBarButtonStyle}"
+                            ToolTipService.ToolTip="我的画廊" AutomationProperties.Name="我的画廊">
+                        <FontIcon FontSize="14" Glyph="&#xE91B;" />
+                    </Button>
                     <DropDownButton x:Name="SortButton"
                                     Style="{StaticResource GalleryDropDownButtonStyle}"
                                     AutomationProperties.Name="排序方式">
@@ -222,6 +227,16 @@
                 </StackPanel>
             </ScrollViewer>
 
+            <StackPanel x:Name="PersonalActions" Orientation="Horizontal" Spacing="6" Visibility="Collapsed">
+                <Button ToolTipService.ToolTip="返回欢迎页" AutomationProperties.Name="返回欢迎页" Click="Welcome_Click">
+                    <FontIcon Glyph="&#xE80F;" FontSize="14" />
+                </Button>
+                <Button x:Name="AddPhotos" Content="添加照片" Click="AddPhotos_Click" />
+                <Button x:Name="AddFolder" Content="添加文件夹" Click="AddFolder_Click" />
+                <TextBlock x:Name="ImportStatus" Visibility="Collapsed" VerticalAlignment="Center" />
+                <Button x:Name="CancelImport" Content="取消" Visibility="Collapsed" Click="CancelImport_Click" />
+            </StackPanel>
+
             <!-- Lightweight selection actions (only while something is selected) -->
             <StackPanel x:Name="SelectionActions"
                         Grid.Column="1"
@@ -271,6 +286,8 @@
                         <TextBlock x:Name="DeleteLabel" FontSize="12" Text="删除" />
                     </StackPanel>
                 </Button>
+                <Button x:Name="RemoveFromGalleryButton" Content="从画廊移除" Visibility="Collapsed"
+                        Style="{StaticResource StatusBarButtonStyle}" Click="DeleteButton_Click" />
             </StackPanel>
         </Grid>
 
@@ -289,6 +306,15 @@
                     HorizontalAlignment="Left"
                     VerticalAlignment="Top"
                     Background="Transparent">
+                <Border x:Name="AddRow" CornerRadius="8" BorderThickness="1" Height="72"
+                        BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
+                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                        IsHitTestVisible="False" Visibility="Collapsed">
+                    <StackPanel Orientation="Horizontal" Spacing="10" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <FontIcon Glyph="&#xE710;" FontSize="17" />
+                        <TextBlock x:Name="AddRowText" Text="拖入照片或文件夹，新建一行" VerticalAlignment="Center" />
+                    </StackPanel>
+                </Border>
                 <Border x:Name="RubberBand"
                         Canvas.ZIndex="1000"
                         Background="{ThemeResource AccentFillColorSelectedTextBackgroundBrush}"

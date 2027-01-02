@@ -153,7 +153,7 @@ public sealed partial class MainWindow
 
     private bool AnyDialogOpen => _restoreInProgress || _settingsOpen || _deleteDialogOpen || _galleryDialogOpen || _confirmingClose || _closing;
     private bool IsWelcomeMode => !_viewerMode && !_galleryMode;
-    private bool DockedTreeCollapsed => IsWelcomeMode
+    private bool DockedTreeCollapsed => _personalGallery ? _personalTreeCollapsed : IsWelcomeMode
         ? _welcomeTreeCollapsed ?? true
         : AppConfig.Gallery.DockedTreeCollapsed;
     // The native list clears its directory if the scan returns Empty.
@@ -175,6 +175,11 @@ public sealed partial class MainWindow
         _gallery.SetToolbarState(AppConfig.Browse.SortKey, AppConfig.Browse.SortDescending, g.GroupByFormat,
                                  g.CombineRawJpg, g.GalleryTileSize);
         _gallery.OpenRequested += (_, entry) => OpenFromGallery(entry);
+        _gallery.PersonalGalleryRequested += async (_, _) => await ShowPersonalGalleryAsync();
+        _gallery.WelcomeRequested += (_, _) => ReturnToWelcome();
+        _gallery.CancelImportRequested += (_, _) => CancelGalleryImport();
+        _gallery.AddPhotosRequested += async (_, _) => await PickPersonalGalleryItemsAsync(folder: false);
+        _gallery.AddFolderRequested += async (_, _) => await PickPersonalGalleryItemsAsync(folder: true);
         _gallery.ContextMenuRequested += (_, args) => ShowGalleryContextMenu(args);
         _gallery.ActionRequested += (_, action) => OnGalleryAction(action);
         _gallery.SortChanged += (_, order) => ApplySortOrder(order.Key, order.Descending);
@@ -270,7 +275,7 @@ public sealed partial class MainWindow
     private void ConfigureThumbnailCache()
     {
         ThumbnailCacheSettings t = AppConfig.ThumbnailCache;
-        NativeGallery.ConfigureThumbnailCache(t.DiskCacheEnabled, t.CacheDirectory,
+        NativeGallery.ConfigureThumbnailCache(t.DiskCacheEnabled, t.EffectiveDirectory,
                                               (ulong)t.MaxSizeMB * 1024UL * 1024UL, (uint)t.MaxAgeDays);
         if (_galleryThumbs is not null && BrowseDirectory is string dir)
         {
@@ -330,7 +335,11 @@ public sealed partial class MainWindow
         {
             return;
         }
-        if (IsWelcomeMode)
+        if (_personalGallery)
+        {
+            _personalTreeCollapsed = collapsed;
+        }
+        else if (IsWelcomeMode)
         {
             _welcomeTreeCollapsed = collapsed;
         }
@@ -460,11 +469,9 @@ public sealed partial class MainWindow
     {
         ResetGalleryDisplay();
         _galleryCover?.Cancel();
-        bool wasWelcome = IsWelcomeMode;
-        bool previousTreeCollapsed = DockedTreeCollapsed;
         LeaveViewerForGallery();
         _galleryMode = true;
-        if (_welcomeTreeCollapsed is bool welcomeCollapsed)
+        if (!_personalGallery && _welcomeTreeCollapsed is bool welcomeCollapsed)
         {
             _welcomeTreeCollapsed = null;
             if (AppConfig.Gallery.DockedTreeCollapsed != welcomeCollapsed)
@@ -473,13 +480,11 @@ public sealed partial class MainWindow
                 AppConfig.TrySave(out _);
             }
         }
-        if (!wasWelcome || previousTreeCollapsed != DockedTreeCollapsed)
-        {
-            ApplyDockedTreeLayout();
-        }
+        ApplyDockedTreeLayout();
         SetDropFeedback(false);
         HideWelcomePanel();
-        _gallery!.Visibility = Visibility.Visible;
+        _gallery!.SetPersonalMode(_personalGallery);
+        _gallery.Visibility = Visibility.Visible;
         GalleryHost.Visibility = Visibility.Visible;
         TreeGlassButton.Visibility = Visibility.Collapsed;
         DockedTreeToggleButton.Visibility = Visibility.Visible;
@@ -490,6 +495,11 @@ public sealed partial class MainWindow
             _ = EnsureDockedTree().RevealAsync(_book == null ? directory : Path.GetDirectoryName(_book.Original));
         }
         UpdateTitle(directory is null ? null : Path.TrimEndingDirectorySeparator(directory));
+        if (_personalGallery)
+        {
+            TitleText.Text = "我的画廊";
+            AppWindow.Title = $"我的画廊 - {AppName}";
+        }
         if (directory is not null && string.IsNullOrEmpty(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory))))
         {
             TitleText.Text = directory;
@@ -617,6 +627,16 @@ public sealed partial class MainWindow
         {
             return;
         }
+        if (_personalGallery)
+        {
+            if (!allowReuse || _galleryModel is null)
+            {
+                _galleryModel = preparedModel ?? _personalSnapshot;
+                _gallery.SetData(_galleryModel, _galleryThumbs, focusPath, resetScroll);
+            }
+            _gallery.ResumeImages();
+            return;
+        }
         if (_list is null)
         {
             _gallery.SetData(GallerySnapshot.Empty, _galleryThumbs, resetScroll: true);
@@ -707,6 +727,7 @@ public sealed partial class MainWindow
         {
             return;
         }
+        if (_personalGallery) ++_openGeneration;
         int display = _galleryReturn is { Display: 1 or 2 } last ? last.Display : AppConfig.Browse.WindowDisplay;
         _galleryReturn = null;
         _galleryMode = false;
@@ -747,6 +768,11 @@ public sealed partial class MainWindow
             _galleryThumbs.UseDiskCache = AppConfig.ThumbnailCache.DiskCacheEnabled && !NativeGallery.IsRemovableDrive(dir);
         }
         ShowGalleryVisuals();
+        if (_personalGallery && _pendingPersonalRows is { } pending)
+        {
+            _pendingPersonalRows = null;
+            _ = SetPersonalGalleryRowsAsync(pending);
+        }
         RebuildGallery(current, resetScroll: !galleryExisted, allowReuse: true);
         int index = current is null ? -1 : gallery.IndexOfPath(current);
         RootGrid.UpdateLayout();
@@ -766,7 +792,7 @@ public sealed partial class MainWindow
         var menu = new MenuFlyout();
         if (args.EntryIndex < 0)
         {
-            if (_book != null) return;
+            if (_book != null || _personalGallery) return;
             AddClipboardCommands(menu, selection: false);
             menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position });
             return;
@@ -780,6 +806,26 @@ public sealed partial class MainWindow
         open.Click += (_, _) => OpenFromGallery(clicked);
         menu.Items.Add(open);
         if (_book != null) { menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position }); return; }
+        if (_personalGallery)
+        {
+            var remove = new MenuFlyoutItem { Text = "从画廊移除", Icon = new FontIcon { Glyph = "\uE738" } };
+            remove.Click += (_, _) => _ = RemovePersonalGalleryItemsAsync(selected.Select(entry => entry.PrimaryPath).ToArray());
+            var showOriginal = new MenuFlyoutItem { Text = "在资源管理器中显示" };
+            showOriginal.Click += (_, _) => RevealInExplorer(clicked.PrimaryPath);
+            var copyOriginal = new MenuFlyoutItem { Text = "复制原文件路径" };
+            copyOriginal.Click += (_, _) =>
+            {
+                var package = new DataPackage();
+                package.SetText(string.Join(Environment.NewLine, selected.Select(entry => entry.PrimaryPath)));
+                Clipboard.SetContent(package);
+                ShowHint("已复制路径");
+            };
+            menu.Items.Add(showOriginal);
+            menu.Items.Add(copyOriginal);
+            menu.Items.Add(remove);
+            menu.ShowAt(args.Target, new FlyoutShowOptions { Position = args.Position });
+            return;
+        }
         menu.Items.Add(new MenuFlyoutSeparator());
         AddClipboardCommands(menu, selection: true);
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -922,7 +968,7 @@ public sealed partial class MainWindow
         if (_book == null)
         {
             menu.Items.Add(BuildTransferSubMenu(TransferKind.Copy, PickForCurrent, DirectForCurrent));
-            menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
+            if (!_personalGallery) menu.Items.Add(BuildTransferSubMenu(TransferKind.Move, PickForCurrent, DirectForCurrent));
             menu.Items.Add(new MenuFlyoutSeparator());
         }
         var edit = new MenuFlyoutItem
@@ -963,7 +1009,7 @@ public sealed partial class MainWindow
 
         var delete = new MenuFlyoutItem
         {
-            Text = "删除…",
+            Text = _personalGallery ? "从画廊移除" : "删除…",
             Icon = new FontIcon { Glyph = "\uE74D" },
             KeyboardAcceleratorTextOverride = "Delete",
         };
@@ -1380,6 +1426,12 @@ public sealed partial class MainWindow
 
     private void OnGalleryAction(GalleryAction action)
     {
+        if (_personalGallery)
+        {
+            if (action == GalleryAction.Delete && _gallery is not null)
+                _ = RemovePersonalGalleryItemsAsync(_gallery.SelectedEntries.Select(entry => entry.PrimaryPath).ToArray());
+            return;
+        }
         if (BlockBookChanges()) return;
         switch (action)
         {
